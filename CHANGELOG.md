@@ -1,0 +1,269 @@
+# CHANGELOG — Suivi des versions & Évolutions (Appli-Patrimoine / FinDash)
+
+Toutes les modifications notables apportées à l'application **FinDash / Appli-Patrimoine** sont documentées dans ce fichier, classées par version et par ordre chronologique inversé.
+
+Le format s'inspire des recommandations de [Keep a Changelog](https://keepachangelog.com/fr/1.0.0/) et respecte le versionnement sémantique.
+
+---
+
+## [3.2.0] - 2026-11-02
+
+### 🤖 API REST Lecture Seule pour Agent IA Local sur NAS (`/api/agent/*`) & Cloisonnement Réseau Privé
+
+- **Nouvelle passerelle JSON dédiée aux agents IA locaux (`server/agentRouter.ts`, `server/agentPortfolioService.ts`)** :
+  - Exposition de 4 routes en lecture seule sur le serveur Express existant (`:3000` / `:8085` sur le NAS), sans conteneur Python/FastAPI additionnel ni nouveau port ouvert :
+    - `GET /api/agent/schema` : auto-découverte des endpoints et des garde-fous comptables FinDash.
+    - `GET /api/agent/resume` *(et alias `/api/agent/summary`)* : patrimoine global Brut et Net de fiscalité latente (PS 17,2 % / PFU 30 %), liquidité disponible vs bloquée, ventilation par enveloppe, statistiques historiques et contexte marché temps réel.
+    - `GET /api/agent/positions` : inventaire ligne à ligne multi-enveloppes valorisé en direct (`?envelope=...`), détection des doublons inter-courtiers et section séparée pour les comptes enfants (`PEA_Cassio`, `PEA_Orphee`).
+    - `GET /api/agent/echeancier` : radar des projets Crowdfunding immobilier en retard (`J+...`), prochaines maturités et calendrier des dividendes.
+  - Respect intégral côté serveur des règles comptables FinDash : réconciliation sans double comptage de `PEA France` avec `Patrimoine`, exclusion stricte des comptes enfants du patrimoine du foyer et traitement des actions gratuites à `0,00 €`.
+- **Sécurité multicouche indépendante du mot de passe humain (`server/agentAuthMiddleware.ts`)** :
+  - **Fail-Closed (`HTTP 503`)** tant que `AGENT_API_KEY` (16 caractères min.) n'est pas configurée.
+  - **Double vérification IP LAN / Docker (`HTTP 403`)** inspectant à la fois la socket TCP et tous les en-têtes de Reverse Proxy (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`) pour bloquer tout accès externe depuis Internet tout en autorisant le NAS (`192.168.x.x`) et le réseau interne Docker (`172.16-31.x.x`, `10.x.x.x`).
+  - **Comparaison à temps constant (`crypto.timingSafeEqual`)** du jeton `Bearer`, **lecture seule stricte (`GET`/`HEAD` -> `HTTP 405`)**, **rate-limiting dédié (`30 req/min`)** et **mode d'anonymisation (`?anonymize=true` / `AGENT_ANONYMIZE_AMOUNTS=true`)** masquant les montants en euros au profit des seuls pourcentages (`%`).
+
+---
+
+## [3.1.0] - 2026-11-02
+
+### 🔒 Portail d'Authentification Login / Mot de Passe & Durcissement Reverse Proxy NAS
+
+- **Verrouillage intégral côté serveur & client (`APP_USERNAME` / `APP_PASSWORD`)** :
+  - Ajout d'une page d'identification sobre « Banque Privée » (`LoginPage`) montée en amont de tous les contextes financiers afin qu'**aucune requête de données** ne soit déclenchée avant authentification.
+  - Middleware Express `requireAppAuth` protégeant **100 % des routes `/api/*`** (`/api/sheets/*`, `/api/market/*`, `/api/sheets/snapshot`, `/api/analyze-portfolio`, etc.) par jeton signé `HMAC-SHA256` sans état (invalidation instantanée de toutes les sessions actives en cas de changement de mot de passe) et double transport Cookie `HttpOnly` + en-tête `Bearer`.
+  - Comparaison cryptographique à temps constant (`crypto.timingSafeEqual`) sur l'identifiant et le mot de passe.
+- **Durcissement spécifique Reverse Proxy (Synology DSM, Nginx Proxy Manager, Traefik, Cloudflare)** :
+  - Activation de `trust proxy` dans Express pour détecter fidèlement l'IP cliente réelle (`X-Forwarded-For`) et le protocole HTTPS (`X-Forwarded-Proto`) pour l'attribut cookie `Secure`.
+  - **Protection anti-force brute intégrée** : limitation à 5 tentatives échouées par tranche de 15 minutes par adresse IP (`HTTP 429`) + temporisation anti-spraying.
+  - En-têtes de sécurité HTTP (`X-Content-Type-Options: nosniff`, `Referrer-Policy`) et blocage complet de l'indexation par les moteurs de recherche (`X-Robots-Tag: noindex, nofollow, noarchive` + balise `<meta name="robots">`).
+- **Bouton « Verrouiller » en 1 clic** dans le pied de barre latérale (et mode aperçu de l'écran de connexion lorsque `APP_PASSWORD` n'est pas encore défini en environnement de développement).
+
+---
+
+## [3.0.2] - 2026-11-01
+
+### 🔐 Synchronisation Live sur NAS/Portainer (Compte de Service & Relais OAuth) + Aide Domaine Firebase
+
+- **Priorité intelligente des sources (`Service Account` → `Google OAuth Live` → `CSV Secours`)** :
+  - Correction d'un bug de cache serveur où une lecture issue du `csv_fallback` (figé au 17 oct.) était marquée comme `service_account` lors des lectures suivantes.
+  - Si `GOOGLE_SERVICE_ACCOUNT_KEY` n'est pas encore renseignée dans Portainer, la connexion via **« Se connecter avec Google »** interroge désormais directement votre Google Sheet privé (`API v4`) en temps réel au lieu de rester sur l'ancien export CSV figé.
+- **Parsing blindé de `GOOGLE_SERVICE_ACCOUNT_KEY` pour Portainer** : nettoyage automatique des guillemets englobants (`'...'` / `"..."`), décodage Base64 et conversion des sauts de ligne échappés (`\\n`) dans `private_key`.
+- **Assistant Domaine OAuth Firebase (`auth/unauthorized-domain`)** : remplacement de l'ancien message ambigu par l'affichage exact du domaine/IP à autoriser (copiable en 1 clic) et un raccourci direct vers *Firebase Console > Authentication > Settings > Domaines autorisés*.
+- **Confidentialité Git (`AGENTS.md`)** : exclusion automatique de `public/assets/aistudio/` dans `.gitignore` et `.dockerignore` afin qu'aucune capture d'écran patrimoniale ne soit versionnée sur GitHub.
+
+---
+
+## [3.0.1] - 2026-11-01
+
+### 🐳 Correctif Déploiement Docker / Portainer & Stabilisation Console
+
+- **Migration `Dockerfile` vers `node:24-alpine` LTS** : mise à niveau de l'image Node.js (requis par `google-auth-library >= 11` et `firebase >= 13`), exécution directe via `CMD ["node", "--import", "tsx", "server.ts"]` avec arrêt propre `SIGTERM` / `SIGINT` (`PID 1`), suppression du module natif inutilisé `better-sqlite3` (évitant les erreurs de compilation C++ sous Alpine/ARM64), synchronisation de `package-lock.json`, et ajout d'un `HEALTHCHECK` HTTP IPv4 (`127.0.0.1:3000/api/health`) et d'un `.dockerignore`.
+- **Fiabilisation `docker-compose.yml` pour Portainer Git Stack** : retrait de l'attribut obsolète `version: '3.8'` (incompatible avec `pull_policy: build` sur certains moteurs Compose), ajout du tag d'image versionné `image: findash:3.0.1` pour forcer la reconstruction locale lors des mises à jour Git et transmission complète des variables d'environnement du Compte de Service IAM (`GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_KEY`, etc.).
+- **Logs conteneur épurés & diagnostic de démarrage (`server.ts`)** : désactivation des bannières publicitaires `dotenv@17` (`quiet: true`) remplacées par une ligne unique indiquant la version exacte active (`[FinDash v3.0.1]`) et le mode de connexion Google Sheets (`service-account` vs `csv-fallback`).
+- **Zéro warning console navigateur** : conteneur `ChartContainer` évitant le calcul initial `-1x-1` de Recharts, alias d'onglets Google Sheets legacy et balises PWA conformes.
+
+---
+
+## [3.0.0] - 2026-10-28
+
+### 🏛️ Refonte Majeure « Banque Privée » : 16 Onglets Google Sheets, Comptes Familiaux, Actions Consolidées, Fiscalité Nette & Écriture 1-Clic
+
+Cette version majeure étend la couverture du classeur maître privé à **16 onglets Google Sheets**, introduit le suivi dédié des comptes familiaux sans biais patrimonial, consolide l'ensemble des actions multi-courtiers et élève l'ergonomie aux standards d'une interface de banque privée.
+
+#### 👨‍👩‍👧‍👦 A. Intégration des 4 Nouvelles Feuilles & Frontières Patrimoniales Strictes
+- **`PEA_France` (GID `1065869327` — `/pea-france`)** :
+  - Suivi dédié du PEA de votre épouse avec cotations Euronext en direct, calcul des PRU, plus-values latentes/réalisées et TRI annualisé (XIRR).
+  - **Zéro double comptage & réconciliation automatique des liquidités** : le total affiché dans `Patrimoine` (ligne `"PEA France"`) inclut déjà titres + espèces ; la poche espèces est déduite dynamiquement (`Liquidités = max(0, Patrimoine["PEA France"] - Valorisation_Live_Actions)`).
+- **`PEA_Cassio` (GID `108274019`) & `PEA_Orphee` (GID `480993108` — `/pea-enfants`)** :
+  - Espace dédié aux portefeuilles actions de Cassio et Orphée avec sélecteur individuel ou vue comparée côte à côte.
+  - Découpage automatique de la colonne B `Symbole` (`"<Ticker> <Nom>"`, ex. `AI Air Liquide`, `SAN Sanofi`, `FDJ FDJ United` mappé sur `EPA:FDJU`).
+  - Gestion native des **attributions d'actions gratuites à `0,00 €`** diluant fidèlement le PRU sans fausser le capital décaissé, et calcul des plus-values réalisées lors des cessions partielles ou totales.
+  - **Isolation patrimoniale stricte** : les comptes des enfants ne sont jamais additionnés au patrimoine personnel (`Vue d'ensemble`, barre latérale ou arrêtés `Historique`).
+- **`Historique_Tableau` (GID `1626661139` — `/history` > *Archives Détaillées*)** :
+  - Explorateur matriciel permettant d'inspecter l'évolution poste par poste de chaque enveloppe à travers les arrêtés historiques.
+
+#### 🚀 B. Nouveaux Modules Fonctionnels & Analytiques
+- **Vue Consolidée « Toutes mes Actions & ETF » (`/actions-globales`)** :
+  - Agrégation multi-courtiers (PEA, PEA-PME, CTO, Revolut) avec bascule *Périmètre Personnel* vs *Foyer (+ PEA France)*.
+  - Répartition par secteur d'activité, zone géographique et devise (`EUR` vs `USD`), classement **Top 10 convictions** et **détecteur automatique de doublons** (titres détenus sur plusieurs enveloppes ou ETF indiciels redondants).
+- **Échéancier Unifié des Revenus Passifs & Radar des Retards Crowdfunding (`/echeancier` & `/crowdfunding`)** :
+  - Calendrier mensuel sur 12 mois combinant les dividendes boursiers attendus et les remboursements contractuels de Crowdfunding immobilier.
+  - **Radar automatique des retards** : détection immédiate des projets dont la date de fin prévisionnelle est dépassée alors que le statut n'est pas `Remboursé`, calcul précis des jours de retard (`J+...`) et filtre dédié *En retard*.
+- **Écriture Sécurisée en 1 Clic : « Figer le patrimoine » (`POST /api/sheets/snapshot`)** :
+  - Enregistrement direct d'une nouvelle ligne datée (`JJ/MM/AAAA | Patrimoine_Total`) dans l'onglet `Historique` via le Compte de Service IAM (scope `spreadsheets` avec droit *Éditeur*), protégé par une modale de confirmation détaillée et une vérification anti-doublon journalier.
+- **Interrupteur Global « Brut / Net de fiscalité » & TRI Réel (XIRR)** :
+  - Mode **Net Fiscal** déduisant à la volée la fiscalité latente estimée sur les seules plus-values positives : **17,2 %** de prélèvements sociaux sur PEA / PEA France / PEA-PME et **30 % (PFU)** sur CTO / Revolut / Crypto / Crowdfunding.
+  - Calcul mathématique du **TRI annualisé réel (XIRR)** par méthode de Newton-Raphson pondérant chaque flux par sa date exacte d'exécution.
+
+#### 🔧 C. Correctifs de Cohérence ("Quick Wins") & Ergonomie « Banque Privée »
+- **Mode Discret 100 % Intégral** : masquage unifié de tous les montants en **EUR (`•••• €`)** et **USD (`•••• $`)**, des quantités sensibles, des montants bruts de transactions et des axes ordonnées (`YAxis`) / lignes de référence Recharts sur 100 % des écrans (incluant Crypto, Crowdfunding, Revolut, Dividendes et Historique).
+- **Bouton « Synchroniser » & Horodatage Global** : affichage de l'heure exacte de dernière lecture (`Lu à HH:mm:ss`) dans la barre supérieure et purge simultanée en 1 clic des caches serveur (`POST /api/sheets/sync`) et client.
+- **Typographie Institutionnelle & Alignement Tabulaire** : adoption du duo **`Plus Jakarta Sans`** + **`JetBrains Mono`** avec alignement vertical strict des chiffres (`tabular-nums`) et épuration des bordures asymétriques.
+- **Menu Latéral Structuré, Palette `⌘K` / `Ctrl+K` & Ergonomie Mobile** :
+  - Regroupement de la navigation en **3 sections claires** (*Synthèse & Pilotage*, *Enveloppes d'Investissement*, *Famille, Sources & IA*).
+  - **Recherche instantanée (`⌘K` / `Ctrl+K`)** pour ouvrir immédiatement une action, un ETF, un actif Crypto, un projet Crowdfunding ou un écran.
+  - Navigation fluide **Stale-While-Revalidate** avec squelettes discrets (`DashboardPageSkeleton`) et **barre d'onglets fixe en bas d'écran sur mobile** (4 accès rapides au pouce respectant le plafond `< 15 %` de hauteur).
+
+---
+
+## [2.6.0] - 2026-10-26
+
+### 🔐 Nouveautés majeures : Connexion Google Sheets 100 % Privée (Compte de Service IAM), Autonomie IA 24/7 & Guide Utilisateur Complet
+
+Cette version permet de **fermer définitivement l'accès public** au classeur Google Sheets maître tout en garantissant un accès permanent au tableau de bord et à l'Agent IA en arrière-plan.
+
+#### 🛡️ A. Backend Google Sheets API v4 via Compte de Service (`server/googleSheetsService.ts`)
+- **Authentification serveur JWT IAM officielle** (`google-auth-library` avec scope `spreadsheets.readonly`).
+- **Chargement multi-sources des identifiants** : variables d'environnement (`GOOGLE_SERVICE_ACCOUNT_KEY` JSON brut ou Base64, `GOOGLE_APPLICATION_CREDENTIALS`) ou fichier local `service-account.json` (protégé dans `.gitignore`).
+- **Cache mémoire intelligent (TTL 60s)** pour accélérer l'affichage multi-onglets et préserver les quotas Google Cloud, avec option de rafraîchissement forcé (`?refresh=true`).
+- **Résilience automatique** : bascule transparente vers le flux CSV de secours uniquement si aucun Compte de Service n'est configuré.
+- **Nouveaux endpoints REST** :
+  - `GET /api/sheets-status` : diagnostic temps réel (état d'activation, `clientEmail`, `projectId`, `spreadsheetId`, liste des 12 onglets).
+  - `GET /api/sheets/:sheetName` : lecture normalisée en JSON des 12 feuilles du classeur privé.
+
+#### 🤖 B. Autonomie Totale 24/7 de l'Agent IA (`server/geminiService.ts`)
+- **Collecte autonome du contexte patrimonial (`getPortfolioContextForAI`)** : l'Agent IA peut désormais interroger et auditer l'intégralité du portefeuille en tâche de fond 24h/24 et 7j/7 sans aucune session navigateur ouverte ni expiration de jeton OAuth utilisateur (60 min).
+
+#### 🤝 C. Composant d'Aide au Partage Sécurisé (`ServiceAccountSharingGuide`)
+- **Guide interactif intégré dans `GoogleSheetsWorkspace` (`/sheets`)** :
+  - Copie en **1 clic** de l'adresse e-mail du robot IAM (`client_email`) avec retour visuel immédiat.
+  - Accès rapide pour ouvrir directement le classeur Google Sheets configuré.
+  - Parcours pas-à-pas en 4 étapes : copie du `client_email` → ouverture du menu *Partager* → attribution du rôle *Lecteur* ou *Éditeur* → privatisation complète du fichier (*Accès limité* + arrêt de *Publier sur le web*).
+  - Bouton **« Vérifier la connexion en direct »** interrogeant instantanément l'API Google Sheets.
+
+#### 📚 D. Mise à jour complète de la Documentation & du Versioning
+- Création du **Guide d'Utilisation complet (`GUIDE_UTILISATION.md`)** couvrant l'ensemble des modules, simulateurs, modes d'authentification et déploiements (Cloud Run / Docker NAS).
+- Ajout d'un onglet **« Guide d'utilisation FinDash »** dans la modale `GuideModal` accessible depuis la barre latérale (`Guide & Documentation`) et mise à jour de `public/GUIDE_SOURCES_GOOGLE_SHEETS.txt` en **v2.6**.
+- Harmonisation globale du numéro de version **v2.6.0** (`package.json`, barre latérale `Layout.tsx`, `GuideModal.tsx`, `CHANGELOG.md`).
+
+---
+
+## [2.5.0] - 2026-10-22
+
+### 🚀 Nouveautés majeures : Espace Google Workspace OAuth & Projections Retraite / Patrimoine
+
+#### 📂 A. Intégration Google Workspace & Explorateur Drive (`/sheets`)
+- **Connexion Google OAuth 2.0 côté client** (`GoogleAuthContext`, `GoogleSignInButton`) sans stockage de secret serveur.
+- **Explorateur Google Drive intégré** : recherche et inspection en direct des classeurs Google Sheets du compte utilisateur, navigation par onglet et aperçu tabulaire des cellules.
+- **Export patrimonial en 1 clic vers Google Sheets** : génération d'un nouveau classeur de bilan consolidé sur Google Drive avec modale de confirmation préalable.
+
+#### 🎯 B. Projections Patrimoniales Long Terme & Retraite par Dividendes
+- **Modale de Projection de Croissance Patrimoniale (`WealthGrowthProjectionModal`)** et **Carte de Prévision Retraite Dividendes (`RetirementDividendForecastCard`)**.
+- **Audit Retraite IA par titre (`AIAnalysis`)** : évaluation dédiée de la pérennité du dividende, du rendement sur coût et de la pertinence d'un renforcement dans une optique de rente retraite.
+
+---
+
+## [2.4.0] - 2026-09-19
+
+### 🚀 Nouveautés majeures : Confidentialité, Fiscalité PEA/PEA-PME, Heatmap & Simulateur d'Intérêts Composés
+
+Cette version apporte les 4 améliorations fonctionnelles majeures demandées pour le suivi patrimonial confidentiel et l'analyse prédictive :
+
+#### 👁️ A. Mode Confidentialité / Discret (Bouton Œil)
+- **Bouton toggle discret dans la barre latérale** : permet de consulter son patrimoine en lieu public (train, open space, capture d'écran) en un clic.
+- **Floutage et masquage complet des montants exacts** (`•••• €` ou flou CSS de protection) tout en conservant visibles les pourcentages (+12.4 %, 35 %, etc.) et la forme des graphiques.
+- **Synchronisation globale** via `PrivacyContext` et persistance automatique dans `localStorage` (`findash_privacy_mode`).
+- **Support complet** sur toutes les pages et composants (Overview, PEA, Dividendes, Portefeuilles, Relevés).
+
+#### 🏛️ B. Suivi du Plafond & Fiscalité du PEA et PEA-PME (`FiscalPEACard`)
+- **Jauge élégante de plafond de versement légal** :
+  - **PEA classique** : 150 000 € de plafond légal (au maximum des versements, plus de 20 ans d'ancienneté).
+  - **PEA-PME** : 75 000 € de plafond légal (ouvert en février 2023, compteur des 5 ans actif jusqu'en février 2028).
+- **Compteur du cap fiscal des 5 ans** :
+  - Décompte précis des mois et jours restants avant l'exonération d'impôt sur le revenu (IR 0 %, seuls les prélèvements sociaux de 17.2 % restent dus en cas de retrait).
+  - Statut d'exonération fiscale en temps réel avec badges et explications claires des règles fiscales françaises.
+- **Règles fiscales personnalisées pour l'ensemble du patrimoine** :
+  - Assurance-vie Linxea (ouverte en janvier 2024, cap fiscal des 8 ans en janvier 2032).
+  - Assurance-vie CARAC (ouverte il y a 20 ans, totalement exonérée d'IR, versement sous forme de rente à partir de 2028 avec conservation du capital).
+
+#### 🗺️ C. Heatmap Boursière Quotidienne (Style Finviz / S&P 500 Map)
+- **Cartographie treemap boursière interactive** intégrée dans l'onglet des analyses graphiques du PEA et des comptes de titres :
+  - Taille proportionnelle au poids de la ligne dans le portefeuille (valorisation €).
+  - Couleur dynamique selon la performance du jour (-3 % à +3 % ou plus-values globales latentes).
+  - Filtre à facettes : par Variation du Jour (24h) ou par Plus-Value Totale latente.
+  - Clic interactif ouvrant directement la fiche détaillée de l'action.
+
+#### 📈 D. Simulateur d'Intérêts Composés & Dividendes (`CompoundDividendSimulator`)
+- **Moteur de simulation prédictive multi-horizons (5, 10, 15, 20 ans)** :
+  - Intégration dans la page Dividendes (`/dividendes-pea`) sous un nouvel onglet dédié avec badge "5 / 10 / 15 ans".
+  - Curseur de rendement sur dividende (2 % à 12 %, initialisé sur votre rendement réel actuel).
+  - Curseur de croissance annuelle du dividende (DGR : Dividend Growth Rate de 0 % à 15 %).
+  - Taux de réinvestissement des dividendes (0 % à 100 %).
+  - Apport mensuel programmable (0 € à 2 000 €/mois).
+  - Prise en compte du régime fiscal (Franchise PEA 0 % IR, Flat Tax 30 %, Rente CARAC 2028, Linxea).
+- **Projections comparatives avec et sans réinvestissement** :
+  - Graphique Recharts à double surface (Capital projeté & Rente annuelle brute/nette).
+  - Tableaux prévisionnels annuels détaillés avec calcul de la rente mensuelle équivalente (effet boule de neige des dividendes).
+
+---
+
+## [2.3.0] - 2026-09-19
+
+### 🚀 Nouveautés majeures : Comparatif Graphique & Benchmark Boursier Multi-Indices
+
+Ajout d'un module complet d'analyse comparative de la performance du portefeuille face aux indices de marché de référence mondiaux et européens.
+
+#### 📈 Indices boursiers intégrés (Cotations & Séries historiques en temps réel)
+- 🇫🇷 **CAC 40 GR (Gross Return - `C40.PA`)** : Dividendes réinvestis, le benchmark de référence officiel pour comparer un PEA d'actions françaises et européennes.
+- 🇫🇷 **CAC 40 (`^FCHI`)** : Indice phare de la Bourse de Paris (cours nu).
+- 🇺🇸 **S&P 500 (`^GSPC`)** : Les 500 plus grandes capitalisations américaines (Wall Street).
+- 🇺🇸 **Nasdaq 100 (`QQQ`)** : Valeurs technologiques et de croissance américaines.
+- 🌍 **MSCI World (`CW8.PA`)** : Indice mondial diversifié sur plus de 1 500 entreprises de pays développés via l'ETF Amundi MSCI World.
+- 🇪🇺 **Euro Stoxx 50 (`^STOXX50E`)** : Les 50 géants de la zone euro.
+
+#### 🛠️ Architecture & Backend
+- **Endpoint API dédié** : `GET /api/market/benchmarks?range={1mo|3mo|6mo|1y}&interval=1d`
+  - Gestion du cache mémoire serveur (1 heure) pour optimiser les temps de réponse et préserver les quotas réseau.
+  - Résilience avec données de repli sécurisées si un indice externe est indisponible.
+  - Normalisation des points d'historique (horodatage, date ISO, cours de clôture).
+
+#### 💻 Interface Utilisateur & Composant Réutilisable (`BenchmarkComparisonCard`)
+- **Indicateurs clés (KPIs)** :
+  - Performance nette du portefeuille sur l'horizon choisi.
+  - Performance de l'indice de référence sur la même période avec cours live et devise.
+  - **Alpha relatif net** : mesure exacte de la surperformance (+) ou de la sous-performance (-) avec badge visuel distinctif.
+  - **Tendance jour (Live)** : écart de variation 24h entre votre portefeuille et l'indice.
+- **Graphique interactif Recharts normalisé** :
+  - Rebasé à **0,00 %** au premier jour de la période pour une lecture directe des écarts de trajectoire.
+  - Double courbe (Portefeuille en émeraude continue, Indice en ambre pointillé).
+  - Ligne de référence neutre à 0 %.
+  - Tooltip détaillé affichant les pourcentages relatifs, l'Alpha net calculé et le cours réel de l'indice.
+- **Tableau récapitulatif multi-indices** :
+  - Grille comparative confrontant simultanément le compte sélectionné aux 6 indices avec le calcul de l'Alpha généré pour chaque indice.
+- **Sélecteur temporel** : 1 Mois, 3 Mois, 6 Mois, 1 An.
+
+#### 📱 Intégration sur l'ensemble des pages portefeuille
+- **Historique (`/history`)** : Bascule dédiée entre la vue *Valeur Nette consolidée (€)* et la vue *Benchmark & Indices (%)*, s'appuyant sur les relevés historiques du patrimoine.
+- **PEA (`/pea`)** : Onglet graphique dédié avec préconfiguration automatique sur le **CAC 40 GR** (dividendes réinvestis).
+- **CTO (`/cto`)** : Onglet d'analyse comparative ciblant le **S&P 500** et le **MSCI World**.
+- **PEA-PME (`/pea-pme`)** : Comparaison avec le **CAC 40** et l'**Euro Stoxx 50**.
+- **Revolut (`/revolut`)** : Onglet principal *Benchmark vs Indices* adapté aux actions US et ETFs européens, ciblant le **S&P 500** et le **Nasdaq 100**.
+
+---
+
+## [2.2.0] - 2026-09-18
+
+### ✨ Améliorations & Exports
+- **Export & Sauvegarde NAS** : Intégration du bouton de téléchargement de l'archive ZIP compilée (`findash-v2.2-nas-dist.zip`) directement dans la barre latérale.
+- **Guide des sources Google Sheets** : Modal interactif et document texte (`/public/GUIDE_SOURCES_GOOGLE_SHEETS.txt`) détaillant l'architecture des onglets, les GID et les colonnes attendues.
+- **Support complet Revolut** : Reconstitution automatique du PRU, des plus-values latentes et du journal des dividendes par parsing dynamique des transactions d'achats/ventes/splits.
+- **Crowdfunding immobilier** : Filtrage strict des projets remboursés/échus et valorisation des 29 opérations en cours.
+
+---
+
+## [2.1.0] - 2026-09-10
+
+### 📊 Consolidation du patrimoine & Dividendes
+- **Page Dividendes** : Calendrier prévisionnel, ventilation mensuelle et historique annuel des dividendes perçus (PEA, CTO, Revolut).
+- **Crypto & Cotations en direct** : Suivi des cours en temps réel pour Bitcoin (BTC), Ethereum (ETH) et Solana (SOL) avec valorisation en EUR et USD.
+- **Analyse IA Gemini** : Module de diagnostic patrimonial, scoring de diversification et recommandations d'optimisation fiscale et financière.
+
+---
+
+## [2.0.0] - 2026-09-01
+
+### 🏗️ Refonte complète FinDash
+- Migration vers une stack moderne React 19, Vite, Tailwind CSS et Express / Node.js.
+- Synchronisation en direct avec le classeur maître Google Sheets publié sur le web via CSV.
+- Navigation multi-enveloppes (Vue d'ensemble, Historique, PEA, CTO, Revolut, PEA PME, Crypto, Crowdfunding, Analyse IA).
+- Mode sombre optimisé avec charte financière émeraude/zinc haute lisibilité.

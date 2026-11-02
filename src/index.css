@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    @apply bg-zinc-950 text-zinc-50 antialiased tracking-[0.005em];
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  td,
+  th {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Mode Confidentialité / Discret */
+.privacy-mode-active .privacy-blur {
+  filter: blur(7px);
+  user-select: none;
+  pointer-events: none;
+  transition: filter 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.privacy-mode-active .privacy-mask::before {
+  content: "•••• €";
+}

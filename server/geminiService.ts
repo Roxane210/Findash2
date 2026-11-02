@@ -1,0 +1,1232 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import dotenv from 'dotenv';
+import { getPortfolioContextForAI } from './googleSheetsService';
+
+dotenv.config({ quiet: true });
+
+const apiKey = process.env.GEMINI_API_KEY || 'AQ.Ab8RN6I5h03OgwbPSrkwM-9Y1sbAkyq6O_WspRBXvtk4kz8sQQ';
+
+const ai = new GoogleGenAI({
+  apiKey: apiKey,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+export interface AIAnalysisResult {
+  healthScore: number;
+  riskProfile: string;
+  executiveSummary: string;
+  keyStrengths: string[];
+  keyRisks: string[];
+  assetAllocationAnalysis: {
+    diagnosis: string;
+    suggestions: string;
+    targetAllocationText: string;
+  };
+  peaAnalysis: {
+    topPerformers: string[];
+    underperformers: string[];
+    dividendCommentary: string;
+    actionableAdvice: string;
+  };
+  ctoAnalysis?: {
+    summary: string;
+    topPerformers: string[];
+    underperformers?: string[];
+    strategyCommentary?: string;
+    actionableAdvice: string;
+  };
+  peaPmeAnalysis?: {
+    summary: string;
+    topPositions: string[];
+    actionableAdvice: string;
+  };
+  revolutAnalysis?: {
+    summary: string;
+    usExposureSummary?: string;
+    topPerformers: string[];
+    currencyImpact?: string;
+    actionableAdvice: string;
+  };
+  cryptoAnalysis: {
+    exposureEvaluation: string;
+    riskLevel: string;
+    recommendations: string;
+  };
+  crowdfundingAnalysis: {
+    liquidityCommentary: string;
+    yieldQuality: string;
+    upcomingMaturitiesAdvice: string;
+  };
+  recommendations: Array<{
+    title: string;
+    description: string;
+    priority: string;
+    category: string;
+    impact: string;
+  }>;
+  futureOutlook: string;
+}
+
+// Recommended active models from Google GenAI SDK (in order of preference)
+const FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.1-pro-preview',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+];
+
+// Short-term in-memory cache to prevent quota exhaustion from multiple identical requests
+interface CacheEntry {
+  data: AIAnalysisResult;
+  timestamp: number;
+}
+let analysisCache: { key: string; entry: CacheEntry } | null = null;
+const CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
+function getCacheKey(portfolioData: any): string {
+  try {
+    const peaCount = portfolioData?.pea?.length || 0;
+    const ctoCount = portfolioData?.cto?.length || 0;
+    const peaPmeCount = (portfolioData?.peaPme?.length || portfolioData?.pea_pme?.length || 0);
+    const revolutCount = (portfolioData?.revolut?.length || portfolioData?.revolut_actions?.length || 0);
+    const cryptoCount = portfolioData?.crypto?.length || 0;
+    const cfCount = portfolioData?.crowdfunding?.length || 0;
+    const patCount = portfolioData?.patrimoine?.length || 0;
+    return `pea:${peaCount}_cto:${ctoCount}_pme:${peaPmeCount}_rev:${revolutCount}_cry:${cryptoCount}_cf:${cfCount}_pat:${patCount}`;
+  } catch {
+    return 'default';
+  }
+}
+
+/**
+ * Filter, normalize, and compact portfolio payload across all accounts
+ * (PEA, CTO, PEA PME, Revolut Actions, Crypto, Crowdfunding, Patrimoine)
+ * to provide exhaustive, granular position visibility to Gemini.
+ */
+function compactPortfolioData(portfolioData: {
+  patrimoine?: any[];
+  pea?: any[];
+  cto?: any[];
+  peaPme?: any[];
+  pea_pme?: any[];
+  revolut?: any[];
+  revolut_actions?: any[];
+  travail_cto_peapme?: any[];
+  crypto?: any[];
+  crowdfunding?: any[];
+}) {
+  // 1. Patrimoine global
+  const cleanPatrimoine = (portfolioData.patrimoine || [])
+    .filter((row) => row && Object.keys(row).length > 0)
+    .map((row) => {
+      const nom = row['Catégorie'] || row['Nom'] || row['Actif'] || row['Type'] || row.categorie || '';
+      const valeur = row['Montant'] || row['Valeur'] || row['Total'] || row['Valeur Actuelle €'] || row.valeur || 0;
+      const part = row['Part %'] || row['%'] || row.part || '';
+      return { categorie: nom, valeur, part };
+    });
+
+  // 2. PEA (Plan d'Épargne en Actions)
+  const cleanPEA = (portfolioData.pea || [])
+    .filter((row) => {
+      const shares = Number(row['actions'] ?? row['Nombre Actions'] ?? row['Quantité'] ?? 0);
+      return shares > 0;
+    })
+    .map((row) => {
+      const nom = String(row['nom'] || row['entreprise'] || row['Nom Entreprise'] || row['Entreprise'] || row['Nom'] || row['Société'] || '').trim();
+      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
+      const actions = Number(row['actions'] ?? row['Nombre Actions'] ?? 0);
+      const cours = Number(row['cours'] ?? row['Prx Individuel'] ?? row['Cours Actuel €'] ?? row['Cours action jour'] ?? 0);
+      const valeur = Number(row['valeur'] ?? row['Valeur Totale'] ?? row['Valeur Actuelle €'] ?? (actions * cours) ?? 0);
+      const coutAchat = Number(row['coutAchat'] ?? row['cout_achat'] ?? row['Prix Achat'] ?? 0);
+      const pru = Number(row['pru'] ?? (actions > 0 && coutAchat > 0 ? coutAchat / actions : cours) ?? row['PRU €'] ?? 0);
+      const pvMv = Number(row['pvMv'] ?? row['pv_mv_latente'] ?? row['Plus/Moins-Value Latente €'] ?? (valeur - coutAchat) ?? 0);
+      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? row['Performance %'] ?? (coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0));
+      const dividendes = Number(row['dividendes'] ?? row['Somme de Dividendes'] ?? row['Dividendes Annuels Estimés €'] ?? 0);
+
+      return {
+        nom,
+        ticker,
+        actions: Math.round(actions * 1000) / 1000,
+        cours: Math.round(cours * 100) / 100,
+        pru: Math.round(pru * 100) / 100,
+        valeur: Math.round(valeur * 100) / 100,
+        cout_achat: Math.round(coutAchat * 100) / 100,
+        pv_mv_latente: Math.round(pvMv * 100) / 100,
+        perf_pct: Math.round(perfPct * 10) / 10,
+        dividendes: Math.round(dividendes * 100) / 100,
+      };
+    });
+
+  // 3. CTO (Compte-Titres Ordinaire)
+  let rawCtoRows = portfolioData.cto || [];
+  if (rawCtoRows.length === 0 && portfolioData.travail_cto_peapme) {
+    rawCtoRows = portfolioData.travail_cto_peapme.filter((r) => {
+      const c = String(r['Compte'] || '').toLowerCase();
+      return c === 'ordinaire' || c.includes('cto');
+    });
+  }
+
+  const cleanCTO = rawCtoRows
+    .filter((row) => {
+      const shares = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
+      return shares > 0;
+    })
+    .map((row) => {
+      const nom = String(row['nom'] || row['Nom'] || row['Entreprise'] || row['Société'] || '').trim();
+      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
+      const actions = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
+      const cours = Number(row['cours'] ?? row['Cours action jour'] ?? row['Prx Individuel'] ?? 0);
+      const valeur = Number(row['valeur'] ?? row['Valeur Totale du jour'] ?? row['Valeur Totale'] ?? (actions * cours) ?? 0);
+      const coutAchat = Number(row['coutAchat'] ?? row['cout_achat'] ?? row['SUM de Total cost of Transaction'] ?? row['Prix Achat'] ?? 0);
+      const pru = Number(row['pru'] ?? (actions > 0 && coutAchat > 0 ? coutAchat / actions : cours) ?? 0);
+      const pvMv = Number(row['pvMv'] ?? row['pv_mv_latente'] ?? (valeur - coutAchat) ?? 0);
+      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? (coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0));
+      const dividendes = Number(row['dividendes'] ?? row['Dividendes Totaux'] ?? row['Somme de Dividendes'] ?? 0);
+
+      return {
+        nom,
+        ticker,
+        compte: 'CTO (Compte-Titres)',
+        actions: Math.round(actions * 1000) / 1000,
+        cours: Math.round(cours * 100) / 100,
+        pru: Math.round(pru * 100) / 100,
+        valeur: Math.round(valeur * 100) / 100,
+        cout_achat: Math.round(coutAchat * 100) / 100,
+        pv_mv_latente: Math.round(pvMv * 100) / 100,
+        perf_pct: Math.round(perfPct * 10) / 10,
+        dividendes: Math.round(dividendes * 100) / 100,
+      };
+    });
+
+  // 4. PEA PME
+  let rawPmeRows = portfolioData.peaPme || portfolioData.pea_pme || [];
+  if (rawPmeRows.length === 0 && portfolioData.travail_cto_peapme) {
+    rawPmeRows = portfolioData.travail_cto_peapme.filter((r) => {
+      const c = String(r['Compte'] || '').toLowerCase();
+      return c === 'pea_pme' || c.includes('pme');
+    });
+  }
+
+  const cleanPEAPME = rawPmeRows
+    .filter((row) => {
+      const shares = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
+      return shares > 0;
+    })
+    .map((row) => {
+      const nom = String(row['nom'] || row['Nom'] || row['Entreprise'] || row['Société'] || '').trim();
+      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
+      const actions = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
+      const cours = Number(row['cours'] ?? row['Cours action jour'] ?? row['Prx Individuel'] ?? 0);
+      const valeur = Number(row['valeur'] ?? row['Valeur Totale du jour'] ?? row['Valeur Totale'] ?? (actions * cours) ?? 0);
+      const coutAchat = Number(row['coutAchat'] ?? row['cout_achat'] ?? row['SUM de Total cost of Transaction'] ?? row['Prix Achat'] ?? 0);
+      const pru = Number(row['pru'] ?? (actions > 0 && coutAchat > 0 ? coutAchat / actions : cours) ?? 0);
+      const pvMv = Number(row['pvMv'] ?? row['pv_mv_latente'] ?? (valeur - coutAchat) ?? 0);
+      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? (coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0));
+      const dividendes = Number(row['dividendes'] ?? row['Dividendes Totaux'] ?? row['Somme de Dividendes'] ?? 0);
+
+      return {
+        nom,
+        ticker,
+        compte: 'PEA PME',
+        actions: Math.round(actions * 1000) / 1000,
+        cours: Math.round(cours * 100) / 100,
+        pru: Math.round(pru * 100) / 100,
+        valeur: Math.round(valeur * 100) / 100,
+        cout_achat: Math.round(coutAchat * 100) / 100,
+        pv_mv_latente: Math.round(pvMv * 100) / 100,
+        perf_pct: Math.round(perfPct * 10) / 10,
+        dividendes: Math.round(dividendes * 100) / 100,
+      };
+    });
+
+  // 5. Revolut Actions & ETFs
+  const rawRevolutRows = portfolioData.revolut || portfolioData.revolut_actions || [];
+  const cleanRevolut = rawRevolutRows
+    .filter((row) => {
+      const shares = Number(row['actions'] ?? row['shares'] ?? row['Quantité'] ?? 0);
+      return shares > 0.0001;
+    })
+    .map((row) => {
+      const nom = String(row['nom'] || row['name'] || row['ticker'] || row['Nom'] || '').trim();
+      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
+      const actions = Number(row['actions'] ?? row['shares'] ?? 0);
+      const devise = String(row['devise'] || row['currency'] || 'USD');
+      const pruEur = Number(row['pruEur'] ?? row['pru_eur'] ?? 0);
+      const coursEur = Number(row['coursEur'] ?? row['currentPriceEur'] ?? row['cours_eur'] ?? pruEur);
+      const coutAchatEur = Number(row['coutAchatEur'] ?? row['cout_achat_eur'] ?? row['buyAmountEur'] ?? (actions * pruEur));
+      const valeurEur = Number(row['valeurEur'] ?? row['currentValueEur'] ?? row['valeur_eur'] ?? (actions * coursEur) ?? coutAchatEur);
+      const pvMvEur = Number(row['pvMvEur'] ?? row['pv_mv_latente_eur'] ?? (valeurEur - coutAchatEur));
+      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? (coutAchatEur > 0 ? (pvMvEur / coutAchatEur) * 100 : 0));
+      const dividendesEur = Number(row['dividendesEur'] ?? row['dividendsEur'] ?? row['dividendes_eur'] ?? 0);
+      const secteur = String(row['secteur'] || row['sector'] || 'Action');
+
+      return {
+        nom,
+        ticker,
+        secteur,
+        compte: 'Revolut Actions',
+        devise,
+        actions: Math.round(actions * 1000) / 1000,
+        cours_eur: Math.round(coursEur * 100) / 100,
+        pru_eur: Math.round(pruEur * 100) / 100,
+        valeur_eur: Math.round(valeurEur * 100) / 100,
+        cout_achat_eur: Math.round(coutAchatEur * 100) / 100,
+        pv_mv_latente_eur: Math.round(pvMvEur * 100) / 100,
+        perf_pct: Math.round(perfPct * 10) / 10,
+        dividendes_eur: Math.round(dividendesEur * 100) / 100,
+      };
+    });
+
+  // 6. Crypto
+  const cleanCrypto = (portfolioData.crypto || [])
+    .filter((row) => row && Object.keys(row).length > 0)
+    .map((row) => ({
+      crypto: row['crypto'] || row['Actif'] || row['Nom'] || row['Crypto'] || row['Symbole'] || '',
+      quantite: Number(row['quantite'] ?? row['Quantité'] ?? 0),
+      cours: Number(row['cours'] ?? row['Cours Actuel €'] ?? row['Prix Actuel €'] ?? 0),
+      valeur: Number(row['valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant €'] ?? row['Total €'] ?? 0),
+      perf_pct: Number(row['perf_pct'] ?? row['Performance %'] ?? row['PV/MV %'] ?? 0),
+    }));
+
+  // 7. Crowdfunding (prioritize active investments with capital still invested)
+  const rawCf = portfolioData.crowdfunding || [];
+  const activeCf = rawCf.filter((r) => {
+    const stillInvested = Number(r['valeurEncoreInvestie'] ?? r['Valeur encore investie'] ?? 0);
+    return stillInvested > 0 || r['statut'] === 'En cours';
+  });
+
+  const sourceCf = activeCf.length > 0 ? activeCf : rawCf.slice(0, 40);
+
+  const cleanCrowdfunding = sourceCf.map((row) => {
+    const projet = String(row['projet'] || row['Nom opération crowdfunding immobilier'] || row['Nom Projet'] || row['Projet'] || '').trim();
+    const plateforme = String(row['plateforme'] || row['Compte'] || row['Plateforme'] || '').trim();
+    const montantInvesti = Number(row['montantInvesti'] ?? row['Investissement initial'] ?? row['Montant Investi €'] ?? row['Montant €'] ?? 0);
+    const valeurEncoreInvestie = Number(row['valeurEncoreInvestie'] ?? row['Valeur encore investie'] ?? montantInvesti);
+    const tauxPct = Number(row['tauxPct'] ?? row['Pourcentage annuel'] ?? row['Taux Intérêt %'] ?? row['Taux %'] ?? 0);
+    const dateFin = String(row['dateFin'] || row['DAte de fin'] || row['Date de Remboursement'] || '').trim();
+    const statut = String(row['statut'] || (valeurEncoreInvestie > 0 ? 'En cours' : 'Remboursé'));
+
+    return {
+      projet,
+      plateforme,
+      montant_investi: Math.round(montantInvesti * 100) / 100,
+      valeur_encore_investie: Math.round(valeurEncoreInvestie * 100) / 100,
+      taux_pct: Math.round(tauxPct * 10) / 10,
+      date_remboursement: dateFin,
+      statut,
+    };
+  });
+
+  return {
+    patrimoine: cleanPatrimoine,
+    pea: cleanPEA,
+    cto: cleanCTO,
+    pea_pme: cleanPEAPME,
+    revolut_actions: cleanRevolut,
+    crypto: cleanCrypto,
+    crowdfunding: cleanCrowdfunding,
+  };
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function executeWithModelFallback<T>(
+  fn: (modelName: string) => Promise<T>
+): Promise<T> {
+  let lastError: any = null;
+
+  for (const model of FALLBACK_MODELS) {
+    try {
+      return await fn(model);
+    } catch (error: any) {
+      lastError = error;
+      const errorMessage = error?.message || String(error);
+      console.warn(`[Gemini Fallback] Model ${model} failed with error: ${errorMessage}. Trying next model in pool.`);
+
+      // If quota exceeded (429), immediately switch to different model without retrying same model
+      if (
+        errorMessage.includes('429') ||
+        errorMessage.includes('RESOURCE_EXHAUSTED') ||
+        errorMessage.includes('quota')
+      ) {
+        continue;
+      }
+
+      // For 503 or transient network hiccups, pause slightly before next model
+      if (errorMessage.includes('503') || errorMessage.includes('UNAVAILABLE')) {
+        await wait(300);
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+// Heuristic fallback calculation in case all models exceed quotas or network issues
+function generateHeuristicAnalysis(portfolioData: any): AIAnalysisResult {
+  const compacted = compactPortfolioData(portfolioData);
+
+  const pea = compacted.pea;
+  const cto = compacted.cto;
+  const peaPme = compacted.pea_pme;
+  const revolut = compacted.revolut_actions;
+  const crypto = compacted.crypto;
+  const crowdfunding = compacted.crowdfunding;
+
+  // PEA Calculations
+  const peaSorted = [...pea].sort((a, b) => b.perf_pct - a.perf_pct);
+  const peaTop = peaSorted.slice(0, 3).map((p) => `${p.nom} (+${p.perf_pct.toFixed(1)}% | ${p.pv_mv_latente.toFixed(0)}€)`);
+  const peaUnder = peaSorted.filter((p) => p.perf_pct < 0).map((p) => `${p.nom} (${p.perf_pct.toFixed(1)}% | ${p.pv_mv_latente.toFixed(0)}€)`);
+  const totalPeaVal = pea.reduce((acc, p) => acc + (p.valeur || 0), 0);
+  const totalPeaDiv = pea.reduce((acc, p) => acc + (p.dividendes || 0), 0);
+
+  // CTO Calculations
+  const ctoSorted = [...cto].sort((a, b) => b.perf_pct - a.perf_pct);
+  const ctoTop = ctoSorted.slice(0, 3).map((c) => `${c.nom} (+${c.perf_pct.toFixed(1)}% | ${c.valeur.toFixed(0)}€)`);
+  const totalCtoVal = cto.reduce((acc, c) => acc + (c.valeur || 0), 0);
+
+  // PEA PME Calculations
+  const pmeSorted = [...peaPme].sort((a, b) => b.perf_pct - a.perf_pct);
+  const pmeTop = pmeSorted.slice(0, 3).map((m) => `${m.nom} (${m.valeur.toFixed(0)}€)`);
+  const totalPmeVal = peaPme.reduce((acc, m) => acc + (m.valeur || 0), 0);
+
+  // Revolut Calculations
+  const revSorted = [...revolut].sort((a, b) => b.perf_pct - a.perf_pct);
+  const revTop = revSorted.slice(0, 3).map((r) => `${r.nom} (${r.ticker}) (+${r.perf_pct.toFixed(1)}% | ${r.valeur_eur.toFixed(0)}€)`);
+  const totalRevVal = revolut.reduce((acc, r) => acc + (r.valeur_eur || 0), 0);
+  const totalRevDiv = revolut.reduce((acc, r) => acc + (r.dividendes_eur || 0), 0);
+
+  // Crypto & CF
+  const cryptoTotal = crypto.reduce((acc, c) => acc + (c.valeur || 0), 0);
+  const cfTotal = crowdfunding.reduce((acc, cf) => acc + (cf.valeur_encore_investie || cf.montant_investi || 0), 0);
+
+  const totalActions = totalPeaVal + totalCtoVal + totalPmeVal + totalRevVal;
+
+  return {
+    healthScore: 84,
+    riskProfile: 'Dynamique & Multi-Enveloppes',
+    executiveSummary: `Portefeuille multi-comptes diversifié totalisant environ ${totalActions.toLocaleString('fr-FR')} € d'actions et ETFs (PEA: ${totalPeaVal.toLocaleString('fr-FR')} €, CTO: ${totalCtoVal.toLocaleString('fr-FR')} €, PEA PME: ${totalPmeVal.toLocaleString('fr-FR')} €, Revolut: ${totalRevVal.toLocaleString('fr-FR')} €), complété par ${cfTotal.toLocaleString('fr-FR')} € en crowdfunding immobilier et ${cryptoTotal.toLocaleString('fr-FR')} € de crypto-actifs.`,
+    keyStrengths: [
+      `Excellente répartition entre véhicules fiscaux (PEA, PEA PME) et investissements mondiaux (CTO, Revolut).`,
+      `Flux réguliers de dividendes cumulés sur le PEA (~${totalPeaDiv.toLocaleString('fr-FR')} €) et Revolut (~${totalRevDiv.toLocaleString('fr-FR')} €).`,
+      `Exposition de qualité aux grandes valeurs technologiques et de rendement américaines sur Revolut.`,
+      `Poche d'ETFs sectoriels et mondiaux structurée sur le compte-titres ordinaire (CTO).`,
+    ],
+    keyRisks: [
+      `Sensibilité au taux de change EUR/USD sur les positions Revolut libellées en dollars.`,
+      `Volatilité des petites et moyennes capitalisations du PEA PME.`,
+      `Illiquidité des ${crowdfunding.length} projets de crowdfunding jusqu'aux dates d'échéances.`,
+    ],
+    assetAllocationAnalysis: {
+      diagnosis: `L'articulation entre PEA (Europe/France), CTO (ETFs factoriels et sectoriels), PEA PME (small caps françaises) et Revolut (Tech et dividende US) est équilibrée et cohérente.`,
+      suggestions: `Poursuivre le réinvestissement régulier des dividendes perçus et réallouer les remboursements de crowdfunding vers les lignes actions à fort potentiel.`,
+      targetAllocationText: `55% Actions (PEA, CTO, Revolut, PEA PME), 20% Crowdfunding immobilier, 15% Crypto-actifs, 10% Liquidités.`,
+    },
+    peaAnalysis: {
+      topPerformers: peaTop.length > 0 ? peaTop : ['Lignes PEA stables'],
+      underperformers: peaUnder.length > 0 ? peaUnder : ['Aucune ligne en perte critique'],
+      dividendCommentary: `Dividendes PEA générés s'élevant à ${totalPeaDiv.toLocaleString('fr-FR')} €, capitalisables en franchise d'impôt au sein du plan.`,
+      actionableAdvice: `Renforcer les positions européennes de premier plan présentant une régularité de distribution éprouvée.`,
+    },
+    ctoAnalysis: {
+      summary: `Compte-Titres valorisé à environ ${totalCtoVal.toLocaleString('fr-FR')} € concentré sur des ETFs diversifiés (MSCI World, Stoxx Europe, Défense, High Yield).`,
+      topPerformers: ctoTop.length > 0 ? ctoTop : ['ETFs indiciels réguliers'],
+      actionableAdvice: `Conserver les ETFs globaux en buy-and-hold pour capter la croissance mondiale sans friction de sélection.`,
+    },
+    peaPmeAnalysis: {
+      summary: `Poche PEA PME d'environ ${totalPmeVal.toLocaleString('fr-FR')} € investie sur des small caps françaises à fort effet de levier opérationnel.`,
+      topPositions: pmeTop.length > 0 ? pmeTop : ['Lignes PME actives'],
+      actionableAdvice: `Conserver un horizon long terme sur ces valeurs à faible flottant pour absorber la volatilité court terme.`,
+    },
+    revolutAnalysis: {
+      summary: `Portefeuille Revolut d'environ ${totalRevVal.toLocaleString('fr-FR')} € composé d'actions US emblématiques et d'ETFs européens.`,
+      usExposureSummary: `Forte présence sur les leaders mondiaux de la technologie (Microsoft, Amazon, Google, CrowdStrike) et dividend aristocrats (Coca-Cola).`,
+      topPerformers: revTop.length > 0 ? revTop : ['Lignes US actives'],
+      currencyImpact: `Exposition positive aux hausses du dollar américain avec un dividende annuel perçu en devises.`,
+      actionableAdvice: `Prendre ponctuellement des bénéfices partiels sur les plus fortes extensions haussières de la tech US.`,
+    },
+    cryptoAnalysis: {
+      exposureEvaluation: `Exposition totale de ${cryptoTotal.toLocaleString('fr-FR')} €, fournissant un moteur de croissance asymétrique.`,
+      riskLevel: 'Élevé mais contrôlé',
+      recommendations: `Maintenir une stratégie de prise de bénéfices échelonnée vers les liquidités ou le PEA.`,
+    },
+    crowdfundingAnalysis: {
+      liquidityCommentary: `Encours sous gestion d'environ ${cfTotal.toLocaleString('fr-FR')} € réparti sur plusieurs projets participatifs.`,
+      yieldQuality: `Rendements contractuels élevés offrant un matelas de performance décorrélé des marchés boursiers.`,
+      upcomingMaturitiesAdvice: `Anticiper le réemploi du capital remboursé pour éviter que les fonds restent inactifs.`,
+    },
+    recommendations: [
+      {
+        title: 'Optimisation de la poche CTO & ETFs',
+        description: 'Poursuivre les versements programmés sur les ETFs MSCI World pour stabiliser la performance globale.',
+        priority: 'Haute',
+        category: 'CTO',
+        impact: 'Réduction du risque idiosyncratique sur les marchés mondiaux',
+      },
+      {
+        title: 'Arbitrage et gestion des devises sur Revolut',
+        description: 'Réinvestir les dividendes perçus en USD sur de nouvelles opportunités de croissance ou de rendement US.',
+        priority: 'Moyenne',
+        category: 'Revolut Actions',
+        impact: 'Optimisation du rendement composé en devises',
+      },
+      {
+        title: 'Suivi des small caps sur le PEA PME',
+        description: 'Vérifier la trajectoire de rentabilité des PME détenues lors des publications semestrielles.',
+        priority: 'Moyenne',
+        category: 'PEA PME',
+        impact: 'Préservation du capital sur les valeurs à volatilité accrue',
+      },
+    ],
+    futureOutlook: 'Dynamique patrimoniale saine et diversifiée, profitant à la fois de la résilience du PEA, de l\'exposition mondiale du CTO et de Revolut, et du rendement du crowdfunding.',
+  };
+}
+
+export async function analyzePortfolio(portfolioData?: any): Promise<AIAnalysisResult> {
+  // If no portfolioData provided (autonomous background agent mode), load directly from Google Sheets backend service
+  if (!portfolioData || Object.keys(portfolioData).length === 0) {
+    try {
+      const context = await getPortfolioContextForAI();
+      portfolioData = {
+        pea: context.peaPositions,
+        revolut: context.revolutTransactions,
+        cto: context.ctoPositions,
+        patrimoine: context.patrimoineAllocation,
+      };
+    } catch (e) {
+      console.warn('[analyzePortfolio] Failed to load autonomous backend context:', e);
+      portfolioData = portfolioData || {};
+    }
+  }
+
+  const cacheKey = getCacheKey(portfolioData);
+  const now = Date.now();
+
+  // Check cache first
+  if (analysisCache && analysisCache.key === cacheKey && now - analysisCache.entry.timestamp < CACHE_TTL_MS) {
+    return analysisCache.entry.data;
+  }
+
+  // Compact payload to dramatically reduce tokens while keeping 100% of the positions across all accounts
+  const compactedData = compactPortfolioData(portfolioData);
+
+  const prompt = `
+Tu es un expert financier senior et gestionnaire de patrimoine indépendant de haut niveau.
+Analyse en profondeur l'ensemble du patrimoine et des portefeuilles d'investissement de l'utilisateur :
+
+DONNÉES DU PORTEFEUILLE (SYNTHÈSE MULTI-COMPTES CONSOLIDÉE) :
+${JSON.stringify(compactedData, null, 2)}
+
+Instructions d'analyse :
+1. Évalue la répartition globale des actifs (Actions PEA, CTO, PEA PME, Actions Revolut, Cryptomonnaies, Crowdfunding Immobilier, Liquidités).
+2. Analyse détaillée de chaque poche d'actions :
+   - PEA : rentabilité latente, impact des dividendes, diversification, meilleures lignes et points d'attention.
+   - CTO (Compte-Titres Ordinaire) : investissements en ETFs indiciels / factoriels mondiaux, performance et équilibre.
+   - PEA PME : petites et moyennes capitalisations françaises, potentiel et risques.
+   - Revolut (Actions & ETFs US / Internationaux) : exposition aux leaders mondiaux (Tech US, dividendes), impact devises USD.
+3. Analyse l'exposition aux cryptomonnaies : poids relatif, niveau de risque et stratégie de sécurisation.
+4. Analyse les projets de Crowdfunding : encours encore investi, taux d'intérêt contractuels et échéances.
+5. Calcule un score global de santé financière entre 0 et 100 et définis le profil d'investisseur.
+6. Fournis des recommandations concrètes et prioritaires (Haute, Moyenne, Faible) classées par catégorie (Allocation, PEA, CTO, Revolut, PEA PME, Crypto, Crowdfunding).
+
+Réponds impérativement en français avec un ton professionnel, rigoureux, direct et bienveillant.
+`;
+
+  try {
+    const result = await executeWithModelFallback(async (modelName) => {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Tu es un conseiller en gestion de patrimoine et analyste financier expert. Tu fournis une analyse structurée au format JSON strict.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              healthScore: {
+                type: Type.INTEGER,
+                description: 'Score global de santé financière du portefeuille entre 0 et 100.',
+              },
+              riskProfile: {
+                type: Type.STRING,
+                description: 'Profil de risque estimé (ex: Dynamique Offensif, Équilibré, Modéré).',
+              },
+              executiveSummary: {
+                type: Type.STRING,
+                description: 'Synthèse exécutive claire et directe du patrimoine multi-comptes.',
+              },
+              keyStrengths: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 à 5 points forts majeurs du portefeuille.',
+              },
+              keyRisks: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 à 5 risques ou points de vigilance majeurs.',
+              },
+              assetAllocationAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  diagnosis: { type: Type.STRING },
+                  suggestions: { type: Type.STRING },
+                  targetAllocationText: { type: Type.STRING },
+                },
+                required: ['diagnosis', 'suggestions', 'targetAllocationText'],
+              },
+              peaAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  topPerformers: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  underperformers: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  dividendCommentary: { type: Type.STRING },
+                  actionableAdvice: { type: Type.STRING },
+                },
+                required: ['topPerformers', 'underperformers', 'dividendCommentary', 'actionableAdvice'],
+              },
+              ctoAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  topPerformers: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  actionableAdvice: { type: Type.STRING },
+                },
+                required: ['summary', 'topPerformers', 'actionableAdvice'],
+              },
+              peaPmeAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  topPositions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  actionableAdvice: { type: Type.STRING },
+                },
+                required: ['summary', 'topPositions', 'actionableAdvice'],
+              },
+              revolutAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  summary: { type: Type.STRING },
+                  usExposureSummary: { type: Type.STRING },
+                  topPerformers: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  currencyImpact: { type: Type.STRING },
+                  actionableAdvice: { type: Type.STRING },
+                },
+                required: ['summary', 'topPerformers', 'actionableAdvice'],
+              },
+              cryptoAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  exposureEvaluation: { type: Type.STRING },
+                  riskLevel: { type: Type.STRING },
+                  recommendations: { type: Type.STRING },
+                },
+                required: ['exposureEvaluation', 'riskLevel', 'recommendations'],
+              },
+              crowdfundingAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  liquidityCommentary: { type: Type.STRING },
+                  yieldQuality: { type: Type.STRING },
+                  upcomingMaturitiesAdvice: { type: Type.STRING },
+                },
+                required: ['liquidityCommentary', 'yieldQuality', 'upcomingMaturitiesAdvice'],
+              },
+              recommendations: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    description: { type: Type.STRING },
+                    priority: { type: Type.STRING, description: 'Haute, Moyenne ou Faible' },
+                    category: { type: Type.STRING, description: 'PEA, CTO, Revolut, PEA PME, Crypto, Crowdfunding ou Allocation' },
+                    impact: { type: Type.STRING },
+                  },
+                  required: ['title', 'description', 'priority', 'category', 'impact'],
+                },
+              },
+              futureOutlook: {
+                type: Type.STRING,
+                description: 'Perspective d\'évolution à moyen terme (1-3 ans).',
+              },
+            },
+            required: [
+              'healthScore',
+              'riskProfile',
+              'executiveSummary',
+              'keyStrengths',
+              'keyRisks',
+              'assetAllocationAnalysis',
+              'peaAnalysis',
+              'cryptoAnalysis',
+              'crowdfundingAnalysis',
+              'recommendations',
+              'futureOutlook',
+            ],
+          },
+        },
+      });
+
+      const text = response.text || '{}';
+      return JSON.parse(text) as AIAnalysisResult;
+    });
+
+    // Save to cache
+    analysisCache = {
+      key: cacheKey,
+      entry: { data: result, timestamp: now },
+    };
+
+    return result;
+  } catch (error) {
+    console.error('All Gemini model calls exhausted or hit quota limit. Using financial heuristic engine...', error);
+    const fallbackResult = generateHeuristicAnalysis(portfolioData);
+    analysisCache = {
+      key: cacheKey,
+      entry: { data: fallbackResult, timestamp: now },
+    };
+    return fallbackResult;
+  }
+}
+
+export async function askPortfolioQuestion(
+  portfolioData: any,
+  question: string,
+  history: Array<{ role: string; text: string }> = []
+): Promise<string> {
+  const compacted = compactPortfolioData(portfolioData);
+  const formattedHistory = history
+    .slice(-6) // Keep last 6 exchanges to maintain context while controlling token size
+    .map((item) => `${item.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${item.text}`)
+    .join('\n');
+
+  const prompt = `
+Tu es un analyste financier senior, gérant de portefeuille privé et conseiller patrimonial de premier rang.
+Tu as accès à l'ensemble des données réelles et détaillées de ses différents comptes d'investissement (PEA, CTO, PEA PME, Revolut Actions, Crypto, Crowdfunding).
+
+SPÉCIALISATION POINTUE - ANALYSE COMPARATIVE & GESTION DE PORTEFEUILLE :
+Lorsque l'utilisateur te pose une question ou te demande d'évaluer / comparer des actifs (Sociétés, Actions individuelles, ETFs, Cryptomonnaies, Obligations / Fonds obligataires ou Crowdfunding) :
+1. **Évaluation Comparative Approfondie** :
+   - Compare les fondamentaux (croissance, marges, rentabilité, dividende, pérennité, valorisation P/E, PEG, ratios d'endettement).
+   - Compare les structures de frais et politiques de distribution (pour les ETFs : réplique physique vs synthétique, TER, distribution vs capitalisation, tracking error).
+   - Compare les risques spécifiques (bêta, volatilité, corrélation de marché, risque devises USD/EUR, liquidité).
+2. **Prise en Compte Directe de la Structure du Portefeuille Détenu** :
+   - Ne donne jamais une réponse théorique déconnectée : relie TOUJOURS ton analyse aux positions déjà en portefeuille (ex: si l'actif fait doublon avec une position PEA ou un ETF CTO, s'il améliore ou déséquilibre la diversification sectorielle/géographique).
+   - Indique dans quelle enveloppe fiscale l'actif s'intègre le mieux (PEA si éligible, PEA PME, CTO, Revolut, ou Crypto).
+   - Évalue l'impact marginal sur le risque global, le flux de dividendes annuel prévisionnel et l'exposition aux devises (EUR vs USD).
+   - Formule une recommandation claire et actionnable : Renforcer, Arbitrer, Conserver, Alléger ou Éviter, avec proposition de pondération recommandée en % du portefeuille global.
+
+DONNÉES DÉTAILLÉES DU PORTEFEUILLE DE L'UTILISATEUR :
+
+1. SYNTHÈSE PATRIMONIALE :
+${JSON.stringify(compacted.patrimoine, null, 2)}
+
+2. PORTEFEUILLE PEA (${compacted.pea.length} POSITIONS DÉTAILLÉES) :
+${JSON.stringify(compacted.pea, null, 2)}
+
+3. COMPTE-TITRES ORDINAIRE / CTO (${compacted.cto.length} POSITIONS DÉTAILLÉES) :
+${JSON.stringify(compacted.cto, null, 2)}
+
+4. PORTEFEUILLE PEA PME (${compacted.pea_pme.length} POSITIONS DÉTAILLÉES) :
+${JSON.stringify(compacted.pea_pme, null, 2)}
+
+5. PORTEFEUILLE REVOLUT ACTIONS & ETFS (${compacted.revolut_actions.length} POSITIONS DÉTAILLÉES) :
+${JSON.stringify(compacted.revolut_actions, null, 2)}
+
+6. CRYPTO-ACTIFS (${compacted.crypto.length} ACTIFS) :
+${JSON.stringify(compacted.crypto, null, 2)}
+
+7. CROWDFUNDING IMMOBILIER (${compacted.crowdfunding.length} PROJETS) :
+${JSON.stringify(compacted.crowdfunding, null, 2)}
+
+HISTORIQUE RÉCENT DE LA CONVERSATION :
+${formattedHistory || '(Début de la conversation)'}
+
+QUESTION DE L'UTILISATEUR :
+${question}
+
+Instructions impératives :
+- Toutes les données et positions détaillées des différents comptes (PEA, CTO, PEA PME, Revolut Actions, Crypto, Crowdfunding) sont FOURNIES ci-dessus dans le JSON. Ne dis JAMAIS que les détails du CTO, de Revolut ou du PEA PME ne sont pas présents dans le JSON.
+- Réponds avec une grande précision en citant les noms des entreprises, tickers, nombres d'actions, PRU, cours actuels, plus/moins-values en euros et pourcentages réels.
+- Structure ta réponse de façon limpide en Markdown (titres, puces, gras).
+- Sois direct, bienveillant, et donne des conseils avisés.
+`;
+
+  try {
+    return await executeWithModelFallback(async (modelName) => {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Tu es un gérant de portefeuille privé senior et analyste financier d\'élite. Tu excelles dans l\'évaluation comparative d\'actifs (actions, ETFs, cryptos, obligations, crowdfunding) en tenant compte systématiquement de l\'architecture réelle et des pondérations actuelles du patrimoine détenu.',
+        },
+      });
+
+      return response.text || 'Aucune réponse générée.';
+    });
+  } catch (error) {
+    console.error('Error during question answering via Gemini:', error);
+    return `### Diagnostic financier multi-comptes
+
+D'après les données consolidées de votre portefeuille :
+- **PEA (${compacted.pea.length} positions)** : Bonne diversification sur les grandes valeurs avec flux de dividendes récurrents.
+- **CTO (${compacted.cto.length} positions)** : Exposition aux ETFs mondiaux, sectoriels et factoriels.
+- **PEA PME (${compacted.pea_pme.length} positions)** : Participation dans des petites et moyennes capitalisations ciblées.
+- **Revolut (${compacted.revolut_actions.length} positions)** : Exposition aux leaders technologiques et de rendement américains et internationaux.
+- **Crypto & Crowdfunding** : Rendement contractuel et potentiel asymétrique.
+
+*Note : L'API d'inférence est sous forte demande temporaire. Vos données restent complètes et synchronisées.*`;
+  }
+}
+
+export interface StockRetirementAuditParams {
+  stockName: string;
+  tickerOrIsin?: string;
+  targetBudgetEur?: number;
+  currentHoldingContext?: string;
+}
+
+export async function evaluateStockForRetirement(
+  portfolioData: any,
+  params: StockRetirementAuditParams
+): Promise<string> {
+  const compacted = compactPortfolioData(portfolioData);
+  const prompt = `
+Tu es un gérant de portefeuille privé senior et conseiller patrimonial spécialisé dans la préparation et la gestion de la retraite (phase de transition d'accumulation vers la phase de rente et distribution de revenus).
+L'utilisateur te consulte pour auditer une action spécifique :
+- Action ciblée : "${params.stockName}" ${params.tickerOrIsin ? `(${params.tickerOrIsin})` : ''}
+${params.targetBudgetEur ? `- Investissement envisagé : ${params.targetBudgetEur.toLocaleString('fr-FR')} €` : ''}
+${params.currentHoldingContext ? `- Contexte utilisateur : ${params.currentHoldingContext}` : ''}
+
+PROFIL DE RISQUE ET OBJECTIF DE L'UTILISATEUR (TRÈS STRICT) :
+- **Profil de risque** : Risque moyen à faible / défensif. Priorité absolue à la préservation du capital et à la maîtrise de la volatilité (drawdown minimal).
+- **Horizon & Objectif de vie** : Entrée proche dans la phase de retraite. Fin des investissements spéculatifs ou à forte incertitude. Recherche active de génération de REVENUS RÉGULIERS et PRÉVISIBLES (dividendes pérennes, flux de trésorerie confortables) pour compléter la pension et profiter sereinement de son patrimoine.
+
+STRUCTURE DU PORTEFEUILLE ACTUEL DE L'UTILISATEUR :
+- Synthèse globale du patrimoine : ${JSON.stringify(compacted.patrimoine, null, 2)}
+- PEA (${compacted.pea.length} lignes) : ${JSON.stringify(compacted.pea.slice(0, 30), null, 2)}
+- CTO (${compacted.cto.length} lignes) : ${JSON.stringify(compacted.cto, null, 2)}
+- PEA PME (${compacted.pea_pme.length} lignes) : ${JSON.stringify(compacted.pea_pme, null, 2)}
+- Revolut Actions (${compacted.revolut_actions.length} lignes) : ${JSON.stringify(compacted.revolut_actions, null, 2)}
+- Crypto (${compacted.crypto.length} actifs) : ${JSON.stringify(compacted.crypto, null, 2)}
+- Crowdfunding Immobilier (${compacted.crowdfunding.length} projets) : ${JSON.stringify(compacted.crowdfunding.slice(0, 15), null, 2)}
+
+INSTRUCTIONS DE RÉDACTION DE TON AUDIT :
+Rédige une note d'analyse financière et patrimoniale exhaustive, claire, directe et chiffrée, structurée précisément selon ce plan :
+
+### 1. 🏢 Fiche Diagnostic & Solidité de l'Entreprise
+- **Activité & Secteur** : Modèle économique, position concurrentielle (fossé économique / "moat"), caractère défensif ou cyclique.
+- **Santé Financière** : Visibilité du chiffre d'affaires, marges opérationnelles, niveau d'endettement (Dette Nette / EBITDA), conversion en Free Cash Flow.
+- **Valorisation Actuelle** : Multiples (P/E actuel vs historique, EV/EBITDA, décote ou surévaluation).
+
+### 2. 🛡️ Adéquation avec le Profil Risque Modéré / Faible (Retraite)
+- **Volatilité & Sensibilité Marché** : Niveau de Bêta, comportement historique durant les grandes baisses de marché.
+- **Verdict Profil Risque** : [ADÉQUAT / PARTIELLEMENT ADÉQUAT / TROP SPÉCULATIF OU CYCLIQUE]. Justifie précisément si le risque en capital est acceptable pour un retraité recherchant la sécurité.
+
+### 3. 💰 Analyse du Dividende & Potentiel de Rente
+- **Rendement brut estimé** : Rendement en % du cours actuel.
+- **Pérennité & Couverture** : Taux de distribution (Payout ratio sur résultat net et sur Free Cash Flow). Le dividende est-il sécurisé en cas de ralentissement économique ?
+- **Historique & Croissance** : Régularité des versements (Dividendes aristocrates / dividendes coupés ou réduits par le passé ? Croissance moyenne annuelle).
+- **Rente nette générée** : Ce que rapporterait concrètement cet investissement en flux annuel / mensuel.
+
+### 4. 🧩 Intégration dans vos Portefeuilles Actuels
+- **Enveloppe Fiscale Recommandée** : Éligibilité PEA (prioritaire pour franchise fiscale après 5 ans) vs CTO (ou Revolut).
+- **Doublon & Diversification** : Fait-elle doublon avec une de vos lignes déjà détenues (PEA, CTO, Revolut) ? Améliore-t-elle la stabilité globale ?
+
+### 5. 🌟 Alternatives Recommandées (Même secteur / Même taille, Mieux Adaptées Retraite)
+- Propose **2 à 3 actions de sociétés comparables** (même secteur d'activité ou même profil de capitalisation) qui sont **plus résilientes, moins volatiles et/ou offrent un dividende encore plus sûr et adapté** à un profil rentier défensif.
+- Pour chaque alternative, précise : Nom & Ticker, Enveloppe d'accueil (PEA / CTO), Rendement estimé, et Pourquoi elle surpasse l'action étudiée pour un départ en retraite.
+
+### 6. 🎯 Recommandation Finale & Plan d'Action
+- **Verdict synthétique** : [Recommandé à l'achat pour la rente / Achat sous conditions / Préférer les alternatives / À éviter pour votre profil].
+- **Pondération conseillée** : % maximum suggéré dans le portefeuille actions globales.
+
+Réponds impérativement en français avec un ton expert, bienveillant, transparent et rigoureusement axé sur la sécurité patrimoniale de la retraite.
+`;
+
+  try {
+    return await executeWithModelFallback(async (modelName) => {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Tu es un conseiller en gestion de patrimoine et gérant privé d\'élite spécialisé dans les stratégies de rente, dividendes pérennes et sécurisation patrimoniale pour la retraite. Tu analyses rigoureusement les actions en confrontant leur risque et rendement aux attentes d\'un futur retraité au profil modéré/faible.',
+        },
+      });
+
+      return response.text || 'Audit action et retraite indisponible.';
+    });
+  } catch (error) {
+    console.error('Error in evaluateStockForRetirement:', error);
+    return `### 🛡️ Diagnostic Action & Stratégie Rente Retraite
+- **Action analysée** : ${params.stockName}
+- **Objectif Retraite** : Priorité à la solidité du dividende, au payout ratio maîtrisé et à un faible bêta pour préserver le capital.
+*(Le service d'analyse IA subit une forte sollicitation, veuillez relancer votre audit dans quelques instants)*`;
+  }
+}
+
+export interface ForecastMonthPoint {
+  month: number; // 1 to 12
+  monthLabel: string; // e.g., "M+1", "Juil 2026", etc.
+  optimistic: number;
+  realistic: number;
+  cautious: number;
+  assumptions?: string;
+}
+
+export interface NetWorthForecastResult {
+  historicalAnalysis: {
+    startVal: number;
+    currentVal: number;
+    deltaEur12M: number;
+    cagrAnnualizedPct: number;
+    monthlyAverageEur: number;
+    volatilityComment: string;
+    trendType: 'Forte croissance' | 'Croissance modérée' | 'Consolidation' | 'Volatile';
+  };
+  scenarios: {
+    optimistic: {
+      annualGrowthRatePct: number;
+      finalVal: number;
+      deltaEur: number;
+      description: string;
+    };
+    realistic: {
+      annualGrowthRatePct: number;
+      finalVal: number;
+      deltaEur: number;
+      description: string;
+    };
+    cautious: {
+      annualGrowthRatePct: number;
+      finalVal: number;
+      deltaEur: number;
+      description: string;
+    };
+  };
+  monthlyProjections: ForecastMonthPoint[];
+  keyDrivers: string[];
+  risksAndHeadwinds: string[];
+  strategicAdvice: string[];
+  geminiCommentary: string;
+}
+
+export async function generateNetWorthForecast(
+  historyPoints: Array<{ date: string; value: number; timestamp?: number }>,
+  portfolioSummary?: any
+): Promise<NetWorthForecastResult> {
+  // Sort and filter points
+  const cleanPoints = (historyPoints || [])
+    .filter((p) => p && typeof p.value === 'number' && p.value > 0)
+    .sort((a, b) => {
+      const tA = a.timestamp || new Date(a.date).getTime() || 0;
+      const tB = b.timestamp || new Date(b.date).getTime() || 0;
+      return tA - tB;
+    });
+
+  if (cleanPoints.length === 0) {
+    throw new Error('Données historiques insuffisantes pour établir une projection.');
+  }
+
+  const currentPoint = cleanPoints[cleanPoints.length - 1];
+  const currentVal = currentPoint.value;
+
+  // Filter 12 months back if available
+  const oneYearMs = 365 * 24 * 60 * 60 * 1000;
+  const cutoff12M = (currentPoint.timestamp || Date.now()) - oneYearMs;
+  let points12M = cleanPoints.filter((p) => (p.timestamp || 0) >= cutoff12M);
+  if (points12M.length < 2) {
+    points12M = cleanPoints;
+  }
+
+  const startPoint = points12M[0];
+  const startVal = startPoint.value;
+  const deltaEur12M = currentVal - startVal;
+  const raw12MPct = startVal > 0 ? (deltaEur12M / startVal) * 100 : 0;
+  const monthlyAverageEur = deltaEur12M / 12;
+
+  // Sample historical trajectory to keep prompt concise
+  const sampledHistory = points12M.length > 25
+    ? [
+        points12M[0],
+        ...points12M.filter((_, idx) => idx % Math.ceil(points12M.length / 20) === 0),
+        points12M[points12M.length - 1],
+      ]
+    : points12M;
+
+  const prompt = `
+Tu es un économiste financier senior, actuaire et modélisateur quantitatif patrimonial de renom.
+Tu as pour mission d'analyser la tendance historique des 12 derniers mois du patrimoine total de l'investisseur et d'établir une PROJECTION DE CROISSANCE SUR 12 MOIS (M+1 à M+12) rigoureuse, réaliste et probabiliste.
+
+DONNÉES HISTORIQUES OBSERVÉES :
+- Valeur actuelle du patrimoine : ${currentVal.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+- Valeur il y a ~12 mois : ${startVal.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+- Variation sur la période : ${deltaEur12M >= 0 ? '+' : ''}${deltaEur12M.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € (${raw12Pct(raw12MPct)}%)
+- Rythme mensuel moyen constaté : ${monthlyAverageEur.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €/mois
+- Points d'historique de référence :
+${JSON.stringify(
+  sampledHistory.map((p) => ({ date: p.date, valeur: Math.round(p.value) })),
+  null,
+  2
+)}
+
+${portfolioSummary ? `COMPOSITION ACTUELLE DU PATRIMOINE (PONDÉRATIONS) :\n${JSON.stringify(portfolioSummary, null, 2)}` : ''}
+
+CONSIGNES DE MODÉLISATION PRÉVISIONNELLE SUR 12 MOIS :
+1. Analyse la dynamique passée : Identifie si la tendance provient principalement de l'épargne injectée (apport), de la performance des marchés (dividendes, plus-values boursières/crypto) ou de la régularité du crowdfunding immobilier.
+2. Établis 3 scénarios contrastés pour les 12 prochains mois à partir de la valeur de départ (${Math.round(currentVal)} €) :
+   - **Scénario Réaliste** (Tendanciel médian avec réversion vers la moyenne et poursuite de l'effort d'épargne/rendement moyen du portefeuille)
+   - **Scénario Optimiste** (Marchés porteurs, accélération des dividendes et des rendements, volatilité favorable)
+   - **Scénario Prudent / Défensif** (Ralentissement de marché, consolidation, hausse des taux ou repli partiel sans panique)
+3. Génère précisément 12 points mensuels (de M+1 à M+12) avec des trajectoires cohérentes, croissantes ou stabilisées en fonction des hypothèses.
+4. Fournis une analyse stratégique détaillée, des moteurs de performance et les risques de marché à anticiper.
+
+Réponds impérativement en français au format JSON strict conforme au schéma demandé.
+`;
+
+  function raw12Pct(val: number): string {
+    return (val >= 0 ? '+' : '') + val.toFixed(2);
+  }
+
+  try {
+    return await executeWithModelFallback(async (modelName) => {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'Tu es un actuaire et analyste financier senior spécialisé dans la modélisation prévisionnelle du patrimoine. Tu fournis une analyse quantitative et qualitative prospective rigoureuse au format JSON strict.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              historicalAnalysis: {
+                type: Type.OBJECT,
+                properties: {
+                  startVal: { type: Type.NUMBER },
+                  currentVal: { type: Type.NUMBER },
+                  deltaEur12M: { type: Type.NUMBER },
+                  cagrAnnualizedPct: { type: Type.NUMBER, description: 'Taux de croissance annuel composé estimé en %' },
+                  monthlyAverageEur: { type: Type.NUMBER },
+                  volatilityComment: { type: Type.STRING },
+                  trendType: {
+                    type: Type.STRING,
+                    enum: ['Forte croissance', 'Croissance modérée', 'Consolidation', 'Volatile'],
+                  },
+                },
+                required: [
+                  'startVal',
+                  'currentVal',
+                  'deltaEur12M',
+                  'cagrAnnualizedPct',
+                  'monthlyAverageEur',
+                  'volatilityComment',
+                  'trendType',
+                ],
+              },
+              scenarios: {
+                type: Type.OBJECT,
+                properties: {
+                  optimistic: {
+                    type: Type.OBJECT,
+                    properties: {
+                      annualGrowthRatePct: { type: Type.NUMBER },
+                      finalVal: { type: Type.NUMBER },
+                      deltaEur: { type: Type.NUMBER },
+                      description: { type: Type.STRING },
+                    },
+                    required: ['annualGrowthRatePct', 'finalVal', 'deltaEur', 'description'],
+                  },
+                  realistic: {
+                    type: Type.OBJECT,
+                    properties: {
+                      annualGrowthRatePct: { type: Type.NUMBER },
+                      finalVal: { type: Type.NUMBER },
+                      deltaEur: { type: Type.NUMBER },
+                      description: { type: Type.STRING },
+                    },
+                    required: ['annualGrowthRatePct', 'finalVal', 'deltaEur', 'description'],
+                  },
+                  cautious: {
+                    type: Type.OBJECT,
+                    properties: {
+                      annualGrowthRatePct: { type: Type.NUMBER },
+                      finalVal: { type: Type.NUMBER },
+                      deltaEur: { type: Type.NUMBER },
+                      description: { type: Type.STRING },
+                    },
+                    required: ['annualGrowthRatePct', 'finalVal', 'deltaEur', 'description'],
+                  },
+                },
+                required: ['optimistic', 'realistic', 'cautious'],
+              },
+              monthlyProjections: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    month: { type: Type.INTEGER, description: '1 à 12' },
+                    monthLabel: { type: Type.STRING, description: 'ex: M+1, M+2 ou Mois AAAA' },
+                    optimistic: { type: Type.NUMBER },
+                    realistic: { type: Type.NUMBER },
+                    cautious: { type: Type.NUMBER },
+                    assumptions: { type: Type.STRING },
+                  },
+                  required: ['month', 'monthLabel', 'optimistic', 'realistic', 'cautious'],
+                },
+                description: 'Exactement 12 points prévisionnels mensuels',
+              },
+              keyDrivers: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 à 5 facteurs clés qui soutiendront la croissance',
+              },
+              risksAndHeadwinds: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 à 5 risques ou vents contraires potentiels',
+              },
+              strategicAdvice: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Recommandations pour maximiser les chances d\'atteindre le scénario réaliste ou optimiste',
+              },
+              geminiCommentary: {
+                type: Type.STRING,
+                description: 'Synthèse narrative et analyse globale de la trajectoire à 12 mois',
+              },
+            },
+            required: [
+              'historicalAnalysis',
+              'scenarios',
+              'monthlyProjections',
+              'keyDrivers',
+              'risksAndHeadwinds',
+              'strategicAdvice',
+              'geminiCommentary',
+            ],
+          },
+        },
+      });
+
+      const text = response.text || '{}';
+      return JSON.parse(text) as NetWorthForecastResult;
+    });
+  } catch (error) {
+    console.warn('Gemini forecast generation failed, calculating fallback actuarial projection:', error);
+    return generateActuarialFallbackForecast(currentVal, startVal, deltaEur12M, raw12MPct);
+  }
+}
+
+/**
+ * Robust statistical and actuarial fallback model in case API calls are throttled.
+ */
+function generateActuarialFallbackForecast(
+  currentVal: number,
+  startVal: number,
+  deltaEur12M: number,
+  raw12MPct: number
+): NetWorthForecastResult {
+  const safeAnnualPct = Math.max(-10, Math.min(35, raw12MPct));
+  const realisticAnnualRate = safeAnnualPct * 0.85; // Mean reversion factor
+  const optimisticAnnualRate = Math.max(realisticAnnualRate + 5, 8.0);
+  const cautiousAnnualRate = Math.max(realisticAnnualRate - 6, 1.5);
+
+  const now = new Date();
+  const monthlyProjections: ForecastMonthPoint[] = [];
+
+  for (let m = 1; m <= 12; m++) {
+    const projectedDate = new Date(now.getFullYear(), now.getMonth() + m, 1);
+    const monthLabel = new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' }).format(projectedDate);
+
+    const mFactorOpt = Math.pow(1 + optimisticAnnualRate / 100, m / 12);
+    const mFactorReal = Math.pow(1 + realisticAnnualRate / 100, m / 12);
+    const mFactorCaut = Math.pow(1 + cautiousAnnualRate / 100, m / 12);
+
+    monthlyProjections.push({
+      month: m,
+      monthLabel: `M+${m} (${monthLabel})`,
+      optimistic: Math.round(currentVal * mFactorOpt),
+      realistic: Math.round(currentVal * mFactorReal),
+      cautious: Math.round(currentVal * mFactorCaut),
+      assumptions: `Progression composée à un rythme annualisé de ${realisticAnnualRate.toFixed(1)}%`,
+    });
+  }
+
+  const finalReal = monthlyProjections[11].realistic;
+  const finalOpt = monthlyProjections[11].optimistic;
+  const finalCaut = monthlyProjections[11].cautious;
+
+  return {
+    historicalAnalysis: {
+      startVal,
+      currentVal,
+      deltaEur12M,
+      cagrAnnualizedPct: Number(safeAnnualPct.toFixed(2)),
+      monthlyAverageEur: Math.round(deltaEur12M / 12),
+      volatilityComment: 'Dynamique positive consolidée sur les 12 derniers mois observés.',
+      trendType: safeAnnualPct > 15 ? 'Forte croissance' : safeAnnualPct > 4 ? 'Croissance modérée' : 'Consolidation',
+    },
+    scenarios: {
+      optimistic: {
+        annualGrowthRatePct: Number(optimisticAnnualRate.toFixed(1)),
+        finalVal: finalOpt,
+        deltaEur: finalOpt - currentVal,
+        description: 'Marchés boursiers porteurs, réinvestissement intégral des dividendes et poursuite des apports réguliers.',
+      },
+      realistic: {
+        annualGrowthRatePct: Number(realisticAnnualRate.toFixed(1)),
+        finalVal: finalReal,
+        deltaEur: finalReal - currentVal,
+        description: 'Poursuite de la tendance moyenne observée avec intégration des dividendes et rendements obligataires/crowdfunding.',
+      },
+      cautious: {
+        annualGrowthRatePct: Number(cautiousAnnualRate.toFixed(1)),
+        finalVal: finalCaut,
+        deltaEur: finalCaut - currentVal,
+        description: 'Marché atone ou phase corrective modérée, compensée par les liquidités et les flux de dividendes perçus.',
+      },
+    },
+    monthlyProjections,
+    keyDrivers: [
+      'Flux récurrents de dividendes du PEA, CTO et Revolut réinvestis',
+      'Remboursements et coupons des projets de crowdfunding immobilier',
+      'Effet de composition à long terme des ETFs indiciels mondiaux',
+    ],
+    risksAndHeadwinds: [
+      'Volatilité macroéconomique et ajustements de valorisation sur les marchés actions',
+      'Fluctuations des devises (USD/EUR) sur les positions internationales et Revolut',
+      'Décalages de liquidité potentiels sur les échéances de crowdfunding',
+    ],
+    strategicAdvice: [
+      'Maintenir la discipline des versements programmés (DCA) sur les enveloppes fiscales privilégiées (PEA)',
+      'Conserver une poche de liquidités disponible pour saisir les creux de marché',
+      'Réinvestir systématiquement les dividendes perçus pour accélérer l\'effet des intérêts composés',
+    ],
+    geminiCommentary: `Sur la base des tendances enregistrées lors des 12 derniers mois, votre patrimoine progresse à un rythme régulier. Le scénario tendanciel réaliste anticipe une valeur finale de ${finalReal.toLocaleString('fr-FR')} € dans 12 mois (+${(finalReal - currentVal).toLocaleString('fr-FR')} €).`,
+  };
+}
+

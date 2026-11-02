@@ -1,0 +1,31 @@
+services:
+  findash:
+    container_name: findash
+    image: findash:3.2.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: build
+    ports:
+      - "8085:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - APP_USERNAME=${APP_USERNAME:-admin}
+      - APP_PASSWORD=${APP_PASSWORD:-}
+      - APP_SESSION_SECRET=${APP_SESSION_SECRET:-}
+      - APP_SESSION_TTL_HOURS=${APP_SESSION_TTL_HOURS:-168}
+      - AGENT_API_KEY=${AGENT_API_KEY:-}
+      - AGENT_ANONYMIZE_AMOUNTS=${AGENT_ANONYMIZE_AMOUNTS:-false}
+      - AGENT_ALLOW_EXTERNAL=${AGENT_ALLOW_EXTERNAL:-false}
+      - AGENT_ALLOWED_IPS=${AGENT_ALLOWED_IPS:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GOOGLE_SHEET_ID=${GOOGLE_SHEET_ID:-}
+      - GOOGLE_SERVICE_ACCOUNT_KEY=${GOOGLE_SERVICE_ACCOUNT_KEY:-}
+      - GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL=${GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL:-}
+      - GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=${GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY:-}
+      - GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS:-}
+    # Optionnel : si vous utilisez un fichier JSON sur le NAS au lieu de GOOGLE_SERVICE_ACCOUNT_KEY :
+    # volumes:
+    #   - /chemin/sur/nas/service-account.json:/app/service-account.json:ro
+    restart: unless-stopped

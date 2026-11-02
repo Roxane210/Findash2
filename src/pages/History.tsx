@@ -1,0 +1,1059 @@
+import React, { useEffect, useState, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
+import { fetchSheetData, parseNumericString } from '../services/googleSheets';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+} from 'recharts';
+import { ChartContainer } from '../components/ui/ChartContainer';
+import {
+  Loader2,
+  TrendingUp,
+  TrendingDown,
+  Calendar,
+  ArrowUpRight,
+  ArrowDownRight,
+  Sparkles,
+  RefreshCw,
+  Download,
+  Search,
+  CheckCircle2,
+  Clock,
+  Activity,
+  Award,
+  ShieldCheck,
+  ChevronRight,
+  SlidersHorizontal,
+  ChevronUp,
+  ChevronDown,
+  Scale,
+  Save,
+  Database,
+} from 'lucide-react';
+import BenchmarkComparisonCard from '../components/BenchmarkComparisonCard';
+import WealthGrowthProjectionModal from '../components/WealthGrowthProjectionModal';
+import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
+import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
+import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+
+interface HistoryPoint {
+  rawDate: string;
+  timestamp: number;
+  dateFormatted: string;
+  dateShort: string;
+  timeFormatted: string;
+  value: number;
+  deltaPrevEur: number;
+  deltaPrevPct: number;
+  deltaTotalEur: number;
+  deltaTotalPct: number;
+}
+
+function parseDateString(dateStr: string): { timestamp: number; dateFormatted: string; dateShort: string; timeFormatted: string } {
+  // Format typically: "07/05/2026 22:55:05" or "07/05/2026"
+  const parts = dateStr.trim().split(' ');
+  const dateParts = parts[0].split(/[\/\-]/);
+  const day = parseInt(dateParts[0], 10) || 1;
+  const month = parseInt(dateParts[1], 10) - 1 || 0;
+  const year = parseInt(dateParts[2], 10) || new Date().getFullYear();
+
+  let hours = 12;
+  let minutes = 0;
+  let seconds = 0;
+  if (parts[1]) {
+    const timeParts = parts[1].split(':');
+    hours = parseInt(timeParts[0], 10) || 0;
+    minutes = parseInt(timeParts[1], 10) || 0;
+    seconds = parseInt(timeParts[2], 10) || 0;
+  }
+
+  const d = new Date(year, month, day, hours, minutes, seconds);
+  const timestamp = isNaN(d.getTime()) ? Date.now() : d.getTime();
+
+  const dateFormatted = new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(d);
+
+  const dateShort = new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+  }).format(d);
+
+  const timeFormatted = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+
+  return { timestamp, dateFormatted, dateShort, timeFormatted };
+}
+
+function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolean }): string {
+  return formatEURGlobal(val, { ...options, decimals: options?.compact ? 1 : 0 });
+}
+
+interface ArchiveAssetRow {
+  dateRaw: string;
+  timestamp: number;
+  dateLabel: string;
+  nom: string;
+  type: string;
+  isBlocked: boolean;
+  valeur: number;
+}
+
+export default function History() {
+  const navigate = useNavigate();
+  const { isPrivate } = usePrivacy();
+  const { overviewTotal, patrimoineSnapshotItems, syncVersion } = usePortfolioTotals();
+  const [rawData, setRawData] = useState<any[]>([]);
+  const [archiveRaw, setArchiveRaw] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters & display options
+  const [historyViewMode, setHistoryViewMode] = useState<'patrimoine' | 'benchmark' | 'archives'>('patrimoine');
+  const [timeRange, setTimeRange] = useState<'1W' | '1M' | '3M' | 'ALL'>('ALL');
+  const [curveType, setCurveType] = useState<'monotone' | 'linear'>('monotone');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [showReferenceLines, setShowReferenceLines] = useState(true);
+  const [isForecastOpen, setIsForecastOpen] = useState(false);
+  const [isSnapshotOpen, setIsSnapshotOpen] = useState(false);
+  const [selectedArchiveDate, setSelectedArchiveDate] = useState<string>('');
+  const [archiveSearch, setArchiveSearch] = useState<string>('');
+
+  const loadData = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [sheetData, tableauData] = await Promise.all([
+        fetchSheetData('Historique'),
+        fetchSheetData('Historique_Tableau').catch(() => []),
+      ]);
+      setRawData(sheetData);
+      setArchiveRaw(tableauData || []);
+    } catch (err: any) {
+      setError(err.message || "Erreur lors du chargement de l'historique");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, [syncVersion]);
+
+  // Process & clean historical points
+  const historyPoints: HistoryPoint[] = useMemo(() => {
+    if (!rawData || rawData.length === 0) return [];
+
+    const validRows = rawData
+      .map((row) => {
+        const rawDate = String(row['Date'] || row['date'] || '').trim();
+        let rawVal = row['Total Patrimoine'] ?? row['Total Patrimoine '] ?? row['Valeur'] ?? row['Montant'] ?? 0;
+        if (typeof rawVal !== 'number') {
+          rawVal = parseNumericString(rawVal);
+        }
+        const value = typeof rawVal === 'number' && !isNaN(rawVal) ? rawVal : 0;
+
+        if (!rawDate || value <= 0) return null;
+        const { timestamp, dateFormatted, dateShort, timeFormatted } = parseDateString(rawDate);
+
+        return {
+          rawDate,
+          timestamp,
+          dateFormatted,
+          dateShort,
+          timeFormatted,
+          value,
+          deltaPrevEur: 0,
+          deltaPrevPct: 0,
+          deltaTotalEur: 0,
+          deltaTotalPct: 0,
+        };
+      })
+      .filter((item): item is HistoryPoint => item !== null)
+      .sort((a, b) => a.timestamp - b.timestamp);
+
+    if (validRows.length === 0) return [];
+
+    const firstValue = validRows[0].value;
+
+    return validRows.map((item, idx, arr) => {
+      const prev = idx > 0 ? arr[idx - 1] : null;
+      const deltaPrevEur = prev ? item.value - prev.value : 0;
+      const deltaPrevPct = prev && prev.value > 0 ? ((item.value - prev.value) / prev.value) * 100 : 0;
+      const deltaTotalEur = item.value - firstValue;
+      const deltaTotalPct = firstValue > 0 ? ((item.value - firstValue) / firstValue) * 100 : 0;
+
+      return {
+        ...item,
+        deltaPrevEur,
+        deltaPrevPct,
+        deltaTotalEur,
+        deltaTotalPct,
+      };
+    });
+  }, [rawData]);
+
+  // Filtered dataset according to time range
+  const filteredPoints = useMemo(() => {
+    if (historyPoints.length === 0) return [];
+    if (timeRange === 'ALL') return historyPoints;
+
+    const latestTimestamp = historyPoints[historyPoints.length - 1].timestamp;
+    let daysToSubtract = 7;
+    if (timeRange === '1W') daysToSubtract = 7;
+    if (timeRange === '1M') daysToSubtract = 30;
+    if (timeRange === '3M') daysToSubtract = 90;
+
+    const cutoffTimestamp = latestTimestamp - daysToSubtract * 24 * 60 * 60 * 1000;
+    const subset = historyPoints.filter((p) => p.timestamp >= cutoffTimestamp);
+
+    return subset.length > 0 ? subset : historyPoints;
+  }, [historyPoints, timeRange]);
+
+  // Compute key statistics
+  const stats = useMemo(() => {
+    if (historyPoints.length === 0) return null;
+
+    const latest = historyPoints[historyPoints.length - 1];
+    const initial = historyPoints[0];
+
+    // Filtered range metrics
+    const rangeStart = filteredPoints[0] || initial;
+    const rangeEnd = filteredPoints[filteredPoints.length - 1] || latest;
+    const rangeDeltaEur = rangeEnd.value - rangeStart.value;
+    const rangeDeltaPct = rangeStart.value > 0 ? (rangeDeltaEur / rangeStart.value) * 100 : 0;
+
+    // All-time metrics
+    const allTimeDeltaEur = latest.value - initial.value;
+    const allTimeDeltaPct = initial.value > 0 ? (allTimeDeltaEur / initial.value) * 100 : 0;
+
+    // ATH & ATL
+    let ath = historyPoints[0];
+    let atl = historyPoints[0];
+    let sumValue = 0;
+
+    historyPoints.forEach((p) => {
+      if (p.value > ath.value) ath = p;
+      if (p.value < atl.value) atl = p;
+      sumValue += p.value;
+    });
+
+    const averageValue = sumValue / historyPoints.length;
+    const diffFromAthEur = latest.value - ath.value;
+    const diffFromAthPct = ath.value > 0 ? (diffFromAthEur / ath.value) * 100 : 0;
+
+    // Daily average progression
+    const totalDays = Math.max(1, (latest.timestamp - initial.timestamp) / (1000 * 60 * 60 * 24));
+    const dailyPace = allTimeDeltaEur / totalDays;
+    const monthlyPace = dailyPace * 30.5;
+
+    // Min and Max for Chart Y-Axis bounds with graceful padding
+    const filteredValues = filteredPoints.map((p) => p.value);
+    const minVal = Math.min(...filteredValues);
+    const maxVal = Math.max(...filteredValues);
+    const delta = maxVal - minVal;
+    const padding = delta > 0 ? Math.max(delta * 0.1, 5000) : 10000;
+    const step = delta > 100000 ? 20000 : delta > 30000 ? 10000 : 5000;
+    const yAxisMin = Math.max(0, Math.floor((minVal - padding) / step) * step);
+    const yAxisMax = Math.ceil((maxVal + padding) / step) * step;
+
+    return {
+      latest,
+      initial,
+      rangeDeltaEur,
+      rangeDeltaPct,
+      allTimeDeltaEur,
+      allTimeDeltaPct,
+      ath,
+      atl,
+      averageValue,
+      diffFromAthEur,
+      diffFromAthPct,
+      totalDays: Math.round(totalDays),
+      totalSnapshots: historyPoints.length,
+      monthlyPace,
+      yAxisMin,
+      yAxisMax,
+    };
+  }, [historyPoints, filteredPoints]);
+
+  // Filtered and sorted table rows
+  const tableRows = useMemo(() => {
+    return [...historyPoints]
+      .filter((p) => {
+        if (!searchQuery.trim()) return true;
+        const q = searchQuery.toLowerCase();
+        return (
+          p.rawDate.toLowerCase().includes(q) ||
+          p.dateFormatted.toLowerCase().includes(q) ||
+          p.value.toString().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (sortOrder === 'desc') return b.timestamp - a.timestamp;
+        return a.timestamp - b.timestamp;
+      });
+  }, [historyPoints, searchQuery, sortOrder]);
+
+  // Export to CSV
+  const handleExportCSV = () => {
+    if (historyPoints.length === 0) return;
+    const headers = ['Date', 'Heure', 'Total_Patrimoine_EUR', 'Delta_Jour_EUR', 'Delta_Jour_PCT', 'Delta_Total_EUR', 'Delta_Total_PCT'];
+    const rows = historyPoints.map((p) => [
+      p.dateFormatted,
+      p.timeFormatted,
+      p.value.toFixed(2),
+      p.deltaPrevEur.toFixed(2),
+      p.deltaPrevPct.toFixed(2),
+      p.deltaTotalEur.toFixed(2),
+      p.deltaTotalPct.toFixed(2),
+    ]);
+
+    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `historique_patrimoine_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  // Group Historique_Tableau rows by snapshot date
+  const archiveSnapshots = useMemo(() => {
+    if (!archiveRaw || archiveRaw.length === 0) return [];
+    const grouped = new Map<string, { dateRaw: string; timestamp: number; dateLabel: string; rows: ArchiveAssetRow[]; total: number }>();
+
+    archiveRaw.forEach((r) => {
+      const dateRaw = String(
+        r['Date_Enregistrement'] || r['Date Enregistrement'] || r['Date'] || r['Horodatage'] || ''
+      ).trim();
+      const nom = String(r['Nom'] || r['Actif'] || r['Libellé'] || '').trim();
+      if (!dateRaw || !nom) return;
+
+      let rawVal = r['Valeur'] ?? r['Montant'] ?? r['Total'] ?? 0;
+      if (typeof rawVal !== 'number') rawVal = parseNumericString(rawVal) || 0;
+      const valeur = typeof rawVal === 'number' && !isNaN(rawVal) ? rawVal : 0;
+
+      const type = String(r['Type'] || r['Catégorie'] || 'Actif').trim();
+      const rawBlocked = r['Bloqué'] ?? r['Bloque'];
+      const isBlocked =
+        rawBlocked === true || rawBlocked === 'TRUE' || rawBlocked === 'true' || rawBlocked === 'VRAI' || rawBlocked === 1;
+
+      const parsed = parseDateString(dateRaw);
+      const dateLabel = `${parsed.dateFormatted} · ${parsed.timeFormatted}`;
+
+      if (!grouped.has(dateRaw)) {
+        grouped.set(dateRaw, {
+          dateRaw,
+          timestamp: parsed.timestamp,
+          dateLabel,
+          rows: [],
+          total: 0,
+        });
+      }
+      const snap = grouped.get(dateRaw)!;
+      snap.rows.push({
+        dateRaw,
+        timestamp: parsed.timestamp,
+        dateLabel,
+        nom,
+        type,
+        isBlocked,
+        valeur,
+      });
+      snap.total += valeur;
+    });
+
+    return Array.from(grouped.values()).sort((a, b) => b.timestamp - a.timestamp);
+  }, [archiveRaw]);
+
+  useEffect(() => {
+    if (archiveSnapshots.length > 0 && !selectedArchiveDate) {
+      setSelectedArchiveDate(archiveSnapshots[0].dateRaw);
+    }
+  }, [archiveSnapshots, selectedArchiveDate]);
+
+  const activeArchiveSnapshot = useMemo(() => {
+    if (archiveSnapshots.length === 0) return null;
+    return archiveSnapshots.find((s) => s.dateRaw === selectedArchiveDate) || archiveSnapshots[0];
+  }, [archiveSnapshots, selectedArchiveDate]);
+
+  const filteredArchiveRows = useMemo(() => {
+    if (!activeArchiveSnapshot) return [];
+    const q = archiveSearch.trim().toLowerCase();
+    return [...activeArchiveSnapshot.rows]
+      .filter((r) => !q || r.nom.toLowerCase().includes(q) || r.type.toLowerCase().includes(q))
+      .sort((a, b) => Math.abs(b.valeur) - Math.abs(a.valeur));
+  }, [activeArchiveSnapshot, archiveSearch]);
+
+  if (loading && rawData.length === 0) {
+    return <DashboardPageSkeleton rows={6} />;
+  }
+
+  if (error || !stats) {
+    return (
+      <div className="p-6 text-red-400 bg-red-950/20 rounded-2xl border border-red-900/50 max-w-xl mx-auto space-y-3">
+        <h3 className="font-semibold flex items-center gap-2">
+          <span>Erreur de chargement de l'onglet Historique</span>
+        </h3>
+        <p className="text-sm text-red-300/80">{error || 'Aucune donnée historique trouvée.'}</p>
+        <button
+          onClick={loadData}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-red-900/40 hover:bg-red-900/60 text-red-200 transition-colors cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          Réessayer
+        </button>
+      </div>
+    );
+  }
+
+  const containerVariants = {
+    hidden: { opacity: 0 },
+    visible: {
+      opacity: 1,
+      transition: {
+        staggerChildren: 0.08,
+        delayChildren: 0.05,
+      },
+    },
+  };
+
+  const itemVariants = {
+    hidden: { opacity: 0, y: 14 },
+    visible: {
+      opacity: 1,
+      y: 0,
+      transition: {
+        duration: 0.45,
+        ease: [0.25, 0.1, 0.25, 1],
+      },
+    },
+  };
+
+  return (
+    <motion.div
+      variants={containerVariants}
+      initial="hidden"
+      animate="visible"
+      className="space-y-8 pb-16"
+    >
+      {/* 1. Header with fast period toggle and actions */}
+      <motion.div variants={itemVariants} className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">Évolution du Patrimoine</h1>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-400" /> {stats.totalSnapshots} relevés enregistrés
+            </span>
+          </div>
+          <p className="text-sm text-zinc-400 mt-1">
+            Trajectoire historique de votre valeur nette globale du{' '}
+            <strong className="text-zinc-200">{stats.initial.dateFormatted}</strong> au{' '}
+            <strong className="text-zinc-200">{stats.latest.dateFormatted}</strong>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={() => setIsSnapshotOpen(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap"
+            title="Enregistrer un arrêté daté du patrimoine dans Google Sheets"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Figer le patrimoine</span>
+          </button>
+          <button
+            onClick={() => setIsForecastOpen(true)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap"
+            title="Générer une projection de la croissance du patrimoine sur 12 mois"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Projection 12 Mois</span>
+          </button>
+          <button
+            onClick={handleExportCSV}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-white/10 transition-colors cursor-pointer active:scale-95"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Exporter CSV</span>
+          </button>
+          <button
+            onClick={() => navigate('/ai-analysis')}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-[0_0_20px_rgba(16,185,129,0.25)] transition-all cursor-pointer whitespace-nowrap active:scale-95"
+          >
+            <Sparkles className="w-3.5 h-3.5 fill-zinc-950" />
+            <span>Analyser la dynamique</span>
+          </button>
+        </div>
+      </motion.div>
+
+      {/* 2. Top Metric Cards (Performance Summary) */}
+      <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Latest Value Card */}
+        <motion.div
+          whileHover={{ y: -2 }}
+          className="p-5 rounded-2xl bg-zinc-900/60 border border-white/10 relative overflow-hidden flex flex-col justify-between"
+        >
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+              <span>Dernier Relevé Net</span>
+              <span className="text-[11px] font-normal text-zinc-500">{stats.latest.dateShort}</span>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-white mt-1.5">
+              {formatEUR(stats.latest.value)}
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
+            <span className="text-zinc-400">Progression globale :</span>
+            <span className={`font-mono font-bold flex items-center gap-1 ${stats.allTimeDeltaEur >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {stats.allTimeDeltaEur >= 0 ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
+              {formatEUR(stats.allTimeDeltaEur, { showSign: true })} ({stats.allTimeDeltaPct >= 0 ? '+' : ''}{stats.allTimeDeltaPct.toFixed(2)}%)
+            </span>
+          </div>
+        </motion.div>
+
+        {/* Selected Period Performance */}
+        <motion.div
+          whileHover={{ y: -2 }}
+          className="p-5 rounded-2xl bg-zinc-900/60 border border-white/10 flex flex-col justify-between"
+        >
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+              <span>Variation sur la période</span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">
+                {timeRange === 'ALL' ? 'Tout' : timeRange}
+              </span>
+            </div>
+            <div className={`text-2xl sm:text-3xl font-black mt-1.5 flex items-baseline gap-2 ${stats.rangeDeltaEur >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              <span>{formatEUR(stats.rangeDeltaEur, { showSign: true })}</span>
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
+            <span className="text-zinc-400">Rendement période :</span>
+            <span className={`font-mono font-bold ${stats.rangeDeltaPct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {stats.rangeDeltaPct >= 0 ? '+' : ''}{stats.rangeDeltaPct.toFixed(2)}%
+            </span>
+          </div>
+        </motion.div>
+
+        {/* All-Time High (ATH) Card */}
+        <motion.div
+          whileHover={{ y: -2 }}
+          className="p-5 rounded-2xl bg-zinc-900/60 border border-white/10 flex flex-col justify-between"
+        >
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+              <span>Plus Haut Historique (ATH)</span>
+              <Award className="w-3.5 h-3.5 text-amber-400" />
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-amber-300/90 mt-1.5">
+              {formatEUR(stats.ath.value)}
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
+            <span className="text-zinc-400">Atteint le {stats.ath.dateShort} :</span>
+            <span className="font-mono text-zinc-300">
+              {stats.diffFromAthEur === 0 ? (
+                <span className="text-emerald-400 font-semibold">Record actuel !</span>
+              ) : (
+                `${formatEUR(stats.diffFromAthEur)} (${stats.diffFromAthPct.toFixed(2)}%)`
+              )}
+            </span>
+          </div>
+        </motion.div>
+
+        {/* Dynamic Growth Velocity Card */}
+        <motion.div
+          whileHover={{ y: -2 }}
+          className="p-5 rounded-2xl bg-zinc-900/60 border border-white/10 flex flex-col justify-between"
+        >
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+              <span>Rythme Moyen Mensuel</span>
+              <Activity className="w-3.5 h-3.5 text-blue-400" />
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-blue-400 mt-1.5">
+              {formatEUR(stats.monthlyPace, { showSign: true, compact: true })}/mois
+            </div>
+          </div>
+          <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
+            <span className="text-zinc-400">Période étudiée :</span>
+            <span className="font-mono text-zinc-300 font-semibold">{stats.totalDays} jours</span>
+          </div>
+        </motion.div>
+      </motion.div>
+
+      {/* 3. View Switcher & Main Historical Chart / Benchmark */}
+      <motion.div variants={itemVariants} className="space-y-4">
+        {/* Toggle Mode */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-1.5 rounded-2xl bg-zinc-900/60 border border-white/10">
+          <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-zinc-800">
+            <button
+              onClick={() => setHistoryViewMode('patrimoine')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                historyViewMode === 'patrimoine'
+                  ? 'bg-zinc-800 text-white shadow-sm border border-zinc-700'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Valeur Nette (€)</span>
+            </button>
+            <button
+              onClick={() => setHistoryViewMode('benchmark')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                historyViewMode === 'benchmark'
+                  ? 'bg-zinc-800 text-emerald-400 shadow-sm border border-zinc-700'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Scale className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Benchmark & Indices (%)</span>
+            </button>
+            <button
+              onClick={() => setHistoryViewMode('archives')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                historyViewMode === 'archives'
+                  ? 'bg-zinc-800 text-sky-300 shadow-sm border border-zinc-700'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5 text-sky-400" />
+              <span>Archives Détaillées ({archiveSnapshots.length})</span>
+            </button>
+          </div>
+
+          <span className="text-xs text-zinc-400 px-2 hidden md:inline">
+            {historyViewMode === 'patrimoine'
+              ? 'Trajectoire historique en montant net consolidé (€)'
+              : historyViewMode === 'benchmark'
+              ? 'Comparaison directe de la performance relative du patrimoine vs indices boursiers'
+              : 'Exploration ligne par ligne des arrêtés enregistrés dans Historique_Tableau'}
+          </span>
+        </div>
+
+        {historyViewMode === 'archives' ? (
+          <Card className="bg-zinc-900/60 border-white/10">
+            <CardHeader className="pb-4">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2 text-white">
+                    <Database className="w-4 h-4 text-sky-400" />
+                    Explorateur d'Arrêtés Détaillés (Historique_Tableau)
+                  </CardTitle>
+                  <CardDescription className="text-xs text-zinc-400 mt-0.5">
+                    {activeArchiveSnapshot
+                      ? `Photographie complète du ${activeArchiveSnapshot.dateLabel} · ${activeArchiveSnapshot.rows.length} lignes enregistrées`
+                      : "Aucun arrêté détaillé trouvé dans l'onglet Historique_Tableau"}
+                  </CardDescription>
+                </div>
+
+                {archiveSnapshots.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <select
+                      value={activeArchiveSnapshot?.dateRaw || ''}
+                      onChange={(e) => setSelectedArchiveDate(e.target.value)}
+                      className="px-3 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200 font-mono focus:outline-none focus:border-sky-500/50 cursor-pointer"
+                    >
+                      {archiveSnapshots.map((s) => (
+                        <option key={s.dateRaw} value={s.dateRaw}>
+                          {s.dateLabel} ({s.rows.length} actifs)
+                        </option>
+                      ))}
+                    </select>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500" />
+                      <input
+                        type="text"
+                        placeholder="Filtrer un actif..."
+                        value={archiveSearch}
+                        onChange={(e) => setArchiveSearch(e.target.value)}
+                        className="pl-8 pr-3 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-sky-500/50 w-44"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent>
+              {activeArchiveSnapshot ? (
+                <div className="overflow-x-auto rounded-xl border border-white/5 max-h-[460px] overflow-y-auto">
+                  <table className="w-full text-left text-xs text-zinc-300">
+                    <thead className="bg-zinc-950/90 sticky top-0 text-[11px] font-semibold text-zinc-400 border-b border-white/5 z-10">
+                      <tr>
+                        <th className="px-4 py-3">Actif / Ligne</th>
+                        <th className="px-4 py-3">Type</th>
+                        <th className="px-4 py-3">Disponibilité</th>
+                        <th className="px-4 py-3 text-right">Valeur Enregistrée</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {filteredArchiveRows.map((r, i) => (
+                        <tr key={`${r.nom}-${i}`} className="hover:bg-zinc-800/30 transition-colors">
+                          <td className="px-4 py-2.5 font-medium text-zinc-100">{r.nom}</td>
+                          <td className="px-4 py-2.5 text-zinc-400">{r.type || '—'}</td>
+                          <td className="px-4 py-2.5 text-zinc-400">
+                            {r.isBlocked ? 'Bloqué' : 'Disponible'}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-zinc-100">
+                            {formatEUR(r.valeur)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-zinc-950/90 border-t border-zinc-800 font-semibold">
+                      <tr>
+                        <td colSpan={3} className="px-4 py-3 text-zinc-200">
+                          Total Arrêté ({activeArchiveSnapshot.dateLabel})
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums text-emerald-400">
+                          {formatEUR(activeArchiveSnapshot.total)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              ) : (
+                <div className="p-8 text-center text-xs text-zinc-400 space-y-3">
+                  <p>Aucun relevé ligne par ligne n'est encore présent dans Historique_Tableau.</p>
+                  <button
+                    onClick={() => setIsSnapshotOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500 text-zinc-950 font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Enregistrer un premier arrêté détaillé</span>
+                  </button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        ) : historyViewMode === 'benchmark' ? (
+          <BenchmarkComparisonCard
+            accountName="Patrimoine Global"
+            accountPerformancePct={stats.allTimeDeltaPct}
+            historicalPoints={historyPoints}
+            defaultBenchmarkKey="CAC40GR"
+          />
+        ) : (
+          <Card className="bg-zinc-900/60 border-white/10">
+          <CardHeader className="pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                  Courbe d'Évolution de la Valeur Nette
+                </CardTitle>
+                <CardDescription>
+                  Relevés périodiques consolidés depuis la première mesure ({stats.initial.dateFormatted})
+                </CardDescription>
+              </div>
+
+              {/* Controls: Time filters & Curve settings */}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Range Selector */}
+                <div className="flex items-center p-1 rounded-xl bg-zinc-950/80 border border-white/10">
+                  {(['1W', '1M', '3M', 'ALL'] as const).map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => setTimeRange(r)}
+                      className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                        timeRange === r
+                          ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {r === '1W' ? '1 Sem' : r === '1M' ? '1 Mois' : r === '3M' ? '3 Mois' : 'Tout'}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Curve Style */}
+                <button
+                  onClick={() => setCurveType(curveType === 'monotone' ? 'linear' : 'monotone')}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-xl bg-zinc-950/80 border border-white/10 text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+                  title="Basculer courbe lissée / linéaire"
+                >
+                  {curveType === 'monotone' ? 'Lissée' : 'Linéaire'}
+                </button>
+
+                {/* Toggle ATH line */}
+                <button
+                  onClick={() => setShowReferenceLines(!showReferenceLines)}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
+                    showReferenceLines
+                      ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                      : 'bg-zinc-950/80 text-zinc-500 border-white/10'
+                  }`}
+                  title="Afficher/Masquer le repère ATH"
+                >
+                  ATH
+                </button>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={`${timeRange}-${curveType}`}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.3, ease: 'easeOut' }}
+                className="h-[380px] w-full min-w-0 pt-4"
+              >
+                <ChartContainer>
+                  <AreaChart data={filteredPoints} margin={{ top: 10, right: 15, left: 10, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="historyColor" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.4} />
+                        <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                      </linearGradient>
+                    </defs>
+
+                    <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+
+                    <XAxis
+                      dataKey="dateShort"
+                      stroke="#71717a"
+                      tickLine={false}
+                      axisLine={{ stroke: '#27272a' }}
+                      fontSize={11}
+                      minTickGap={24}
+                    />
+
+                    <YAxis
+                      stroke="#71717a"
+                      tickLine={false}
+                      axisLine={false}
+                      fontSize={11}
+                      width={85}
+                      domain={[stats.yAxisMin, stats.yAxisMax]}
+                      tickFormatter={(val) =>
+                        isPrivate
+                          ? '•••'
+                          : new Intl.NumberFormat('fr-FR', {
+                              style: 'currency',
+                              currency: 'EUR',
+                              maximumFractionDigits: 0,
+                            }).format(val)
+                      }
+                    />
+
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (active && payload && payload.length) {
+                          const data = payload[0].payload as HistoryPoint;
+                          const isUp = data.deltaPrevEur >= 0;
+                          return (
+                            <div className="p-3.5 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl text-xs space-y-1.5">
+                              <div className="flex items-center justify-between gap-4 border-b border-zinc-800 pb-1.5">
+                                <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                                  <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                                  {data.dateFormatted}
+                                </span>
+                                <span className="text-[10px] text-zinc-400 font-mono flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
+                                  {data.timeFormatted}
+                                </span>
+                              </div>
+
+                              <div>
+                                <div className="text-[11px] text-zinc-400">Total Patrimoine Net</div>
+                                <div className="text-base font-bold text-white font-mono">{formatEUR(data.value)}</div>
+                              </div>
+
+                              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-zinc-800/80 text-[11px]">
+                                <div>
+                                  <span className="text-zinc-400">Var. 24h/Relevé :</span>
+                                  <div className={`font-mono font-semibold flex items-center gap-0.5 ${isUp ? 'text-emerald-400' : 'text-red-400'}`}>
+                                    {isUp ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                                    {formatEUR(data.deltaPrevEur, { showSign: true })}
+                                  </div>
+                                </div>
+                                <div>
+                                  <span className="text-zinc-400">Gain Cumulé :</span>
+                                  <div className="font-mono font-semibold text-zinc-200">
+                                    {data.deltaTotalPct >= 0 ? '+' : ''}{data.deltaTotalPct.toFixed(2)}%
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return null;
+                      }}
+                    />
+
+                    {showReferenceLines && (
+                      <ReferenceLine
+                        y={stats.ath.value}
+                        stroke="#f59e0b"
+                        strokeDasharray="4 4"
+                        label={{
+                          value: `ATH : ${formatEUR(stats.ath.value, { compact: true })}`,
+                          fill: '#f59e0b',
+                          fontSize: 10,
+                          position: 'insideTopRight',
+                        }}
+                      />
+                    )}
+
+                    <Area
+                      type={curveType}
+                      dataKey="value"
+                      stroke="#10b981"
+                      strokeWidth={2.5}
+                      fillOpacity={1}
+                      fill="url(#historyColor)"
+                      isAnimationActive={true}
+                      animationDuration={850}
+                      animationEasing="ease-out"
+                    />
+                  </AreaChart>
+                </ChartContainer>
+              </motion.div>
+            </AnimatePresence>
+          </CardContent>
+        </Card>
+        )}
+      </motion.div>
+
+      {/* 4. Detailed History Table / Log of Snapshots */}
+      <motion.div variants={itemVariants}>
+        <Card className="bg-zinc-900/60 border-white/10">
+          <CardHeader>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-emerald-400" />
+                  Journal des Relevés Historiques
+                </CardTitle>
+                <CardDescription>
+                  {tableRows.length} mesure{tableRows.length > 1 ? 's' : ''} enregistrée{tableRows.length > 1 ? 's' : ''}
+                </CardDescription>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Search */}
+                <div className="relative min-w-[200px]">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    placeholder="Rechercher par date..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500/50"
+                  />
+                </div>
+
+                {/* Sort button */}
+                <button
+                  onClick={() => setSortOrder(sortOrder === 'desc' ? 'asc' : 'desc')}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-300 hover:text-white transition-colors cursor-pointer flex items-center gap-1"
+                >
+                  <span>{sortOrder === 'desc' ? 'Plus récents' : 'Plus anciens'}</span>
+                  {sortOrder === 'desc' ? <ChevronDown className="w-3 h-3" /> : <ChevronUp className="w-3 h-3" />}
+                </button>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent>
+            <div className="overflow-x-auto rounded-xl border border-white/5 max-h-[460px] overflow-y-auto">
+              <table className="w-full text-left text-xs text-zinc-300">
+                <thead className="bg-zinc-950/80 sticky top-0 uppercase text-[10px] font-semibold text-zinc-400 border-b border-white/5 z-10">
+                  <tr>
+                    <th className="px-4 py-3">Date & Heure</th>
+                    <th className="px-4 py-3 text-right">Valeur Nette</th>
+                    <th className="px-4 py-3 text-right">Variation Étape</th>
+                    <th className="px-4 py-3 text-right">Variation %</th>
+                    <th className="px-4 py-3 text-right">Gain Total Cumulé</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5 font-sans">
+                  {tableRows.map((row, idx) => {
+                    const isPositive = row.deltaPrevEur >= 0;
+                    const isAth = row.value === stats.ath.value;
+
+                    return (
+                      <tr key={idx} className="hover:bg-zinc-800/25 transition-colors">
+                        <td className="px-4 py-3 font-medium text-zinc-100 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
+                            <Calendar className="w-3.5 h-3.5 text-zinc-500" />
+                            <span>{row.dateFormatted}</span>
+                            <span className="text-[10px] text-zinc-400 font-mono">({row.timeFormatted})</span>
+                            {isAth && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                ATH
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-bold text-zinc-100 whitespace-nowrap">
+                          {formatEUR(row.value)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold whitespace-nowrap">
+                          {row.deltaPrevEur === 0 ? (
+                            <span className="text-zinc-500">—</span>
+                          ) : (
+                            <span className={isPositive ? 'text-emerald-400' : 'text-red-400'}>
+                              {formatEUR(row.deltaPrevEur, { showSign: true })}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
+                          {row.deltaPrevPct === 0 ? (
+                            <span className="text-zinc-500">—</span>
+                          ) : (
+                            <span className={isPositive ? 'text-emerald-400 font-medium' : 'text-red-400 font-medium'}>
+                              {isPositive ? '+' : ''}{row.deltaPrevPct.toFixed(2)}%
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
+                          <span className={`font-semibold ${row.deltaTotalEur >= 0 ? 'text-emerald-400/90' : 'text-red-400/90'}`}>
+                            {formatEUR(row.deltaTotalEur, { showSign: true })} ({row.deltaTotalPct >= 0 ? '+' : ''}{row.deltaTotalPct.toFixed(2)}%)
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      </motion.div>
+
+      {/* 12-Month Gemini Wealth Growth Projection Modal */}
+      <WealthGrowthProjectionModal
+        isOpen={isForecastOpen}
+        onClose={() => setIsForecastOpen(false)}
+        historyRaw={rawData}
+        currentNetWorth={stats.latest.value}
+      />
+
+      {/* 1-Click Confirmed Google Sheets Snapshot Modal */}
+      <SnapshotPatrimoineModal
+        isOpen={isSnapshotOpen}
+        onClose={() => setIsSnapshotOpen(false)}
+        netWorth={overviewTotal || stats.latest.value}
+        items={patrimoineSnapshotItems}
+        onSaved={loadData}
+      />
+    </motion.div>
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "name": "FinDash - Tableau de bord financier",
+  "description": "Un tableau de bord interactif pour suivre votre patrimoine, vos performances PEA et vos cryptomonnaies à partir d'un Google Sheet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

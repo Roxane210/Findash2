@@ -1,0 +1,394 @@
+import React, { useState, useEffect } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import {
+  LayoutDashboard,
+  LineChart,
+  Bitcoin,
+  Menu,
+  X,
+  Building2,
+  Sparkles,
+  History as HistoryIcon,
+  HandCoins,
+  FileText,
+  ShieldCheck,
+  FileSpreadsheet,
+  Layers,
+  CalendarClock,
+  Users,
+  HeartHandshake,
+  Lock,
+} from 'lucide-react';
+import MarketTicker from './MarketTicker';
+import { GuideModal } from './GuideModal';
+import { GoogleSignInButton } from './GoogleSignInButton';
+import { CommandPalette } from './CommandPalette';
+import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
+import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import { useAppAuth } from '../context/AppAuthContext';
+import { useGoogleAuth } from '../context/GoogleAuthContext';
+import { checkServiceAccountStatus } from '../services/googleSheets';
+
+interface SidebarNavItem {
+  name: string;
+  path: string;
+  icon: React.ComponentType<{ className?: string }>;
+  amount?: number;
+  alertCount?: number;
+  note?: string;
+}
+
+export default function Layout() {
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [saConfigured, setSaConfigured] = useState<boolean | null>(null);
+  const { isPrivate, taxMode, setTaxMode } = usePrivacy();
+  const totals = usePortfolioTotals();
+  const { authEnabled, logout, openPreviewLock } = useAppAuth();
+  const { isAuthenticated: isGoogleConnected, signIn: googleSignIn, isLoading: isGoogleLoading } = useGoogleAuth();
+  const location = useLocation();
+
+  useEffect(() => {
+    checkServiceAccountStatus()
+      .then((s) => setSaConfigured(Boolean(s.isConfigured)))
+      .catch(() => setSaConfigured(false));
+  }, []);
+
+  // Global keyboard shortcut Ctrl+K / Cmd+K
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const displayedOverviewTotal =
+    taxMode === 'net' && totals.netOverviewTotal > 0 ? totals.netOverviewTotal : totals.overviewTotal;
+
+  const navSections: Array<{ title: string; items: SidebarNavItem[] }> = [
+    {
+      title: 'Synthèse',
+      items: [
+        {
+          name: "Vue d'ensemble",
+          path: '/',
+          icon: LayoutDashboard,
+          amount: displayedOverviewTotal,
+        },
+        {
+          name: 'Actions & ETF',
+          path: '/actions-globales',
+          icon: Layers,
+          amount: totals.consolidatedEquitiesHousehold || totals.consolidatedEquitiesPersonal,
+        },
+        {
+          name: 'Échéancier & Radar',
+          path: '/echeancier',
+          icon: CalendarClock,
+          alertCount: totals.crowdfundingOverdueCount,
+          amount: totals.crowdfundingOverdueCount === 0 ? totals.currentYearDividends : undefined,
+        },
+        {
+          name: 'Historique',
+          path: '/history',
+          icon: HistoryIcon,
+        },
+      ],
+    },
+    {
+      title: 'Enveloppes Foyer',
+      items: [
+        { name: 'PEA Principal', path: '/pea', icon: LineChart, amount: totals.peaTotal },
+        {
+          name: 'PEA France',
+          path: '/pea-france',
+          icon: HeartHandshake,
+          amount: totals.peaFranceAccountTotal,
+        },
+        { name: 'PEA-PME', path: '/pea-pme', icon: LineChart, amount: totals.peaPmeTotal },
+        { name: 'CTO', path: '/cto', icon: LineChart, amount: totals.ctoTotal },
+        { name: 'Revolut Actions', path: '/revolut', icon: LineChart, amount: totals.revolutTotal },
+        {
+          name: 'Dividendes',
+          path: '/dividendes',
+          icon: HandCoins,
+          amount: totals.currentYearDividends,
+        },
+        { name: 'Crypto', path: '/crypto', icon: Bitcoin, amount: totals.cryptoTotal },
+        { name: 'Crowdfunding', path: '/crowdfunding', icon: Building2, amount: totals.crowdfundingTotal },
+      ],
+    },
+    {
+      title: 'Suivi Familial & Outils',
+      items: [
+        {
+          name: 'PEA Enfants',
+          path: '/pea-enfants',
+          icon: Users,
+          amount: totals.childrenCombinedTotal,
+          note: 'Hors patr.',
+        },
+        { name: 'Sources Sheets', path: '/sheets', icon: FileSpreadsheet },
+        { name: 'Analyse IA', path: '/ai-analysis', icon: Sparkles },
+      ],
+    },
+  ];
+
+  return (
+    <div className="flex h-screen bg-zinc-950 text-zinc-50 overflow-hidden selection:bg-emerald-500/30">
+      {/* Mobile Drawer Backdrop */}
+      {isSidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs md:hidden"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
+
+      {/* Sidebar (264px on desktop, slide-over drawer on mobile) */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 w-[264px] bg-zinc-950 border-r border-zinc-800/80 transform transition-transform duration-200 ease-out md:translate-x-0 md:static md:flex-shrink-0 ${
+          isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        <div className="flex flex-col h-full">
+          {/* Brand Header */}
+          <div className="flex items-center justify-between h-12 border-b border-zinc-800/80 px-5 shrink-0">
+            <div className="flex items-baseline gap-2">
+              <span className="text-lg font-bold tracking-tight text-zinc-100">
+                FinDash
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-zinc-500">
+                v3.2.0
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(false)}
+              className="p-2 -mr-2 text-zinc-400 hover:text-zinc-100 md:hidden cursor-pointer"
+              aria-label="Fermer le menu"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Mobile Brut / Net Toggle inside Drawer */}
+          <div className="sm:hidden px-4 pt-3">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-zinc-900 border border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setTaxMode('brut')}
+                className={`py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  taxMode === 'brut' ? 'bg-zinc-800 text-zinc-100' : 'text-zinc-400'
+                }`}
+              >
+                Patrimoine Brut
+              </button>
+              <button
+                type="button"
+                onClick={() => setTaxMode('net')}
+                className={`py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  taxMode === 'net' ? 'bg-emerald-500/20 text-emerald-300' : 'text-zinc-400'
+                }`}
+              >
+                Net de fiscalité
+              </button>
+            </div>
+          </div>
+
+          {isPrivate && (
+            <div className="mx-4 mt-3 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center gap-2 text-[11px] text-amber-300">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Mode discret actif (EUR & USD)</span>
+            </div>
+          )}
+
+          {/* 3-Section Navigation */}
+          <nav className="flex-1 px-3 py-3 space-y-5 overflow-y-auto scrollbar-none">
+            {navSections.map((section) => (
+              <div key={section.title} className="space-y-0.5">
+                <div className="px-3 pb-1 text-[11px] font-medium text-zinc-500">
+                  {section.title}
+                </div>
+                {section.items.map((item) => (
+                  <NavLink
+                    key={item.path}
+                    to={item.path}
+                    end={item.path === '/'}
+                    onClick={() => setIsSidebarOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors duration-150 ${
+                        isActive
+                          ? 'bg-zinc-900 text-emerald-400 border border-zinc-800'
+                          : 'text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100 border border-transparent'
+                      }`
+                    }
+                  >
+                    <div className="flex items-center min-w-0 pr-2">
+                      <item.icon className="w-4 h-4 mr-2.5 shrink-0 opacity-85" />
+                      <span className="truncate whitespace-nowrap">{item.name}</span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[11px]">
+                      {item.alertCount !== undefined && item.alertCount > 0 ? (
+                        <span className="text-rose-400 font-semibold">
+                          {item.alertCount} retard{item.alertCount > 1 ? 's' : ''}
+                        </span>
+                      ) : item.amount !== undefined && item.amount > 0 ? (
+                        <span className={isPrivate ? 'text-amber-400/90' : 'text-zinc-400'}>
+                          {formatEURGlobal(item.amount, { compact: true, decimals: 0 })}
+                        </span>
+                      ) : item.note ? (
+                        <span className="text-[10px] font-sans text-zinc-500">{item.note}</span>
+                      ) : null}
+                    </div>
+                  </NavLink>
+                ))}
+              </div>
+            ))}
+          </nav>
+
+          {/* Sidebar Footer */}
+          <div className="p-3.5 border-t border-zinc-800/80 space-y-2 shrink-0">
+            <GoogleSignInButton className="w-full" />
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setIsGuideOpen(true)}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate"
+                title="Consulter le guide d'utilisation FinDash v3.1 et l'architecture Google Sheets"
+              >
+                <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span className="truncate">Guide</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSidebarOpen(false);
+                  if (authEnabled) {
+                    logout();
+                  } else {
+                    openPreviewLock();
+                  }
+                }}
+                className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate"
+                title={
+                  authEnabled
+                    ? 'Fermer la session et verrouiller immédiatement le tableau de bord'
+                    : "Aperçu de l'écran de connexion (ajoutez APP_PASSWORD dans Portainer pour l'imposer côté serveur)"
+                }
+              >
+                <Lock className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="truncate">{authEnabled ? 'Verrouiller' : 'Accès'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
+        <MarketTicker onOpenSearch={() => setIsSearchOpen(true)} />
+
+        {saConfigured === false && !isGoogleConnected && !isGoogleLoading && totals.overviewTotal === 0 && (
+          <div className="px-4 sm:px-6 py-2.5 bg-zinc-900/90 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span className="text-zinc-300">
+              Classeur Google Sheets en accès privé (aucun Compte de Service local détecté). Connectez votre compte Google pour lire vos feuilles en direct.
+            </span>
+            <button
+              type="button"
+              onClick={() => googleSignIn()}
+              className="px-3 py-1.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Se connecter avec Google
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 overflow-y-auto bg-zinc-950">
+          <div className="p-4 sm:p-6 md:p-8 lg:p-10 pb-24 md:pb-12 max-w-7xl mx-auto">
+            <Outlet />
+          </div>
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Thumb Navigation Bar (h-14 = 56px, combined sticky < 15% viewport) */}
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/90 grid grid-cols-4 items-center md:hidden"
+        aria-label="Navigation principale mobile"
+      >
+        <NavLink
+          to="/"
+          end
+          onClick={() => setIsSidebarOpen(false)}
+          className={({ isActive }) =>
+            `min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              isActive ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
+            }`
+          }
+        >
+          <LayoutDashboard className="w-5 h-5" />
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Synthèse</span>
+        </NavLink>
+
+        <NavLink
+          to="/actions-globales"
+          onClick={() => setIsSidebarOpen(false)}
+          className={({ isActive }) =>
+            `min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              isActive ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
+            }`
+          }
+        >
+          <Layers className="w-5 h-5" />
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Actions</span>
+        </NavLink>
+
+        <NavLink
+          to="/echeancier"
+          onClick={() => setIsSidebarOpen(false)}
+          className={({ isActive }) =>
+            `relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              isActive ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
+            }`
+          }
+        >
+          <CalendarClock className="w-5 h-5" />
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Échéancier</span>
+          {totals.crowdfundingOverdueCount > 0 && (
+            <span className="absolute top-1 right-5 text-[9px] font-mono font-bold text-rose-400">
+              {totals.crowdfundingOverdueCount}
+            </span>
+          )}
+        </NavLink>
+
+        <button
+          type="button"
+          onClick={() => setIsSidebarOpen((prev) => !prev)}
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            isSidebarOpen ||
+            (location.pathname !== '/' &&
+              location.pathname !== '/actions-globales' &&
+              location.pathname !== '/echeancier')
+              ? 'text-emerald-400'
+              : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Menu className="w-5 h-5" />
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Enveloppes</span>
+        </button>
+      </nav>
+
+      {/* Command Palette (Cmd+K / Ctrl+K) */}
+      <CommandPalette isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+
+      {/* Interactive Guide Modal */}
+      <GuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+    </div>
+  );
+}
