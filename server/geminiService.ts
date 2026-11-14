@@ -71,14 +71,9 @@ export interface AIAnalysisResult {
   futureOutlook: string;
 }
 
-// Recommended active models from Google GenAI SDK (in order of preference)
-const FALLBACK_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.1-pro-preview',
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-];
+// Modèle actif Google GenAI (Gemini 4 Hydrogen / Google AI Pro)
+export const GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODELS = [GEMINI_MODEL];
 
 // Short-term in-memory cache to prevent quota exhaustion from multiple identical requests
 interface CacheEntry {
@@ -339,27 +334,42 @@ async function executeWithModelFallback<T>(
   fn: (modelName: string) => Promise<T>
 ): Promise<T> {
   let lastError: any = null;
+  const maxRetriesPerModel = 2;
 
   for (const model of FALLBACK_MODELS) {
-    try {
-      return await fn(model);
-    } catch (error: any) {
-      lastError = error;
-      const errorMessage = error?.message || String(error);
-      console.warn(`[Gemini Fallback] Model ${model} failed with error: ${errorMessage}. Trying next model in pool.`);
+    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
+      try {
+        return await fn(model);
+      } catch (error: any) {
+        lastError = error;
+        const errorMessage = error?.message || String(error);
 
-      // If quota exceeded (429), immediately switch to different model without retrying same model
-      if (
-        errorMessage.includes('429') ||
-        errorMessage.includes('RESOURCE_EXHAUSTED') ||
-        errorMessage.includes('quota')
-      ) {
-        continue;
-      }
+        // Do not retry non-transient errors (invalid key, permission denied, model not found, quota exceeded)
+        if (
+          errorMessage.includes('400') ||
+          errorMessage.includes('API_KEY_INVALID') ||
+          errorMessage.includes('403') ||
+          errorMessage.includes('PERMISSION_DENIED') ||
+          errorMessage.includes('404') ||
+          errorMessage.includes('NOT_FOUND') ||
+          errorMessage.includes('429') ||
+          errorMessage.includes('RESOURCE_EXHAUSTED') ||
+          errorMessage.includes('quota')
+        ) {
+          console.warn(`[Gemini] Model ${model} returned non-retryable error: ${errorMessage}`);
+          break;
+        }
 
-      // For 503 or transient network hiccups, pause slightly before next model
-      if (errorMessage.includes('503') || errorMessage.includes('UNAVAILABLE')) {
-        await wait(300);
+        if (attempt < maxRetriesPerModel) {
+          const backoffMs = 400 * Math.pow(2, attempt);
+          console.warn(
+            `[Gemini] Transient error on ${model} (attempt ${attempt + 1}/${maxRetriesPerModel + 1}): ${errorMessage}. Retrying in ${backoffMs}ms...`
+          );
+          await wait(backoffMs);
+          continue;
+        }
+
+        console.warn(`[Gemini] Model ${model} failed after ${maxRetriesPerModel + 1} attempts: ${errorMessage}`);
       }
     }
   }

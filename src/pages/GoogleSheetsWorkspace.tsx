@@ -33,6 +33,7 @@ import {
   Loader2,
   ShieldCheck,
   FolderOpen,
+  FileText,
 } from 'lucide-react';
 
 export default function GoogleSheetsWorkspace() {
@@ -65,6 +66,41 @@ export default function GoogleSheetsWorkspace() {
     spreadsheetId: string | null;
   } | null>(null);
   const [loadingSa, setLoadingSa] = useState(false);
+
+  // Audit documents download state
+  const [downloadingAudit, setDownloadingAudit] = useState<'pdf' | 'md' | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditSuccess, setAuditSuccess] = useState<string | null>(null);
+
+  const handleDownloadAudit = async (format: 'pdf' | 'md') => {
+    setDownloadingAudit(format);
+    setAuditError(null);
+    setAuditSuccess(null);
+    const filename =
+      format === 'pdf'
+        ? 'AUDIT_GOOGLE_SHEETS_FINDASH.pdf'
+        : 'AUDIT_GOOGLE_SHEETS_FINDASH.md';
+    try {
+      const response = await fetch(`/${filename}`);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} lors du téléchargement de ${filename}`);
+      }
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(blobUrl);
+      setAuditSuccess(`${filename} téléchargé.`);
+    } catch (err: any) {
+      setAuditError(err?.message || `Impossible de télécharger ${filename}`);
+    } finally {
+      setDownloadingAudit(null);
+    }
+  };
 
   const fetchSaStatus = async () => {
     setLoadingSa(true);
@@ -297,13 +333,13 @@ export default function GoogleSheetsWorkspace() {
             <div>
               <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
                 <Layers className="w-4 h-4 text-emerald-400" />
-                Architecture des 16 Onglets Google Sheets Connectés (FinDash v3.0)
+                Architecture des 16 Onglets Google Sheets Connectés (FinDash v3.2)
               </CardTitle>
               <CardDescription className="text-xs text-zinc-400 mt-0.5">
                 Lecture en direct et écriture sécurisée (« Figer le patrimoine ») via le rôle Éditeur du Compte de Service IAM
               </CardDescription>
             </div>
-            <span className="text-xs font-mono text-emerald-400">16 / 16 onglets actifs</span>
+            <span className="text-xs font-mono text-emerald-400 tabular-nums">16 / 16 onglets actifs</span>
           </div>
         </CardHeader>
         <CardContent>
@@ -331,10 +367,10 @@ export default function GoogleSheetsWorkspace() {
             <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-1.5">
               <div className="font-semibold text-zinc-100">Revenus Passifs & Alternatifs</div>
               <div className="text-zinc-400 font-mono text-[11px] leading-relaxed">
-                Dividendes_PEA · Dividendes · Dividende_CTO_PEA · Crypto · Crowdfunding
+                Actions PEA · Actions_CTO_PEA_PME · Revolut_action_data · Crypto · Crowdfunding
               </div>
               <p className="text-[11px] text-zinc-500">
-                Alimente l'Échéancier unifié et le Radar des retards Crowdfunding.
+                Alimente Dividendes, l'Échéancier unifié et le Radar des retards Crowdfunding.
               </p>
             </div>
 
@@ -347,6 +383,59 @@ export default function GoogleSheetsWorkspace() {
                 Suivis dans « PEA Enfants » avec dilution PRU sur actions gratuites, strictement exclus de votre valeur nette.
               </p>
             </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Audit Documentation Download Card */}
+      <Card className="bg-zinc-900/60 border-zinc-800">
+        <CardContent className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Dossier d'Audit — Source Google Sheets</span>
+            </div>
+            <p className="text-xs text-zinc-400 max-w-3xl leading-relaxed">
+              Documentation comptable et technique complète : rôle des 16 onglets, colonnes et alias tolérés, règles fiscales et anti-double comptage, écriture Snapshot et exposition API Agent NAS.
+            </p>
+            <div className="text-[11px] font-mono text-zinc-500 pt-0.5 tabular-nums">
+              16 onglets · 15 routes UI · Formules &amp; structure uniquement · Zéro donnée personnelle
+            </div>
+            {auditError && (
+              <p className="text-xs text-red-400 pt-1">{auditError}</p>
+            )}
+            {auditSuccess && (
+              <p className="text-xs text-emerald-400 pt-1">{auditSuccess}</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleDownloadAudit('pdf')}
+              disabled={downloadingAudit !== null}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {downloadingAudit === 'pdf' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>Télécharger Audit (.pdf)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadAudit('md')}
+              disabled={downloadingAudit !== null}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 font-semibold text-xs flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              {downloadingAudit === 'md' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <FileText className="w-4 h-4 text-emerald-400" />
+              )}
+              <span>Télécharger Audit (.md)</span>
+            </button>
           </div>
         </CardContent>
       </Card>

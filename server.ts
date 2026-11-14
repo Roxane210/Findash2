@@ -31,6 +31,8 @@ app.use(
     setHeaders: (res, filePath) => {
       if (filePath.endsWith('.txt')) {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      } else if (filePath.endsWith('.md')) {
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       }
     },
   })

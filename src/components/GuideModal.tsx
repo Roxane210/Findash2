@@ -1206,23 +1206,39 @@ GOOGLE_SHEET_ID="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"`}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-3 border-t border-zinc-800 bg-zinc-900/60 text-xs text-zinc-400">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 border-t border-zinc-800 bg-zinc-900/60 text-xs text-zinc-400">
           <div className="flex items-center gap-2">
-            <span>FinDash v3.0 · Synchronisation Google Sheets API v4 &amp; IA 24/7 (16 flux)</span>
+            <span>FinDash v3.2 · Synchronisation Google Sheets API v4 &amp; IA 24/7 (16 flux)</span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href="/AUDIT_GOOGLE_SHEETS_FINDASH.pdf"
+              download="AUDIT_GOOGLE_SHEETS_FINDASH.pdf"
+              className="flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 font-medium transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Audit (.pdf)</span>
+            </a>
+            <a
+              href="/AUDIT_GOOGLE_SHEETS_FINDASH.md"
+              download="AUDIT_GOOGLE_SHEETS_FINDASH.md"
+              className="flex items-center gap-1.5 text-zinc-300 hover:text-white font-medium transition-colors whitespace-nowrap shrink-0"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Audit (.md)</span>
+            </a>
             <a
               href="/GUIDE_SOURCES_GOOGLE_SHEETS.txt"
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-1 text-zinc-400 hover:text-white transition-colors"
+              className="flex items-center gap-1 text-zinc-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               <span>Ouvrir le .txt</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
             <button
               onClick={onClose}
-              className="px-4 py-1.5 font-medium text-white bg-zinc-800 hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer"
+              className="px-4 py-1.5 font-medium text-white bg-zinc-800 hover:bg-zinc-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               Fermer
             </button>
