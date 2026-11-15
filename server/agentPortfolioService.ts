@@ -5,7 +5,7 @@ import {
   reconstructChildPeaFromRows,
   reconstructPeaFranceFromRows,
   normalizeFrenchTickerForYahoo,
-} from '../src/services/peaJournalParser';
+} from '../src/services/peaJournalCore';
 import { computeEnvelopeFiscalProfile } from '../src/services/financeAnalytics';
 import {
   summarizePatrimoineRows,
