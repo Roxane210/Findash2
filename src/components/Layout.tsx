@@ -163,7 +163,7 @@ export default function Layout() {
                 FinDash
               </span>
               <span className="text-[11px] font-mono tabular-nums text-zinc-500">
-                v3.2.0
+                v3.3.0
               </span>
             </div>
 
@@ -261,7 +261,7 @@ export default function Layout() {
                 type="button"
                 onClick={() => setIsGuideOpen(true)}
                 className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate"
-                title="Consulter le guide d'utilisation FinDash v3.1 et l'architecture Google Sheets"
+                title="Consulter le guide d'utilisation FinDash v3.3.0 et l'architecture Google Sheets"
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="truncate">Guide</span>

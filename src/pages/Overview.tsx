@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { fetchSheetData, parseNumericString } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -36,17 +36,23 @@ import {
   Activity,
   Award,
   Save,
+  AlertCircle,
 } from 'lucide-react';
 import OverviewHistoryChart from '../components/OverviewHistoryChart';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import {
+  summarizePatrimoineRows,
+  type PatrimoineCategoryKey,
+  type PatrimoineTypeBreakdownItem,
+} from '../services/patrimoineParser';
 
 export interface AssetItem {
   name: string;
   category: string;
-  categoryKey: 'bourse' | 'immobilier' | 'crypto' | 'crowdfunding' | 'epargne' | 'passif' | 'autre';
+  categoryKey: PatrimoineCategoryKey;
   value: number;
   originalValue: number;
   isBlocked: boolean;
@@ -122,116 +128,79 @@ function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolea
   return formatEURGlobal(val, options);
 }
 
-function detectCategory(name: string, type: string, value: number): { categoryKey: AssetItem['categoryKey']; isDebt: boolean } {
-  const lowerName = (name || '').toLowerCase();
-  const lowerType = (type || '').toLowerCase();
-
-  // Debts
-  if (
-    value < 0 ||
-    lowerName.includes('pret') ||
-    lowerName.includes('prêt') ||
-    lowerName.includes('emprunt') ||
-    lowerName.includes('dette') ||
-    lowerName.includes('credit') ||
-    lowerName.includes('crédit')
-  ) {
-    return { categoryKey: 'passif', isDebt: true };
-  }
-
-  // Crowdfunding (check before generic real estate or actions)
-  if (
-    lowerName.includes('crowdfunding') ||
-    lowerName.includes('anaxago') ||
-    lowerName.includes('homunity') ||
-    lowerName.includes('clubfunding') ||
-    lowerName.includes('raizers') ||
-    lowerName.includes('fundimmo') ||
-    lowerName.includes('pretup')
-  ) {
-    return { categoryKey: 'crowdfunding', isDebt: false };
-  }
-
-  // Savings / Cash / Livrets (High priority over loose type matches)
-  if (
-    lowerName.includes('livret') ||
-    lowerName.includes('lep') ||
-    lowerName.includes('ldds') ||
-    lowerName.includes('codevi') ||
-    lowerName.includes('carac') ||
-    lowerName.includes('compte ordi') ||
-    lowerName.includes('compte epargne') ||
-    lowerName.includes('compte épargne') ||
-    lowerName.includes('wise') ||
-    lowerName.includes('cash') ||
-    lowerName.includes('liquidit')
-  ) {
-    return { categoryKey: 'epargne', isDebt: false };
-  }
-
-  // Crypto
-  if (
-    lowerName.includes('bitcoin') ||
-    lowerName.includes('btc') ||
-    lowerName.includes('solana') ||
-    lowerName.includes('sol') ||
-    lowerName.includes('ether') ||
-    lowerName.includes('eth') ||
-    lowerType.includes('crypto')
-  ) {
-    return { categoryKey: 'crypto', isDebt: false };
-  }
-
-  // Real estate
-  if (
-    lowerName.includes('maison') ||
-    lowerName.includes('appartement') ||
-    lowerName.includes('unfcu') ||
-    lowerName.includes('terrain') ||
-    lowerName.includes('foncier') ||
-    lowerType.includes('immo')
-  ) {
-    return { categoryKey: 'immobilier', isDebt: false };
-  }
-
-  // Bourse / PEA / Actions
-  if (
-    lowerName.includes('pea') ||
-    lowerName.includes('action') ||
-    lowerName.includes('bourse') ||
-    lowerName.includes('linxea') ||
-    lowerName.includes('trade republic') ||
-    lowerName.includes('revolut') ||
-    lowerType.includes('action')
-  ) {
-    return { categoryKey: 'bourse', isDebt: false };
-  }
-
-  // Generic Type checks
-  if (lowerType.includes('cash') || lowerType.includes('assurance') || lowerType.includes('épargne')) {
-    return { categoryKey: 'epargne', isDebt: false };
-  }
-
-  return { categoryKey: 'autre', isDebt: false };
-}
-
 export default function Overview() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { taxMode } = usePrivacy();
-  const { estimatedLatentTaxTotal, patrimoineSnapshotItems, syncVersion } = usePortfolioTotals();
+  const { estimatedLatentTaxTotal, patrimoineSnapshotItems, syncVersion, isUsingCachedFallback } = usePortfolioTotals();
   const [data, setData] = useState<any[]>([]);
   const [historyRaw, setHistoryRaw] = useState<any[]>([]);
   const [livePeaValue, setLivePeaValue] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
   const [isSnapshotOpen, setIsSnapshotOpen] = useState(false);
 
-  // Filter & Search states
-  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('all');
-  const [selectedLiquidityFilter, setSelectedLiquidityFilter] = useState<'all' | 'available' | 'blocked'>('all');
+  // Filter & Search states (category, type, liquidity synced with URL search params)
+  const initialCat = searchParams.get('cat') || 'all';
+  const initialType = searchParams.get('type') || 'all';
+  const rawDispo = searchParams.get('dispo');
+  const initialDispo: 'all' | 'available' | 'blocked' =
+    rawDispo === 'available' || rawDispo === 'blocked' ? rawDispo : 'all';
+
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>(initialCat);
+  const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>(initialType);
+  const [selectedLiquidityFilter, setSelectedLiquidityFilter] = useState<'all' | 'available' | 'blocked'>(initialDispo);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc' | 'alpha'>('desc');
   const [activePieIndex, setActivePieIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    const urlCat = searchParams.get('cat') || 'all';
+    const urlType = searchParams.get('type') || 'all';
+    const urlRawDispo = searchParams.get('dispo');
+    const urlDispo: 'all' | 'available' | 'blocked' =
+      urlRawDispo === 'available' || urlRawDispo === 'blocked' ? urlRawDispo : 'all';
+
+    if (urlCat !== selectedCategoryFilter) setSelectedCategoryFilter(urlCat);
+    if (urlType !== selectedTypeFilter) setSelectedTypeFilter(urlType);
+    if (urlDispo !== selectedLiquidityFilter) setSelectedLiquidityFilter(urlDispo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  useEffect(() => {
+    const curCat = searchParams.get('cat') || 'all';
+    const curType = searchParams.get('type') || 'all';
+    const curRawDispo = searchParams.get('dispo');
+    const curDispo = curRawDispo === 'available' || curRawDispo === 'blocked' ? curRawDispo : 'all';
+
+    if (
+      curCat === selectedCategoryFilter &&
+      curType === selectedTypeFilter &&
+      curDispo === selectedLiquidityFilter
+    ) {
+      return;
+    }
+
+    const next = new URLSearchParams(searchParams);
+    if (selectedCategoryFilter && selectedCategoryFilter !== 'all') {
+      next.set('cat', selectedCategoryFilter);
+    } else {
+      next.delete('cat');
+    }
+    if (selectedTypeFilter && selectedTypeFilter !== 'all') {
+      next.set('type', selectedTypeFilter);
+    } else {
+      next.delete('type');
+    }
+    if (selectedLiquidityFilter && selectedLiquidityFilter !== 'all') {
+      next.set('dispo', selectedLiquidityFilter);
+    } else {
+      next.delete('dispo');
+    }
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCategoryFilter, selectedTypeFilter, selectedLiquidityFilter]);
 
   const loadData = async () => {
     setLoading(true);
@@ -286,59 +255,45 @@ export default function Overview() {
     loadData();
   }, [syncVersion]);
 
-  // Parse and normalize asset items
-  const parsedItems: AssetItem[] = useMemo(() => {
-    if (!data || data.length === 0) return [];
-
-    return data
-      .map((row) => {
-        // Look for the specific 'Nom' and 'Valeur' columns in the row
-        const rawName = String(row['Nom'] ?? row['Actif'] ?? row['Nom Entreprise'] ?? row['name'] ?? '').trim();
-        if (!rawName) return null;
-
-        // Extract value accurately
-        let rawVal = row['Valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant'] ?? row['Total'] ?? 0;
-        if (typeof rawVal !== 'number') {
-          rawVal = parseNumericString(rawVal);
-        }
-        let numericVal = typeof rawVal === 'number' && !isNaN(rawVal) ? rawVal : 0;
-        if (numericVal === 0 && !rawName) return null;
-
-        // Synchronize main PEA with live calculation from Travail_PEA (matching the PEA tab & sidebar)
-        const isMainPea = rawName.toUpperCase() === 'PEA';
-        const isLiveSynced = isMainPea && livePeaValue !== null && livePeaValue > 0;
-        if (isLiveSynced && livePeaValue) {
-          numericVal = livePeaValue;
-        }
-
-        const rawType = String(row['Type'] ?? row['Catégorie'] ?? '').trim();
-        const rawBlocked = row['Bloqué'] ?? row['Bloque'];
-        const isBlocked = rawBlocked === true || rawBlocked === 'TRUE' || rawBlocked === 'true' || rawBlocked === 1;
-
-        const { categoryKey, isDebt } = detectCategory(rawName, rawType, numericVal);
-        const absValue = Math.abs(numericVal);
-
-        return {
-          name: rawName,
-          category: CATEGORY_CONFIG[categoryKey].label,
-          categoryKey,
-          value: isDebt ? -absValue : absValue,
-          originalValue: numericVal,
-          isBlocked,
-          isDebt,
-          typeRaw: rawType,
-          isLiveSynced,
-          raw: row,
-        };
-      })
-      .filter((item): item is AssetItem => item !== null && item.name !== '');
+  // Parse and normalize asset items + exact Type breakdown via unified parser
+  const patrimoineSummary = useMemo(() => {
+    return summarizePatrimoineRows(data || [], { livePeaValue });
   }, [data, livePeaValue]);
+
+  const parsedItems: AssetItem[] = useMemo(() => {
+    return patrimoineSummary.items.map((item) => ({
+      name: item.name,
+      category: (CATEGORY_CONFIG[item.categoryKey] || CATEGORY_CONFIG.autre).label,
+      categoryKey: item.categoryKey,
+      value: item.value,
+      originalValue: item.originalValue,
+      isBlocked: item.isBlocked,
+      isDebt: item.isDebt,
+      typeRaw: item.typeRaw,
+      isLiveSynced: item.isLiveSynced,
+      raw: item.raw,
+    }));
+  }, [patrimoineSummary]);
+
+  const availableTypeOptions = useMemo(() => {
+    return patrimoineSummary.typeBreakdown.map((t) => ({
+      type: t.type,
+      count: t.count,
+    }));
+  }, [patrimoineSummary]);
 
   // Aggregate metrics and category breakdowns
   const metrics = useMemo(() => {
-    const grossAssets = parsedItems.filter((i) => !i.isDebt).reduce((sum, i) => sum + i.value, 0);
-    const totalDebts = parsedItems.filter((i) => i.isDebt).reduce((sum, i) => sum + Math.abs(i.value), 0);
-    const netWorth = grossAssets - totalDebts;
+    const {
+      grossAssets,
+      totalDebts,
+      netWorth,
+      availableTotal,
+      blockedTotal,
+      availableRatioPct: availableRatio,
+      blockedRatioPct: blockedRatio,
+      typeBreakdown,
+    } = patrimoineSummary;
 
     // By category
     const categoryMap: Record<string, { total: number; count: number; key: AssetItem['categoryKey'] }> = {};
@@ -374,11 +329,6 @@ export default function Overview() {
       })
       .sort((a, b) => b.value - a.value);
 
-    // Liquid (disponible) vs Blocked
-    const availableTotal = parsedItems.filter((i) => !i.isDebt && !i.isBlocked).reduce((s, i) => s + i.value, 0);
-    const blockedTotal = parsedItems.filter((i) => !i.isDebt && i.isBlocked).reduce((s, i) => s + i.value, 0);
-    const availableRatio = grossAssets > 0 ? (availableTotal / grossAssets) * 100 : 0;
-
     // Top 4 positive holdings
     const topHoldings = [...parsedItems]
       .filter((i) => !i.isDebt)
@@ -391,19 +341,24 @@ export default function Overview() {
       netWorth,
       categoryMap,
       chartData,
+      typeBreakdown,
       availableTotal,
       blockedTotal,
       availableRatio,
+      blockedRatio,
       topHoldings,
       totalItems: parsedItems.length,
     };
-  }, [parsedItems]);
+  }, [parsedItems, patrimoineSummary]);
 
   // Filtered and sorted assets for table view
   const displayItems = useMemo(() => {
     return parsedItems
       .filter((item) => {
         const matchesCategory = selectedCategoryFilter === 'all' || item.categoryKey === selectedCategoryFilter;
+        const matchesType =
+          selectedTypeFilter === 'all' ||
+          item.typeRaw.toLowerCase() === selectedTypeFilter.toLowerCase();
         const matchesLiquidity =
           selectedLiquidityFilter === 'all' ||
           (selectedLiquidityFilter === 'available' && !item.isBlocked) ||
@@ -413,14 +368,25 @@ export default function Overview() {
           item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
           item.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
           item.typeRaw.toLowerCase().includes(searchQuery.toLowerCase());
-        return matchesCategory && matchesLiquidity && matchesSearch;
+        return matchesCategory && matchesType && matchesLiquidity && matchesSearch;
       })
       .sort((a, b) => {
         if (sortOrder === 'desc') return Math.abs(b.value) - Math.abs(a.value);
         if (sortOrder === 'asc') return Math.abs(a.value) - Math.abs(b.value);
         return a.name.localeCompare(b.name);
       });
-  }, [parsedItems, selectedCategoryFilter, selectedLiquidityFilter, searchQuery, sortOrder]);
+  }, [parsedItems, selectedCategoryFilter, selectedTypeFilter, selectedLiquidityFilter, searchQuery, sortOrder]);
+
+  const filteredSummary = useMemo(() => {
+    const netFiltered = displayItems.reduce((sum, i) => sum + i.value, 0);
+    const availableFiltered = displayItems
+      .filter((i) => !i.isDebt && !i.isBlocked)
+      .reduce((sum, i) => sum + i.value, 0);
+    const blockedFiltered = displayItems
+      .filter((i) => !i.isDebt && i.isBlocked)
+      .reduce((sum, i) => sum + i.value, 0);
+    return { netFiltered, availableFiltered, blockedFiltered };
+  }, [displayItems]);
 
   const displayedNetWorth =
     taxMode === 'net' ? Math.max(0, metrics.netWorth - estimatedLatentTaxTotal) : metrics.netWorth;
@@ -517,6 +483,28 @@ export default function Overview() {
         </div>
       </motion.div>
 
+      {/* Cached Fallback Notice Banner */}
+      {isUsingCachedFallback && !loading && (
+        <motion.div
+          variants={itemVariants}
+          className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200/90"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Mode cache hors-ligne actif : les derniers totaux mémorisés localement sont affichés en attente de reconnexion Google Sheets.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={loadData}
+            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold transition-colors cursor-pointer"
+          >
+            Réessayer
+          </button>
+        </motion.div>
+      )}
+
       {/* 2. Hero Net Worth Card (Finary / Kubera style) */}
       <motion.div
         variants={itemVariants}
@@ -574,20 +562,24 @@ export default function Overview() {
                 <Unlock className="w-3 h-3 text-emerald-400" />
                 Disponible
               </div>
-              <div className="text-base sm:text-lg font-bold text-emerald-400 mt-0.5">
+              <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-emerald-400 mt-0.5">
                 {formatEUR(metrics.availableTotal, { compact: true })}
               </div>
-              <div className="text-[10px] text-zinc-400">{metrics.availableRatio.toFixed(1)}% du total</div>
+              <div className="text-[10px] font-mono tabular-nums text-zinc-400">
+                {metrics.availableRatio.toFixed(1)}% du brut
+              </div>
             </div>
             <div className="border-l border-white/5 pl-3 sm:pl-4">
               <div className="text-[11px] font-medium text-zinc-400 flex items-center gap-1.5">
                 <Lock className="w-3 h-3 text-blue-400" />
-                Bloqué / Foncier
+                Bloqué
               </div>
-              <div className="text-base sm:text-lg font-bold text-blue-400 mt-0.5">
+              <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-blue-400 mt-0.5">
                 {formatEUR(metrics.blockedTotal, { compact: true })}
               </div>
-              <div className="text-[10px] text-zinc-400">{(100 - metrics.availableRatio).toFixed(1)}% du total</div>
+              <div className="text-[10px] font-mono tabular-nums text-zinc-400">
+                {metrics.blockedRatio.toFixed(1)}% du brut
+              </div>
             </div>
           </div>
         </div>
@@ -814,9 +806,9 @@ export default function Overview() {
                         )}
                       </div>
                       <div className="text-xs text-zinc-400 flex items-center gap-2 mt-0.5">
-                        <span>{config.label}</span>
-                        <span>•</span>
-                        <span className="font-mono text-zinc-300">{share.toFixed(1)}% du brut</span>
+                        <span>{item.typeRaw || config.label}</span>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums text-zinc-300">{share.toFixed(1)}% du brut</span>
                       </div>
                     </div>
                   </div>
@@ -862,6 +854,94 @@ export default function Overview() {
         </Card>
       </motion.div>
 
+      {/* 4bis. Exact Google Sheet Type & Availability Breakdown */}
+      {metrics.typeBreakdown.length > 0 && (
+        <motion.div variants={itemVariants}>
+          <Card className="bg-zinc-900/60 border-white/10">
+            <CardHeader className="pb-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-emerald-400" />
+                    Répartition par Type de Support (Google Sheet)
+                  </CardTitle>
+                  <CardDescription>
+                    Ventilation exacte selon la colonne Type et la case à cocher Bloqué · Cliquez pour filtrer l'inventaire
+                  </CardDescription>
+                </div>
+                {selectedTypeFilter !== 'all' && (
+                  <button
+                    onClick={() => setSelectedTypeFilter('all')}
+                    className="self-start sm:self-auto text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer"
+                  >
+                    Afficher tous les types
+                  </button>
+                )}
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {metrics.typeBreakdown.map((tb: PatrimoineTypeBreakdownItem) => {
+                  const isActive = selectedTypeFilter.toLowerCase() === tb.type.toLowerCase();
+                  const totalForBar = tb.grossValueEur > 0 ? tb.grossValueEur : tb.debtEur;
+                  const availPct = totalForBar > 0 && tb.grossValueEur > 0 ? (tb.availableEur / totalForBar) * 100 : 0;
+                  const blockedPct = totalForBar > 0 && tb.grossValueEur > 0 ? (tb.blockedEur / totalForBar) * 100 : 0;
+
+                  return (
+                    <button
+                      key={tb.type}
+                      type="button"
+                      onClick={() => setSelectedTypeFilter(isActive ? 'all' : tb.type)}
+                      className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-zinc-800/70 border-emerald-500/40'
+                          : 'bg-zinc-950/50 border-white/5 hover:border-white/15'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-zinc-100 truncate">{tb.type}</span>
+                        <span className="text-xs font-mono tabular-nums text-zinc-400">
+                          {tb.count} ligne{tb.count > 1 ? 's' : ''} · {tb.sharePct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="text-base font-bold font-mono tabular-nums text-white mt-1">
+                        {tb.grossValueEur > 0 ? formatEUR(tb.grossValueEur) : `-${formatEUR(tb.debtEur)}`}
+                      </div>
+                      {tb.grossValueEur > 0 && (
+                        <>
+                          <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden flex mt-2.5">
+                            {availPct > 0 && (
+                              <div
+                                className="h-full bg-emerald-500"
+                                style={{ width: `${availPct}%` }}
+                              />
+                            )}
+                            {blockedPct > 0 && (
+                              <div
+                                className="h-full bg-blue-500"
+                                style={{ width: `${blockedPct}%` }}
+                              />
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-zinc-400 mt-2">
+                            <span className="text-emerald-400">
+                              Dispo {formatEUR(tb.availableEur, { compact: true })}
+                            </span>
+                            <span className="text-blue-400">
+                              Bloqué {formatEUR(tb.blockedEur, { compact: true })}
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+      )}
+
       {/* 5. Interactive Explorer & Asset List Table */}
       <motion.div variants={itemVariants}>
         <Card className="bg-zinc-900/60 border-white/10">
@@ -872,38 +952,31 @@ export default function Overview() {
                   <ListFilter className="w-4 h-4 text-emerald-400" />
                   Inventaire Détaillé des Actifs
                 </CardTitle>
-                <CardDescription>
-                  {displayItems.length} position{displayItems.length > 1 ? 's' : ''} répertoriée{displayItems.length > 1 ? 's' : ''}
+                <CardDescription className="font-mono tabular-nums">
+                  {displayItems.length} position{displayItems.length > 1 ? 's' : ''}
+                  {' · '}Net filtré : {formatEUR(filteredSummary.netFiltered)}
+                  {' · '}Dispo : {formatEUR(filteredSummary.availableFiltered, { compact: true })}
+                  {' · '}Bloqué : {formatEUR(filteredSummary.blockedFiltered, { compact: true })}
                 </CardDescription>
               </div>
 
-              {/* Filter controls */}
+              {/* Search, Sort & Reset */}
               <div className="flex flex-wrap items-center gap-2.5">
                 {/* Search */}
                 <div className="relative min-w-[200px]">
                   <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
                   <input
                     type="text"
-                    placeholder="Rechercher un actif..."
+                    placeholder="Rechercher un actif ou type..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500/50"
                   />
                 </div>
 
-                {/* Liquidity filter */}
-                <select
-                  value={selectedLiquidityFilter}
-                  onChange={(e) => setSelectedLiquidityFilter(e.target.value as any)}
-                  className="px-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-300 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
-                >
-                  <option value="all">Toutes disponibilités</option>
-                  <option value="available">Disponible</option>
-                  <option value="blocked">Bloqué</option>
-                </select>
-
                 {/* Sort selector */}
                 <select
+                  aria-label="Trier les actifs"
                   value={sortOrder}
                   onChange={(e) => setSortOrder(e.target.value as any)}
                   className="px-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-300 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
@@ -912,11 +985,126 @@ export default function Overview() {
                   <option value="asc">Valeur (Croissant)</option>
                   <option value="alpha">Alphabétique (A-Z)</option>
                 </select>
+
+                {(selectedCategoryFilter !== 'all' ||
+                  selectedTypeFilter !== 'all' ||
+                  selectedLiquidityFilter !== 'all' ||
+                  searchQuery.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategoryFilter('all');
+                      setSelectedTypeFilter('all');
+                      setSelectedLiquidityFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-white/10 transition-colors cursor-pointer"
+                  >
+                    Réinitialiser
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Toggle Filters: État de blocage + Types de support (Actions, Cash, Assurance Vie...) */}
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-4 border-t border-white/5 mt-4">
+              {/* Type quick-filter buttons */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 mr-1 shrink-0">
+                  Type :
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedTypeFilter('all')}
+                  aria-pressed={selectedTypeFilter === 'all'}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
+                    selectedTypeFilter === 'all'
+                      ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                      : 'bg-zinc-950/50 text-zinc-400 hover:text-zinc-200 border border-white/5 hover:border-white/15'
+                  }`}
+                >
+                  Tous ({parsedItems.length})
+                </button>
+                {availableTypeOptions.map((opt) => {
+                  const isActive = selectedTypeFilter.toLowerCase() === opt.type.toLowerCase();
+                  return (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      onClick={() => setSelectedTypeFilter(isActive ? 'all' : opt.type)}
+                      aria-pressed={isActive}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
+                        isActive
+                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                          : 'bg-zinc-950/50 text-zinc-300 hover:text-white border border-white/5 hover:border-white/15'
+                      }`}
+                    >
+                      <span>{opt.type}</span>
+                      <span className="text-[10px] font-mono tabular-nums opacity-70">({opt.count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Lock / Availability segmented toggle */}
+              <div
+                role="group"
+                aria-label="Filtrer par état de blocage"
+                className="inline-flex items-center p-1 rounded-lg bg-zinc-950/70 border border-white/10 self-start lg:self-auto shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedLiquidityFilter('all')}
+                  aria-pressed={selectedLiquidityFilter === 'all'}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    selectedLiquidityFilter === 'all'
+                      ? 'bg-zinc-800 text-white'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Tous ({parsedItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedLiquidityFilter(selectedLiquidityFilter === 'available' ? 'all' : 'available')
+                  }
+                  aria-pressed={selectedLiquidityFilter === 'available'}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                    selectedLiquidityFilter === 'available'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'text-zinc-400 hover:text-emerald-300'
+                  }`}
+                >
+                  <Unlock className="w-3 h-3" />
+                  <span>Disponible</span>
+                  <span className="text-[10px] font-mono tabular-nums opacity-75">
+                    ({parsedItems.filter((i) => !i.isBlocked).length})
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedLiquidityFilter(selectedLiquidityFilter === 'blocked' ? 'all' : 'blocked')
+                  }
+                  aria-pressed={selectedLiquidityFilter === 'blocked'}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                    selectedLiquidityFilter === 'blocked'
+                      ? 'bg-blue-500/20 text-blue-300'
+                      : 'text-zinc-400 hover:text-blue-300'
+                  }`}
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>Bloqué</span>
+                  <span className="text-[10px] font-mono tabular-nums opacity-75">
+                    ({parsedItems.filter((i) => i.isBlocked).length})
+                  </span>
+                </button>
               </div>
             </div>
 
             {/* Category Tabs */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pt-4 pb-1 scrollbar-none border-t border-white/5 mt-4">
+            <div className="flex items-center gap-1.5 overflow-x-auto pt-3 pb-1 scrollbar-none border-t border-white/5 mt-3">
               <button
                 onClick={() => setSelectedCategoryFilter('all')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
@@ -925,7 +1113,7 @@ export default function Overview() {
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/40 border border-transparent'
                 }`}
               >
-                Tous ({parsedItems.length})
+                Toutes catégories ({parsedItems.length})
               </button>
               {Object.keys(CATEGORY_CONFIG).map((k) => {
                 const conf = CATEGORY_CONFIG[k];
@@ -957,7 +1145,7 @@ export default function Overview() {
                 <thead className="bg-zinc-950/70 uppercase text-[10px] font-semibold text-zinc-400 border-b border-white/5">
                   <tr>
                     <th className="px-4 py-3">Actif / Libellé</th>
-                    <th className="px-4 py-3">Catégorie</th>
+                    <th className="px-4 py-3">Type (Support)</th>
                     <th className="px-4 py-3">Disponibilité</th>
                     <th className="px-4 py-3 text-right">Valeur Estimée</th>
                     <th className="px-4 py-3 text-right">% du Patrimoine</th>
@@ -1002,11 +1190,14 @@ export default function Overview() {
                             </div>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold ${conf.bg} ${conf.text} border ${conf.border}`}
-                            >
-                              {conf.label}
-                            </span>
+                            <div className="flex flex-col gap-0.5">
+                              <span className="text-xs font-semibold text-zinc-100">
+                                {item.typeRaw || 'Autre'}
+                              </span>
+                              {item.typeRaw.toLowerCase() !== conf.label.toLowerCase() && (
+                                <span className={`text-[10px] ${conf.text}`}>{conf.label}</span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap">
                             {item.isBlocked ? (

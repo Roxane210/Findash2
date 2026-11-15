@@ -39,6 +39,409 @@ export function computeNetFiscalMetrics(
   };
 }
 
+// --- Fiscalité 5 ans & Plafonds Multi-Enveloppes ---
+
+export type EnvelopeFiscalKey =
+  | 'PEA'
+  | 'PEA_FRANCE'
+  | 'PEA_PME'
+  | 'PEA_CASSIO'
+  | 'PEA_ORPHEE'
+  | 'CTO'
+  | 'REVOLUT'
+  | 'CRYPTO'
+  | 'CROWDFUNDING';
+
+export interface EnvelopeFiscalSpec {
+  key: EnvelopeFiscalKey;
+  label: string;
+  isPeaLike: boolean;
+  defaultOpeningMonth: string; // YYYY-MM
+  legalCeilingEur: number | null;
+  defaultManualDepositsEur?: number | null;
+}
+
+export const ENVELOPE_FISCAL_CONFIG_KEY = 'findash_envelope_fiscal_config_v1';
+
+export const DEFAULT_ENVELOPE_FISCAL_SPECS: Record<EnvelopeFiscalKey, EnvelopeFiscalSpec> = {
+  PEA: {
+    key: 'PEA',
+    label: 'PEA Principal',
+    isPeaLike: true,
+    defaultOpeningMonth: '2004-01', // > 20 ans (> 5 ans acquis)
+    legalCeilingEur: 150000,
+    defaultManualDepositsEur: 150000,
+  },
+  PEA_FRANCE: {
+    key: 'PEA_FRANCE',
+    label: 'PEA France (Conjoint)',
+    isPeaLike: true,
+    defaultOpeningMonth: '2026-06', // Juin 2026 -> maturité Juin 2031
+    legalCeilingEur: 150000,
+    defaultManualDepositsEur: null,
+  },
+  PEA_PME: {
+    key: 'PEA_PME',
+    label: 'PEA-PME',
+    isPeaLike: true,
+    defaultOpeningMonth: '2023-02', // Février 2023 -> maturité Février 2028
+    legalCeilingEur: 75000,
+    defaultManualDepositsEur: null,
+  },
+  PEA_CASSIO: {
+    key: 'PEA_CASSIO',
+    label: 'PEA Cassio',
+    isPeaLike: true,
+    defaultOpeningMonth: '2024-01', // < 5 ans
+    legalCeilingEur: 150000,
+    defaultManualDepositsEur: null,
+  },
+  PEA_ORPHEE: {
+    key: 'PEA_ORPHEE',
+    label: 'PEA Orphée',
+    isPeaLike: true,
+    defaultOpeningMonth: '2024-06', // < 5 ans
+    legalCeilingEur: 150000,
+    defaultManualDepositsEur: null,
+  },
+  CTO: {
+    key: 'CTO',
+    label: 'CTO Ordinaire',
+    isPeaLike: false,
+    defaultOpeningMonth: '2020-01',
+    legalCeilingEur: null,
+  },
+  REVOLUT: {
+    key: 'REVOLUT',
+    label: 'Revolut Actions & ETFs',
+    isPeaLike: false,
+    defaultOpeningMonth: '2021-01',
+    legalCeilingEur: null,
+  },
+  CRYPTO: {
+    key: 'CRYPTO',
+    label: 'Cryptomonnaies',
+    isPeaLike: false,
+    defaultOpeningMonth: '2021-01',
+    legalCeilingEur: null,
+  },
+  CROWDFUNDING: {
+    key: 'CROWDFUNDING',
+    label: 'Crowdfunding Immobilier',
+    isPeaLike: false,
+    defaultOpeningMonth: '2022-01',
+    legalCeilingEur: null,
+  },
+};
+
+export interface EnvelopeFiscalOverride {
+  openingMonth?: string; // YYYY-MM
+  manualDepositsEur?: number | null;
+}
+
+export type EnvelopeFiscalOverridesMap = Partial<Record<EnvelopeFiscalKey, EnvelopeFiscalOverride>>;
+
+export function loadEnvelopeFiscalOverrides(): EnvelopeFiscalOverridesMap {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return {};
+  }
+  try {
+    const raw = localStorage.getItem(ENVELOPE_FISCAL_CONFIG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveEnvelopeFiscalOverrides(next: EnvelopeFiscalOverridesMap): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    localStorage.setItem(ENVELOPE_FISCAL_CONFIG_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('findash:fiscal-config-updated'));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export interface EnvelopeFiscalProfile {
+  key: EnvelopeFiscalKey;
+  label: string;
+  isPeaLike: boolean;
+  isMature5Years: boolean;
+  openingMonth: string; // YYYY-MM
+  maturityMonth: string; // YYYY-MM
+  maturityLabelFr: string; // ex: 06/2031
+  monthsUntilMaturity: number;
+  currentRegime: FiscalRegime;
+  currentRegimeLabel: string;
+  currentTaxRatePct: number;
+  grossValue: number;
+  latentGainGross: number;
+  estimatedTaxNow: number;
+  netValueNow: number;
+  estimatedTaxAtMaturity: number;
+  netValueAtMaturity: number;
+  taxSavingsAtMaturity: number; // Gain fiscal latent à échéance 5 ans (12,8 % d'IR économisés)
+  legalCeilingEur: number | null;
+}
+
+function parseYearMonth(ym: string): { year: number; month: number } {
+  const m = String(ym || '').trim().match(/^(\d{4})-(\d{1,2})/);
+  if (!m) return { year: 2020, month: 1 };
+  const year = Math.max(1990, Math.min(2099, parseInt(m[1], 10)));
+  const month = Math.max(1, Math.min(12, parseInt(m[2], 10)));
+  return { year, month };
+}
+
+export function computeEnvelopeFiscalProfile(
+  key: EnvelopeFiscalKey,
+  grossValue: number,
+  latentGainGross: number,
+  overrides?: EnvelopeFiscalOverridesMap,
+  referenceDate: Date = new Date()
+): EnvelopeFiscalProfile {
+  const spec = DEFAULT_ENVELOPE_FISCAL_SPECS[key];
+  const ov = overrides?.[key];
+  const openingMonth =
+    ov?.openingMonth && /^\d{4}-\d{2}/.test(ov.openingMonth)
+      ? ov.openingMonth.slice(0, 7)
+      : spec.defaultOpeningMonth;
+
+  const { year: openY, month: openM } = parseYearMonth(openingMonth);
+  const maturityY = openY + 5;
+  const maturityM = openM;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const maturityMonth = `${maturityY}-${pad2(maturityM)}`;
+  const maturityLabelFr = `${pad2(maturityM)}/${maturityY}`;
+
+  const refTotalMonths = referenceDate.getFullYear() * 12 + (referenceDate.getMonth() + 1);
+  const matTotalMonths = maturityY * 12 + maturityM;
+  const monthsUntilMaturity = Math.max(0, matTotalMonths - refTotalMonths);
+  const isMature5Years = spec.isPeaLike ? refTotalMonths >= matTotalMonths : false;
+
+  const currentRegime: FiscalRegime = spec.isPeaLike
+    ? isMature5Years
+      ? 'PEA'
+      : 'CTO_PFU'
+    : 'CTO_PFU';
+
+  const nowMetrics = computeNetFiscalMetrics(grossValue, latentGainGross, currentRegime);
+  const maturityRegime: FiscalRegime = spec.isPeaLike ? 'PEA' : 'CTO_PFU';
+  const matMetrics = computeNetFiscalMetrics(grossValue, latentGainGross, maturityRegime);
+
+  const taxSavingsAtMaturity = spec.isPeaLike
+    ? Math.max(0, nowMetrics.estimatedTax - matMetrics.estimatedTax)
+    : 0;
+
+  const currentRegimeLabel = !spec.isPeaLike
+    ? 'PFU 30 %'
+    : isMature5Years
+    ? 'PEA > 5 ans (PS 17,2 %)'
+    : `PEA < 5 ans (PFU 30 % jusqu'au ${maturityLabelFr})`;
+
+  return {
+    key,
+    label: spec.label,
+    isPeaLike: spec.isPeaLike,
+    isMature5Years,
+    openingMonth,
+    maturityMonth,
+    maturityLabelFr,
+    monthsUntilMaturity,
+    currentRegime,
+    currentRegimeLabel,
+    currentTaxRatePct: nowMetrics.taxRatePct,
+    grossValue,
+    latentGainGross,
+    estimatedTaxNow: nowMetrics.estimatedTax,
+    netValueNow: nowMetrics.netValue,
+    estimatedTaxAtMaturity: matMetrics.estimatedTax,
+    netValueAtMaturity: matMetrics.netValue,
+    taxSavingsAtMaturity,
+    legalCeilingEur: spec.legalCeilingEur,
+  };
+}
+
+// --- Exposition Devises Économique (Look-Through ETFs + Devise de cotation) ---
+
+export interface LookThroughCurrencyBreakdown {
+  totalValueEur: number;
+  nominal: { eur: number; usd: number; other: number; eurPct: number; usdPct: number; otherPct: number };
+  economic: { eur: number; usd: number; other: number; eurPct: number; usdPct: number; otherPct: number };
+}
+
+export function computeLookThroughCurrencyBreakdown(
+  items: Array<{ ticker?: string; name?: string; currency?: string; valueEur: number; assetClass?: string }>
+): LookThroughCurrencyBreakdown {
+  let nomEur = 0;
+  let nomUsd = 0;
+  let nomOther = 0;
+  let ecoEur = 0;
+  let ecoUsd = 0;
+  let ecoOther = 0;
+  let total = 0;
+
+  for (const it of items) {
+    const val = Number(it.valueEur || 0);
+    if (!Number.isFinite(val) || val <= 0) continue;
+    total += val;
+
+    const rawCur = String(it.currency || 'EUR').toUpperCase();
+    const isUsdQuote = rawCur.includes('USD') || rawCur === '$';
+    const isEurQuote = rawCur.includes('EUR') || rawCur === '€';
+
+    if (isUsdQuote) nomUsd += val;
+    else if (isEurQuote) nomEur += val;
+    else nomOther += val;
+
+    const root = normalizeTickerRoot(it.ticker || '');
+    const nameLow = String(it.name || '').toLowerCase();
+
+    // Look-through économique réel sur les sous-jacents des ETFs et actifs mondiaux
+    if (it.assetClass === 'Crypto') {
+      ecoUsd += val; // Marché crypto principalement indexé sur liquidité USD
+    } else if (
+      root === 'PE500' ||
+      root === 'PSP5' ||
+      root === 'ESE' ||
+      root === 'PANX' ||
+      root === 'PUST' ||
+      root === 'IVV' ||
+      root === 'VOO' ||
+      root === 'QQQ' ||
+      root === 'IUSA' ||
+      nameLow.includes('s&p 500') ||
+      nameLow.includes('sp500') ||
+      nameLow.includes('nasdaq') ||
+      isUsdQuote
+    ) {
+      ecoUsd += val;
+    } else if (
+      root === 'CW8' ||
+      root === 'EWLD' ||
+      root === 'WPEA' ||
+      root === 'DCAM' ||
+      root === 'IWDA' ||
+      nameLow.includes('msci world') ||
+      nameLow.includes('pea monde')
+    ) {
+      // MSCI World : ~70% US (USD), ~18% Zone Euro/Europe, ~12% Reste du monde (JPY, GBP, CHF...)
+      ecoUsd += val * 0.7;
+      ecoEur += val * 0.18;
+      ecoOther += val * 0.12;
+    } else if (
+      root === 'PAEEM' ||
+      root === 'PLEM' ||
+      nameLow.includes('emerging') ||
+      nameLow.includes('émergent')
+    ) {
+      ecoOther += val * 0.85;
+      ecoUsd += val * 0.15;
+    } else if (isEurQuote) {
+      ecoEur += val;
+    } else {
+      ecoOther += val;
+    }
+  }
+
+  const pct = (part: number) => (total > 0 ? Math.round((part / total) * 1000) / 10 : 0);
+
+  return {
+    totalValueEur: total,
+    nominal: {
+      eur: nomEur,
+      usd: nomUsd,
+      other: nomOther,
+      eurPct: pct(nomEur),
+      usdPct: pct(nomUsd),
+      otherPct: pct(nomOther),
+    },
+    economic: {
+      eur: ecoEur,
+      usd: ecoUsd,
+      other: ecoOther,
+      eurPct: pct(ecoEur),
+      usdPct: pct(ecoUsd),
+      otherPct: pct(ecoOther),
+    },
+  };
+}
+
+// --- Détection Tax-Loss Harvesting (Pertes latentes CTO / Revolut imputables au PFU) ---
+
+export interface TaxLossHarvestCandidate {
+  ticker: string;
+  name: string;
+  envelope: string;
+  shares: number;
+  valueEur: number;
+  investedEur: number;
+  latentLossEur: number; // négatif (ex: -850 €)
+  latentLossPct: number;
+  potentialTaxShieldEur: number; // Économie PFU 30 % si cristallisée
+}
+
+export interface TaxLossHarvestSummary {
+  candidates: TaxLossHarvestCandidate[];
+  totalPurgeableLossEur: number; // montant positif des pertes totales
+  potentialPfuTaxShieldEur: number; // totalPurgeableLossEur * 0.30
+  realizedYtdEur: number;
+  netTaxableAfterHarvestEur: number;
+}
+
+export function computeTaxLossHarvestingOpportunities(
+  positions: Array<{
+    ticker: string;
+    name: string;
+    envelope: string;
+    shares: number;
+    valueEur: number;
+    investedEur: number;
+    gainEur: number;
+  }>,
+  realizedYtdEur = 0
+): TaxLossHarvestSummary {
+  const candidates: TaxLossHarvestCandidate[] = [];
+  let totalPurgeableLossEur = 0;
+
+  for (const p of positions) {
+    const envUp = String(p.envelope || '').toUpperCase();
+    // Le mécanisme fiscal de moins-value imputable concerne les comptes imposables (CTO / Revolut / Crypto), jamais le PEA
+    const isTaxableAccount = envUp === 'CTO' || envUp === 'REVOLUT' || envUp === 'CRYPTO';
+    if (!isTaxableAccount) continue;
+    if (p.gainEur >= -25 || p.investedEur <= 0) continue; // Ignore les micro-écarts < 25 €
+
+    const absLoss = Math.abs(p.gainEur);
+    totalPurgeableLossEur += absLoss;
+    candidates.push({
+      ticker: p.ticker,
+      name: p.name,
+      envelope: p.envelope,
+      shares: p.shares,
+      valueEur: p.valueEur,
+      investedEur: p.investedEur,
+      latentLossEur: p.gainEur,
+      latentLossPct: (p.gainEur / p.investedEur) * 100,
+      potentialTaxShieldEur: absLoss * PFU_FLAT_TAX_RATE,
+    });
+  }
+
+  candidates.sort((a, b) => a.latentLossEur - b.latentLossEur);
+
+  return {
+    candidates,
+    totalPurgeableLossEur,
+    potentialPfuTaxShieldEur: totalPurgeableLossEur * PFU_FLAT_TAX_RATE,
+    realizedYtdEur,
+    netTaxableAfterHarvestEur: Math.max(0, realizedYtdEur - totalPurgeableLossEur),
+  };
+}
+
+
 export interface CashflowEntry {
   date: Date | number | string;
   amount: number; // Flux sortants (achats / versements) < 0 ; Flux entrants (ventes / dividendes / valeur actuelle) > 0

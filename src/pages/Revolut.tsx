@@ -1,7 +1,13 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseFinancialDate } from '../services/googleSheets';
+import { fetchSheetData } from '../services/googleSheets';
 import { fetchStockQuotes, fetchMarketSummary, StockQuote } from '../services/marketApi';
+import {
+  parseRevolutPortfolio,
+  RevolutAuditDiagnostic,
+  RevolutComputedPosition,
+  RevolutParsedTransaction,
+} from '../services/revolutParser';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   BarChart,
@@ -45,11 +51,23 @@ import {
   Calendar,
   Filter,
   Scale,
+  Activity,
+  Database,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import BenchmarkComparisonCard from '../components/BenchmarkComparisonCard';
+import TaxLossHarvestingCard from '../components/TaxLossHarvestingCard';
+import AssetDetailDrawer from '../components/AssetDetailDrawer';
 import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
-import { computeNetFiscalMetrics, calculateXIRR, CashflowEntry } from '../services/financeAnalytics';
+import {
+  computeNetFiscalMetrics,
+  computeTaxLossHarvestingOpportunities,
+  calculateXIRR,
+  CashflowEntry,
+} from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 
 // Static metadata dictionary for Revolut stocks & ETFs
@@ -57,83 +75,9 @@ import { RevolutStockMeta, REVOLUT_METADATA } from '../data/revolutMetadata';
 export type { RevolutStockMeta };
 export { REVOLUT_METADATA };
 
-export interface RevolutTransaction {
-  id: string;
-  date: string;
-  isoDate: string;
-  timestamp: number;
-  rawDate: string;
-  ticker?: string;
-  type: string;
-  quantity?: number;
-  unitPrice?: number;
-  rawAmount: string;
-  amountNum: number;
-  currency: 'USD' | 'EUR';
-  fxRate: number;
-  amountEur: number;
-  amountUsd: number;
-}
+export type RevolutTransaction = RevolutParsedTransaction;
+export type RevolutPosition = RevolutComputedPosition;
 
-export interface RevolutPosition {
-  ticker: string;
-  name: string;
-  isin: string;
-  currency: 'USD' | 'EUR';
-  country: string;
-  sector: string;
-  type: 'Action' | 'ETF' | 'BDC';
-  exchange: string;
-  shares: number;
-  
-  // Cost Basis
-  totalBoughtShares: number;
-  totalSoldShares: number;
-  buyAmountEur: number;
-  buyAmountUsd: number;
-  sellAmountEur: number;
-  sellAmountUsd: number;
-  netInvestedEur: number;
-  netInvestedUsd: number;
-  pruLocal: number;
-  pruEur: number;
-  pruUsd: number;
-
-  // Market & Valuation
-  currentPriceLocal: number;
-  currentPriceEur: number;
-  currentPriceUsd: number;
-  currentValueEur: number;
-  currentValueUsd: number;
-  initialCostEur: number;
-  initialCostUsd: number;
-  
-  // Gains & Performance
-  capitalGainEur: number;
-  capitalGainUsd: number;
-  capitalGainPct: number;
-  realizedGainEur: number;
-  realizedGainUsd: number;
-  
-  // Dividends & Return
-  dividendsEur: number;
-  dividendsUsd: number;
-  totalReturnEur: number;
-  totalReturnUsd: number;
-  totalReturnPct: number;
-  yieldOnCostPct: number;
-
-  // Daily Variation
-  changeDayLocal: number;
-  changeDayPct: number;
-  changeDayEur: number;
-  
-  // Portfolio Weight
-  weightPct: number;
-  isActive: boolean;
-  transactionsCount: number;
-  history: RevolutTransaction[];
-}
 
 function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number }): string {
   return formatEURGlobal(val, options);
@@ -159,9 +103,11 @@ const PALETTE = [
 
 export default function Revolut() {
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion } = usePortfolioTotals();
+  const { syncVersion, overviewTotal } = usePortfolioTotals();
   const [positions, setPositions] = useState<RevolutPosition[]>([]);
   const [allTransactions, setAllTransactions] = useState<RevolutTransaction[]>([]);
+  const [diagnostic, setDiagnostic] = useState<RevolutAuditDiagnostic | null>(null);
+  const [showDiagnostic, setShowDiagnostic] = useState(false);
   const [eurUsdRate, setEurUsdRate] = useState<number>(1.085);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -201,271 +147,23 @@ export default function Revolut() {
       const currentRate = summary?.eurUsd?.rate || 1.085;
       setEurUsdRate(currentRate);
 
-      // Collect unique tickers
-      const tickersSet = new Set<string>();
-      rawRows.forEach((r: any) => {
-        if (r.Ticker) tickersSet.add(String(r.Ticker).trim());
-      });
-      const uniqueTickers = Array.from(tickersSet);
+      // Collect unique tickers from initial pass (supports any header variant)
+      const preParse = parseRevolutPortfolio(rawRows, { fallbackEurUsdRate: currentRate });
+      const uniqueTickers = preParse.positions.map((p) => p.ticker);
 
       // Fetch live market quotes for all tickers
-      const liveQuotes: Record<string, StockQuote> = await fetchStockQuotes(uniqueTickers).catch(() => ({}));
+      const liveQuotes: Record<string, StockQuote> =
+        uniqueTickers.length > 0 ? await fetchStockQuotes(uniqueTickers).catch(() => ({})) : {};
 
-      // 3. Parse and structure all transactions
-      const parsedTxList: RevolutTransaction[] = [];
-      const posMap: Record<string, {
-        ticker: string;
-        shares: number;
-        totalBoughtShares: number;
-        totalSoldShares: number;
-        buyAmountEur: number;
-        buyAmountUsd: number;
-        sellAmountEur: number;
-        sellAmountUsd: number;
-        dividendsEur: number;
-        dividendsUsd: number;
-        history: RevolutTransaction[];
-      }> = {};
-
-      rawRows.forEach((r: any, idx: number) => {
-        const rawDate = String(r['DAte'] || r['Date'] || '').trim();
-        const rawDateFile = r['DAte fichier'] || r['Date fichier'];
-        const parsedDate = parseFinancialDate(rawDate, rawDateFile);
-        const ticker = r['Ticker'] ? String(r['Ticker']).trim() : undefined;
-        const rawType = String(r['Type transaction'] || r['Type'] || 'UNKNOWN').trim().toUpperCase();
-        
-        const rawQty = r['Quantité'] ?? r['Quantite'];
-        const quantity = typeof rawQty === 'number' ? rawQty : (parseFloat(String(rawQty).replace(',', '.')) || undefined);
-
-        const rawPrice = r['Prix Unitaire'] ?? r['Prix'];
-        let unitPrice: number | undefined = undefined;
-        if (typeof rawPrice === 'number') unitPrice = rawPrice;
-        else if (typeof rawPrice === 'string') {
-          const num = parseFloat(rawPrice.replace(/[^0-9.-]/g, ''));
-          if (!isNaN(num)) unitPrice = num;
-        }
-
-        const rawAmount = String(r['Montant Total'] || r['Montant'] || '0');
-        let amountNum = 0;
-        if (typeof r['Montant Total'] === 'number') amountNum = r['Montant Total'];
-        else {
-          const cleanNum = parseFloat(rawAmount.replace(/[^0-9.-]/g, ''));
-          amountNum = isNaN(cleanNum) ? 0 : cleanNum;
-        }
-
-        // Determine currency: DXSA and EXSG are EUR; other stocks USD by default
-        let currency: 'USD' | 'EUR' = 'USD';
-        if (ticker === 'DXSA' || ticker === 'EXSG') {
-          currency = 'EUR';
-        } else if (r['Devise']) {
-          currency = String(r['Devise']).toUpperCase().includes('EUR') ? 'EUR' : 'USD';
-        }
-
-        const rawFx = r['Taux de change (FX)'] ?? r['FX'] ?? r['Taux FX'];
-        const fxRate = typeof rawFx === 'number' ? rawFx : (parseFloat(String(rawFx).replace(',', '.')) || currentRate);
-
-        let amountEur = 0;
-        let amountUsd = 0;
-        if (currency === 'EUR') {
-          amountEur = amountNum;
-          amountUsd = amountNum * fxRate;
-        } else {
-          amountUsd = amountNum;
-          amountEur = fxRate > 0 ? amountNum / fxRate : amountNum;
-        }
-
-        const txObj: RevolutTransaction = {
-          id: `tx-${idx}-${parsedDate.isoDate}-${ticker || 'cash'}`,
-          date: parsedDate.formatted,
-          isoDate: parsedDate.isoDate,
-          timestamp: parsedDate.timestamp,
-          rawDate,
-          ticker,
-          type: rawType,
-          quantity,
-          unitPrice,
-          rawAmount,
-          amountNum,
-          currency,
-          fxRate,
-          amountEur,
-          amountUsd,
-        };
-        parsedTxList.push(txObj);
-
-        // Aggregate per ticker
-        if (ticker) {
-          if (!posMap[ticker]) {
-            posMap[ticker] = {
-              ticker,
-              shares: 0,
-              totalBoughtShares: 0,
-              totalSoldShares: 0,
-              buyAmountEur: 0,
-              buyAmountUsd: 0,
-              sellAmountEur: 0,
-              sellAmountUsd: 0,
-              dividendsEur: 0,
-              dividendsUsd: 0,
-              history: [],
-            };
-          }
-          const p = posMap[ticker];
-          p.history.push(txObj);
-
-          if (rawType.includes('BUY')) {
-            const qty = quantity || 0;
-            p.shares += qty;
-            p.totalBoughtShares += qty;
-            p.buyAmountEur += Math.abs(amountEur);
-            p.buyAmountUsd += Math.abs(amountUsd);
-          } else if (rawType.includes('SELL')) {
-            const qty = quantity || 0;
-            p.shares -= qty;
-            p.totalSoldShares += qty;
-            p.sellAmountEur += Math.abs(amountEur);
-            p.sellAmountUsd += Math.abs(amountUsd);
-          } else if (rawType.includes('SPLIT')) {
-            // Stock split adds shares to the holding
-            const qty = quantity || 0;
-            p.shares += qty;
-            p.totalBoughtShares += qty;
-          } else if (rawType.includes('DIVIDEND')) {
-            p.dividendsEur += Math.abs(amountEur);
-            p.dividendsUsd += Math.abs(amountUsd);
-          }
-        }
+      // 3. Parse via unified CMP fiscal engine with live quotes
+      const parsedPortfolio = parseRevolutPortfolio(rawRows, {
+        fallbackEurUsdRate: currentRate,
+        liveQuotes,
       });
 
-      // 4. Construct Positions with live quotes & conversions
-      const calculatedPositions: RevolutPosition[] = Object.values(posMap).map((pm) => {
-        const meta: RevolutStockMeta = REVOLUT_METADATA[pm.ticker] || {
-          ticker: pm.ticker,
-          name: pm.ticker,
-          isin: pm.ticker === 'DXSA' ? 'LU0292095535' : (pm.ticker === 'EXSG' ? 'DE0002635281' : `US-${pm.ticker}`),
-          currency: (pm.ticker === 'DXSA' || pm.ticker === 'EXSG') ? 'EUR' : 'USD',
-          country: (pm.ticker === 'DXSA' || pm.ticker === 'EXSG') ? 'Europe' : 'États-Unis',
-          sector: (pm.ticker === 'DXSA' || pm.ticker === 'EXSG') ? 'ETF Européen' : 'Action US',
-          type: (pm.ticker === 'DXSA' || pm.ticker === 'EXSG') ? 'ETF' : 'Action',
-          exchange: (pm.ticker === 'DXSA' || pm.ticker === 'EXSG') ? 'XETRA' : 'NYSE/NASDAQ',
-        };
-
-        const shares = Math.max(0, pm.shares);
-        const isActive = shares > 0.0001;
-
-        // PRU calculations
-        const pruLocal = pm.totalBoughtShares > 0
-          ? (meta.currency === 'EUR' ? pm.buyAmountEur / pm.totalBoughtShares : pm.buyAmountUsd / pm.totalBoughtShares)
-          : 0;
-        const pruEur = pm.totalBoughtShares > 0 ? pm.buyAmountEur / pm.totalBoughtShares : 0;
-        const pruUsd = pm.totalBoughtShares > 0 ? pm.buyAmountUsd / pm.totalBoughtShares : 0;
-
-        // Quote & Current price
-        const quote = liveQuotes[pm.ticker];
-        let currentPriceLocal = pruLocal;
-        let changeDayPct = 0;
-        let changeDayLocal = 0;
-
-        if (quote && typeof quote.price === 'number' && quote.price > 0) {
-          currentPriceLocal = quote.price;
-          changeDayPct = quote.changePercent || 0;
-          changeDayLocal = quote.change || 0;
-        }
-
-        const currentPriceEur = meta.currency === 'EUR' ? currentPriceLocal : currentPriceLocal / currentRate;
-        const currentPriceUsd = meta.currency === 'USD' ? currentPriceLocal : currentPriceLocal * currentRate;
-
-        // Valuation
-        const currentValueEur = isActive ? shares * currentPriceEur : 0;
-        const currentValueUsd = isActive ? shares * currentPriceUsd : 0;
-
-        // Initial cost for remaining shares
-        const initialCostEur = isActive ? shares * pruEur : 0;
-        const initialCostUsd = isActive ? shares * pruUsd : 0;
-
-        // Latent capital gain
-        const capitalGainEur = currentValueEur - initialCostEur;
-        const capitalGainUsd = currentValueUsd - initialCostUsd;
-        const capitalGainPct = initialCostEur > 0 ? (capitalGainEur / initialCostEur) * 100 : 0;
-
-        // Realized gain on closed/sold shares
-        const realizedGainEur = pm.sellAmountEur > 0 && pm.totalSoldShares > 0
-          ? pm.sellAmountEur - (pm.totalSoldShares * pruEur)
-          : 0;
-        const realizedGainUsd = pm.sellAmountUsd > 0 && pm.totalSoldShares > 0
-          ? pm.sellAmountUsd - (pm.totalSoldShares * pruUsd)
-          : 0;
-
-        // Dividends & Total Return
-        const totalReturnEur = capitalGainEur + pm.dividendsEur;
-        const totalReturnUsd = capitalGainUsd + pm.dividendsUsd;
-        const totalReturnPct = initialCostEur > 0 ? (totalReturnEur / initialCostEur) * 100 : 0;
-        const yieldOnCostPct = initialCostEur > 0 ? (pm.dividendsEur / initialCostEur) * 100 : 0;
-
-        // Daily change in EUR
-        const changeDayEur = isActive ? (changeDayPct / 100) * currentValueEur : 0;
-
-        return {
-          ticker: pm.ticker,
-          name: meta.name,
-          isin: meta.isin,
-          currency: meta.currency,
-          country: meta.country,
-          sector: meta.sector,
-          type: meta.type,
-          exchange: meta.exchange,
-          shares,
-          totalBoughtShares: pm.totalBoughtShares,
-          totalSoldShares: pm.totalSoldShares,
-          buyAmountEur: pm.buyAmountEur,
-          buyAmountUsd: pm.buyAmountUsd,
-          sellAmountEur: pm.sellAmountEur,
-          sellAmountUsd: pm.sellAmountUsd,
-          netInvestedEur: pm.buyAmountEur - pm.sellAmountEur,
-          netInvestedUsd: pm.buyAmountUsd - pm.sellAmountUsd,
-          pruLocal,
-          pruEur,
-          pruUsd,
-          currentPriceLocal,
-          currentPriceEur,
-          currentPriceUsd,
-          currentValueEur,
-          currentValueUsd,
-          initialCostEur,
-          initialCostUsd,
-          capitalGainEur,
-          capitalGainUsd,
-          capitalGainPct,
-          realizedGainEur,
-          realizedGainUsd,
-          dividendsEur: pm.dividendsEur,
-          dividendsUsd: pm.dividendsUsd,
-          totalReturnEur,
-          totalReturnUsd,
-          totalReturnPct,
-          yieldOnCostPct,
-          changeDayLocal,
-          changeDayPct,
-          changeDayEur,
-          weightPct: 0, // computed below
-          isActive,
-          transactionsCount: pm.history.length,
-          history: pm.history.sort((a, b) => b.timestamp - a.timestamp),
-        };
-      });
-
-      // Compute weights based on total active portfolio value
-      const totalActiveValuationEur = calculatedPositions
-        .filter((p) => p.isActive)
-        .reduce((sum, p) => sum + p.currentValueEur, 0);
-
-      const enrichedPositions = calculatedPositions.map((p) => ({
-        ...p,
-        weightPct: totalActiveValuationEur > 0 && p.isActive ? (p.currentValueEur / totalActiveValuationEur) * 100 : 0,
-      }));
-
-      setPositions(enrichedPositions);
-      setAllTransactions(parsedTxList.sort((a, b) => b.timestamp - a.timestamp));
+      setPositions(parsedPortfolio.positions);
+      setAllTransactions(parsedPortfolio.transactions);
+      setDiagnostic(parsedPortfolio.diagnostic);
       setLastSyncTime(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     } catch (err: any) {
       console.error('Error loading Revolut data:', err);
@@ -557,6 +255,25 @@ export default function Revolut() {
     const gainersCount = active.filter((p) => p.capitalGainEur >= 0).length;
     const losersCount = active.filter((p) => p.capitalGainEur < 0).length;
 
+    const currentYear = new Date().getFullYear();
+    const ytdRealized = positions.reduce((sum, p) => {
+      const hasSellThisYear = p.history.some((tx) => tx.opKind === 'SELL' && tx.year === currentYear);
+      return hasSellThisYear ? sum + p.realizedGainEur : sum;
+    }, 0);
+
+    const tlhSummary = computeTaxLossHarvestingOpportunities(
+      active.map((p) => ({
+        ticker: p.ticker,
+        name: p.name,
+        envelope: 'Revolut',
+        shares: p.shares,
+        valueEur: p.currentValueEur,
+        investedEur: p.initialCostEur,
+        gainEur: p.capitalGainEur,
+      })),
+      Math.max(0, ytdRealized)
+    );
+
     return {
       activeCount: active.length,
       closedCount: closed.length,
@@ -588,6 +305,7 @@ export default function Revolut() {
       valUsdStocks,
       pctEurStocks: totalValuationEur > 0 ? (valEurStocks / totalValuationEur) * 100 : 0,
       pctUsdStocks: totalValuationEur > 0 ? (valUsdStocks / totalValuationEur) * 100 : 0,
+      tlhSummary,
     };
   }, [positions, allTransactions, eurUsdRate]);
 
@@ -834,6 +552,33 @@ export default function Revolut() {
             <span>1 EUR = <span className="font-mono tabular-nums font-bold text-zinc-100">{eurUsdRate.toFixed(4)} USD</span></span>
           </div>
 
+          {/* Diagnostic PRU Toggle */}
+          {diagnostic && (
+            <button
+              type="button"
+              onClick={() => setShowDiagnostic((prev) => !prev)}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                showDiagnostic
+                  ? 'bg-zinc-800 border-emerald-500/40 text-zinc-100'
+                  : 'bg-zinc-900 hover:bg-zinc-800 border-white/10 text-zinc-300 hover:text-zinc-100'
+              }`}
+              title="Inspecter l'audit des colonnes et le calcul du PRU CMP fiscal"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  diagnostic.status === 'ok'
+                    ? 'bg-emerald-400'
+                    : diagnostic.status === 'warning'
+                    ? 'bg-amber-400'
+                    : 'bg-red-400'
+                }`}
+              />
+              <Activity className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Audit &amp; Diagnostic PRU</span>
+              {showDiagnostic ? <ChevronUp className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />}
+            </button>
+          )}
+
           {/* Export CSV Button */}
           <button
             onClick={exportPositionsCSV}
@@ -855,6 +600,168 @@ export default function Revolut() {
           </button>
         </div>
       </div>
+
+      {/* Collapsible Diagnostic & PRU CMP Audit Panel */}
+      {showDiagnostic && diagnostic && (
+        <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-zinc-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Database className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Audit &amp; Diagnostic PRU · Méthode CMP Chronologique (`Revolut_action_data`)
+                </h3>
+                <p className="text-xs font-mono tabular-nums text-zinc-400 mt-0.5">
+                  {diagnostic.totalRows} lignes lues · {diagnostic.countsByOp.buy} achats · {diagnostic.countsByOp.sell} ventes · {diagnostic.countsByOp.dividend} dividendes · {diagnostic.countsByOp.split} splits · {diagnostic.countsByOp.topUp + diagnostic.countsByOp.withdrawal} cash
+                  {diagnostic.chronologicalReorderApplied ? ' · Tri chronologique réappliqué' : ''}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-zinc-400">
+              <span>Cours directs : {diagnostic.liveQuotesMatchedCount}/{diagnostic.activePositionsCount}</span>
+              <span>·</span>
+              <span className={diagnostic.positionsWithZeroPruCount > 0 ? 'text-amber-400' : 'text-emerald-400'}>
+                PRU nuls : {diagnostic.positionsWithZeroPruCount}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-5 space-y-5">
+            {/* Diagnostic Notes */}
+            <div className="space-y-1.5 text-xs">
+              {diagnostic.notes.map((note, idx) => (
+                <div key={idx} className="flex items-start gap-2 text-zinc-300">
+                  {diagnostic.status === 'ok' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 mt-0.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 mt-0.5 shrink-0" />
+                  )}
+                  <span>{note}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Column Mapping Audit Table */}
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
+                <span className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
+                  Correspondance des colonnes détectées
+                </span>
+                <span className="text-[11px] font-mono text-zinc-500">
+                  En-têtes bruts ({diagnostic.detectedHeaders.length}) : {diagnostic.detectedHeaders.join(' · ')}
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-zinc-800 rounded-xl">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-zinc-950/60 border-b border-zinc-800 text-zinc-400 font-medium">
+                      <th className="px-3.5 py-2.5">Champ métier</th>
+                      <th className="px-3.5 py-2.5">Colonne détectée</th>
+                      <th className="px-3.5 py-2.5 text-right">Lignes renseignées</th>
+                      <th className="px-3.5 py-2.5 text-right">Taux</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/60">
+                    {diagnostic.mappedColumns.map((col) => (
+                      <tr key={col.field} className="hover:bg-zinc-800/30">
+                        <td className="px-3.5 py-2 text-zinc-200">
+                          {col.label}
+                          {col.required && <span className="text-zinc-500 ml-1">*</span>}
+                        </td>
+                        <td className="px-3.5 py-2 font-mono">
+                          {col.matchedHeader ? (
+                            <span className="text-emerald-400">{col.matchedHeader}</span>
+                          ) : (
+                            <span className={col.required ? 'text-red-400' : 'text-zinc-500'}>
+                              Non détectée
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2 text-right font-mono tabular-nums text-zinc-300">
+                          {col.nonEmptyCount} / {diagnostic.totalRows}
+                        </td>
+                        <td className="px-3.5 py-2 text-right font-mono tabular-nums text-zinc-400">
+                          {col.fillRatePct.toFixed(1)}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Per-Position CMP Breakdown Table */}
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2.5">
+                <span className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
+                  Contrôle CMP fiscal par position active ({positions.filter((p) => p.isActive).length})
+                </span>
+                <span className="text-[11px] text-zinc-500">
+                  PRU EUR calculé au taux FX historique de chaque achat · Ventes partielles déduites proportionnellement
+                </span>
+              </div>
+              <div className="overflow-x-auto border border-zinc-800 rounded-xl">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-zinc-950/60 border-b border-zinc-800 text-zinc-400 font-medium">
+                      <th className="px-3.5 py-2.5">Ticker</th>
+                      <th className="px-3 py-2.5 text-right">Achetées</th>
+                      <th className="px-3 py-2.5 text-right">Vendues</th>
+                      <th className="px-3 py-2.5 text-right">Solde</th>
+                      <th className="px-3 py-2.5 text-right">Coût Restant EUR</th>
+                      <th className="px-3 py-2.5 text-right">FX Moy. Achat</th>
+                      <th className="px-3 py-2.5 text-right">PRU Natif</th>
+                      <th className="px-3.5 py-2.5 text-right">PRU EUR</th>
+                      <th className="px-3.5 py-2.5 text-right">PV Réalisée</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-800/60">
+                    {positions
+                      .filter((p) => p.isActive)
+                      .sort((a, b) => b.currentValueEur - a.currentValueEur)
+                      .map((pos) => (
+                        <tr
+                          key={pos.ticker}
+                          onClick={() => setSelectedPosition(pos)}
+                          className="hover:bg-zinc-800/40 cursor-pointer transition-colors"
+                        >
+                          <td className="px-3.5 py-2 font-mono font-bold text-zinc-100">
+                            {pos.ticker}
+                            <span className="text-zinc-500 font-normal ml-1.5 text-[11px]">{pos.currency}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-300">
+                            {isPrivate ? '••••' : pos.totalBoughtShares.toFixed(4)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-400">
+                            {isPrivate ? '••••' : pos.totalSoldShares > 0 ? pos.totalSoldShares.toFixed(4) : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-100 font-medium">
+                            {isPrivate ? '••••' : pos.shares.toFixed(4)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-200">
+                            {formatEUR(pos.remainingCostEur)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-400">
+                            {pos.currency === 'USD' ? pos.weightedAvgBuyFx.toFixed(4) : '1.0000'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-200">
+                            {pos.currency === 'EUR' ? formatEUR(pos.pruLocal) : formatUSD(pos.pruLocal)}
+                          </td>
+                          <td className={`px-3.5 py-2 text-right font-mono tabular-nums font-semibold ${pos.pruEur > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                            {formatEUR(pos.pruEur)}
+                          </td>
+                          <td className={`px-3.5 py-2 text-right font-mono tabular-nums ${pos.realizedGainEur >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                            {pos.totalSoldShares > 0 ? formatEUR(pos.realizedGainEur, { showSign: true }) : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1126,6 +1033,12 @@ export default function Revolut() {
       {/* TAB 1: POSITIONS & TAB 5: CLOSED POSITIONS */}
       {(mainTab === 'positions' || mainTab === 'closed') && (
         <div className="space-y-4">
+          {mainTab === 'positions' && summary.tlhSummary.candidates.length > 0 && (
+            <TaxLossHarvestingCard
+              summary={summary.tlhSummary}
+              accountLabel="Actions & ETFs Revolut (PFU 30 %)"
+            />
+          )}
           {/* Controls Bar: Search, Filters, Sort, View Toggle */}
           <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 bg-zinc-900/60 p-3.5 rounded-2xl border border-white/10">
             {/* Search */}
@@ -1989,162 +1902,49 @@ export default function Revolut() {
         </div>
       )}
 
-      {/* STOCK DETAIL MODAL */}
-      <AnimatePresence>
-        {selectedPosition && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-zinc-900 border border-white/10 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
-            >
-              {/* Modal Header */}
-              <div className="flex items-center justify-between p-6 border-b border-white/10 bg-zinc-950/60">
-                <div className="flex items-center gap-3">
-                  <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono font-bold text-lg">
-                    {selectedPosition.ticker}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-lg font-bold text-zinc-100">{selectedPosition.name}</h3>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-zinc-800 text-zinc-300 border border-white/10">
-                        {selectedPosition.currency}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-400 font-mono mt-0.5">
-                      ISIN : <span className="text-zinc-200 font-semibold">{selectedPosition.isin}</span> • {selectedPosition.exchange} ({selectedPosition.country})
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => setSelectedPosition(null)}
-                  className="p-2 text-zinc-400 hover:text-zinc-100 rounded-lg hover:bg-zinc-800 transition"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {/* Modal Content */}
-              <div className="p-6 overflow-y-auto space-y-6">
-                {/* Stats Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-3 rounded-xl bg-zinc-950/80 border border-white/5">
-                    <span className="text-[11px] text-zinc-400 block">Actions Détenues</span>
-                    <span className="text-base font-bold font-mono tabular-nums text-zinc-100 mt-1 block">
-                      {isPrivate ? '••••' : selectedPosition.shares.toFixed(4)}
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-950/80 border border-white/5">
-                    <span className="text-[11px] text-zinc-400 block">PRU Moyen</span>
-                    <span className="text-base font-bold font-mono text-zinc-100 mt-1 block">
-                      {formatEUR(selectedPosition.pruEur)}
-                    </span>
-                    {selectedPosition.currency === 'USD' && (
-                      <span className="text-[10px] text-zinc-500 font-mono">{formatUSD(selectedPosition.pruLocal)}</span>
-                    )}
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-950/80 border border-white/5">
-                    <span className="text-[11px] text-zinc-400 block">Cours Actuel</span>
-                    <span className="text-base font-bold font-mono text-zinc-100 mt-1 block">
-                      {selectedPosition.currency === 'EUR'
-                        ? formatEUR(selectedPosition.currentPriceLocal)
-                        : formatUSD(selectedPosition.currentPriceLocal)}
-                    </span>
-                    <span className={`text-[10px] font-mono font-medium ${selectedPosition.changeDayPct >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                      {selectedPosition.changeDayPct >= 0 ? '+' : ''}{selectedPosition.changeDayPct.toFixed(2)}%
-                    </span>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-zinc-950/80 border border-white/5">
-                    <span className="text-[11px] text-zinc-400 block">Valeur Totale</span>
-                    <span className="text-base font-bold font-mono text-zinc-100 mt-1 block">
-                      {formatEUR(selectedPosition.currentValueEur)}
-                    </span>
-                    <span className="text-[10px] text-zinc-500 font-mono">{selectedPosition.weightPct.toFixed(1)}% du portefeuille</span>
-                  </div>
-                </div>
-
-                {/* Performance Box */}
-                <div className="p-4 rounded-xl bg-zinc-950/80 border border-white/5 space-y-2">
-                  <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">Performance &amp; Rendement</h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-1 text-xs">
-                    <div>
-                      <span className="text-zinc-500 block">Plus-Value Latente :</span>
-                      <span className={`font-mono font-bold text-sm ${selectedPosition.capitalGainEur >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {formatEUR(selectedPosition.capitalGainEur, { showSign: true })} ({formatPct(selectedPosition.capitalGainPct, { showSign: true })})
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-zinc-500 block">Dividendes Totaux :</span>
-                      <span className="font-mono font-bold text-sm text-amber-300">
-                        {formatEUR(selectedPosition.dividendsEur)}
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-zinc-500 block">Total Return Global :</span>
-                      <span className={`font-mono font-bold text-sm ${selectedPosition.totalReturnEur >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                        {formatEUR(selectedPosition.totalReturnEur, { showSign: true })} ({formatPct(selectedPosition.totalReturnPct, { showSign: true })})
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Transactions Specific to this Stock */}
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider flex items-center justify-between">
-                    <span>Historique des opérations ({selectedPosition.history.length})</span>
-                    <span className="text-zinc-500 text-[10px] font-normal">Trié par date décroissante</span>
-                  </h4>
-
-                  <div className="max-h-[220px] overflow-y-auto space-y-1.5 pr-1">
-                    {selectedPosition.history.map((tx) => (
-                      <div
-                        key={tx.id}
-                        className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-950/50 border border-white/5 text-xs"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <span className="font-mono text-zinc-400 text-[11px]">{tx.date}</span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                              tx.type.includes('BUY')
-                                ? 'bg-blue-500/10 text-blue-400'
-                                : tx.type.includes('SELL')
-                                ? 'bg-amber-500/10 text-amber-400'
-                                : tx.type.includes('DIVIDEND')
-                                ? 'bg-emerald-500/10 text-emerald-400'
-                                : 'bg-zinc-800 text-zinc-300'
-                            }`}
-                          >
-                            {tx.type}
-                          </span>
-                          {tx.quantity && (
-                            <span className="font-mono tabular-nums text-zinc-300">
-                              {isPrivate ? '••••' : tx.quantity.toFixed(4)} actions
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="text-right font-mono tabular-nums">
-                          <span className="font-semibold text-zinc-100">
-                            {isPrivate ? (tx.currency === 'EUR' ? '•••• €' : '•••• $') : tx.rawAmount}
-                          </span>
-                          <span className="text-zinc-500 text-[10px] ml-2">({formatEUR(tx.amountEur)})</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* STOCK DETAIL DRAWER (with CMP, Transactions & 1-Click Gemini Retirement Audit) */}
+      <AssetDetailDrawer
+        isOpen={!!selectedPosition}
+        onClose={() => setSelectedPosition(null)}
+        totalHouseholdNetWorthEur={overviewTotal}
+        asset={
+          selectedPosition
+            ? {
+                ticker: selectedPosition.ticker,
+                name: selectedPosition.name,
+                assetType: selectedPosition.currency === 'EUR' ? 'ETF' : 'Action',
+                currency: selectedPosition.currency,
+                sector: `${selectedPosition.exchange} (${selectedPosition.country})`,
+                shares: selectedPosition.shares,
+                pruEur: selectedPosition.pruEur,
+                currentPriceEur: selectedPosition.currentPriceEur,
+                totalValueEur: selectedPosition.currentValueEur,
+                totalInvestedEur: selectedPosition.initialCostEur,
+                latentGainEur: selectedPosition.capitalGainEur,
+                latentGainPct: selectedPosition.capitalGainPct,
+                dividendsReceivedEur: selectedPosition.dividendsEur,
+                envelopes: [
+                  {
+                    envelope: `Revolut (${selectedPosition.currency})`,
+                    shares: selectedPosition.shares,
+                    valueEur: selectedPosition.currentValueEur,
+                    investedEur: selectedPosition.initialCostEur,
+                    gainEur: selectedPosition.capitalGainEur,
+                    gainPct: selectedPosition.capitalGainPct,
+                  },
+                ],
+                transactions: selectedPosition.history.map((tx) => ({
+                  date: tx.date,
+                  type: tx.type,
+                  quantity: tx.quantity,
+                  unitPrice: tx.pricePerShareEur,
+                  totalEur: tx.amountEur,
+                  envelope: 'Revolut',
+                })),
+              }
+            : null
+        }
+      />
     </div>
   );
 }

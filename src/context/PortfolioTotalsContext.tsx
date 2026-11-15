@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
-  fetchSheetData,
+  fetchMultipleSheetsData,
   parseNumericString,
   parseFinancialDate,
   forceGlobalSync,
@@ -9,8 +9,19 @@ import {
   SnapshotPatrimoineItem,
 } from '../services/googleSheets';
 import { loadChildPEAPortfolio, loadPEAFrancePortfolio } from '../services/peaJournalParser';
-import { computeNetFiscalMetrics } from '../services/financeAnalytics';
+import {
+  computeEnvelopeFiscalProfile,
+  loadEnvelopeFiscalOverrides,
+} from '../services/financeAnalytics';
+import { parseRevolutPortfolio } from '../services/revolutParser';
 import { REVOLUT_METADATA } from '../data/revolutMetadata';
+import {
+  detectPatrimoineCategory,
+  parsePatrimoineBlocked,
+  resolvePatrimoineType,
+} from '../services/patrimoineParser';
+
+const PORTFOLIO_TOTALS_CACHE_KEY = 'findash_portfolio_totals_v3';
 
 export interface GlobalSearchItem {
   id: string;
@@ -27,6 +38,7 @@ export interface PortfolioTotals {
   overviewTotal: number;
   netOverviewTotal: number;
   estimatedLatentTaxTotal: number;
+  estimatedMaturityTaxSavingsTotal: number;
   peaTotal: number;
   peaLatentGain: number;
   peaFranceAccountTotal: number;
@@ -47,6 +59,7 @@ export interface PortfolioTotals {
   cryptoTotal: number;
   cryptoLatentGain: number;
   crowdfundingTotal: number;
+  crowdfundingAnnualInterestEur: number;
   crowdfundingOverdueCount: number;
   currentYearDividends: number;
   calendarYear: number;
@@ -54,6 +67,7 @@ export interface PortfolioTotals {
   searchIndex: GlobalSearchItem[];
   lastSyncedAt: Date;
   isSyncing: boolean;
+  isUsingCachedFallback: boolean;
   syncVersion: number;
   isLoading: boolean;
   refresh: () => Promise<void>;
@@ -76,14 +90,15 @@ const STATIC_NAV_SEARCH_ITEMS: GlobalSearchItem[] = [
   { id: 'nav-crypto', title: 'Cryptomonnaies', subtitle: 'Bitcoin, Ethereum, Solana en direct', category: 'Navigation', path: '/crypto' },
   { id: 'nav-crowdfunding', title: 'Crowdfunding Immobilier', subtitle: 'Projets actifs, taux contractuels & remboursements', category: 'Navigation', path: '/crowdfunding' },
   { id: 'nav-pea-enfants', title: 'PEA Enfants (Cassio & Orphée)', subtitle: 'Suivi familial hors patrimoine personnel', category: 'Navigation', path: '/pea-enfants', isFamilyChild: true },
-  { id: 'nav-sheets', title: 'Sources Google Sheets', subtitle: 'État des 16 onglets & Compte de Service IAM', category: 'Navigation', path: '/sheets' },
+  { id: 'nav-sheets', title: 'Sources Google Sheets', subtitle: 'État des onglets, Cron & Webhooks', category: 'Navigation', path: '/sheets' },
   { id: 'nav-ai', title: 'Analyse IA Patrimoniale', subtitle: 'Diagnostic et projections assistés', category: 'Navigation', path: '/ai-analysis' },
 ];
 
-const defaultTotals: PortfolioTotals = {
+const zeroTotals: PortfolioTotals = {
   overviewTotal: 0,
   netOverviewTotal: 0,
   estimatedLatentTaxTotal: 0,
+  estimatedMaturityTaxSavingsTotal: 0,
   peaTotal: 0,
   peaLatentGain: 0,
   peaFranceAccountTotal: 0,
@@ -101,61 +116,135 @@ const defaultTotals: PortfolioTotals = {
   peaCassioTotal: 0,
   peaOrpheeTotal: 0,
   childrenCombinedTotal: 0,
-  cryptoTotal: 51253.55,
+  cryptoTotal: 0,
   cryptoLatentGain: 0,
   crowdfundingTotal: 0,
+  crowdfundingAnnualInterestEur: 0,
   crowdfundingOverdueCount: 0,
-  currentYearDividends: 12389.01,
+  currentYearDividends: 0,
   calendarYear: currentCalYear,
   patrimoineSnapshotItems: [],
   searchIndex: STATIC_NAV_SEARCH_ITEMS,
   lastSyncedAt: getLastGlobalSyncTime(),
   isSyncing: false,
+  isUsingCachedFallback: false,
   syncVersion: 0,
   isLoading: true,
   refresh: async () => {},
   forceSyncAll: async () => {},
 };
 
-const PortfolioTotalsContext = createContext<PortfolioTotals>(defaultTotals);
+function readInitialCachedTotals(): PortfolioTotals {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return zeroTotals;
+  }
+  try {
+    const raw = localStorage.getItem(PORTFOLIO_TOTALS_CACHE_KEY);
+    if (!raw) return zeroTotals;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return zeroTotals;
+    return {
+      ...zeroTotals,
+      ...parsed,
+      lastSyncedAt: parsed.lastSyncedAt ? new Date(parsed.lastSyncedAt) : getLastGlobalSyncTime(),
+      searchIndex: STATIC_NAV_SEARCH_ITEMS,
+      patrimoineSnapshotItems: Array.isArray(parsed.patrimoineSnapshotItems)
+        ? parsed.patrimoineSnapshotItems
+        : [],
+      isLoading: true,
+      isUsingCachedFallback: true,
+    };
+  } catch {
+    return zeroTotals;
+  }
+}
+
+function persistTotalsSnapshot(t: Partial<PortfolioTotals>): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    const toStore = {
+      overviewTotal: t.overviewTotal || 0,
+      netOverviewTotal: t.netOverviewTotal || 0,
+      estimatedLatentTaxTotal: t.estimatedLatentTaxTotal || 0,
+      estimatedMaturityTaxSavingsTotal: t.estimatedMaturityTaxSavingsTotal || 0,
+      peaTotal: t.peaTotal || 0,
+      peaLatentGain: t.peaLatentGain || 0,
+      peaFranceAccountTotal: t.peaFranceAccountTotal || 0,
+      peaFranceStocksTotal: t.peaFranceStocksTotal || 0,
+      peaFranceCash: t.peaFranceCash || 0,
+      peaFranceLatentGain: t.peaFranceLatentGain || 0,
+      ctoTotal: t.ctoTotal || 0,
+      ctoLatentGain: t.ctoLatentGain || 0,
+      peaPmeTotal: t.peaPmeTotal || 0,
+      peaPmeLatentGain: t.peaPmeLatentGain || 0,
+      revolutTotal: t.revolutTotal || 0,
+      revolutLatentGain: t.revolutLatentGain || 0,
+      consolidatedEquitiesPersonal: t.consolidatedEquitiesPersonal || 0,
+      consolidatedEquitiesHousehold: t.consolidatedEquitiesHousehold || 0,
+      peaCassioTotal: t.peaCassioTotal || 0,
+      peaOrpheeTotal: t.peaOrpheeTotal || 0,
+      childrenCombinedTotal: t.childrenCombinedTotal || 0,
+      cryptoTotal: t.cryptoTotal || 0,
+      cryptoLatentGain: t.cryptoLatentGain || 0,
+      crowdfundingTotal: t.crowdfundingTotal || 0,
+      crowdfundingAnnualInterestEur: t.crowdfundingAnnualInterestEur || 0,
+      crowdfundingOverdueCount: t.crowdfundingOverdueCount || 0,
+      currentYearDividends: t.currentYearDividends || 0,
+      calendarYear: t.calendarYear || new Date().getFullYear(),
+      lastSyncedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(PORTFOLIO_TOTALS_CACHE_KEY, JSON.stringify(toStore));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const PortfolioTotalsContext = createContext<PortfolioTotals>(zeroTotals);
 
 export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [totals, setTotals] = useState<PortfolioTotals>(defaultTotals);
+  const [totals, setTotals] = useState<PortfolioTotals>(() => readInitialCachedTotals());
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
 
   const calculateTotals = useCallback(async (force = false) => {
     try {
       const [
-        patrimoine,
-        peaData,
-        ctoPmeData,
-        revolutData,
-        cryptoData,
-        cfData,
-        peaDivs,
-        ctoPmeDivs,
+        batchSheets,
         peaCassioPortfolio,
         peaOrpheePortfolio,
       ] = await Promise.all([
-        fetchSheetData('Patrimoine', 4, force).catch(() => []),
-        fetchSheetData('Travail_PEA', 4, force).catch(() => []),
-        fetchSheetData('Travail_CTO_PEAPME', 4, force).catch(() => []),
-        fetchSheetData('Revolut_action_data', 4, force).catch(() => []),
-        fetchSheetData('Crypto', 4, force).catch(() => []),
-        fetchSheetData('Crowdfunding', 4, force).catch(() => []),
-        fetchSheetData('Actions PEA', 4, force).catch(() => []),
-        fetchSheetData('Actions_CTO_PEA_PME', 4, force).catch(() => []),
+        fetchMultipleSheetsData(
+          [
+            'Patrimoine',
+            'Travail_PEA',
+            'Travail_CTO_PEAPME',
+            'Revolut_action_data',
+            'Crypto',
+            'Crowdfunding',
+            'Actions PEA',
+            'Actions_CTO_PEA_PME',
+          ],
+          force
+        ),
         loadChildPEAPortfolio('PEA_Cassio', force).catch(() => null),
         loadChildPEAPortfolio('PEA_Orphee', force).catch(() => null),
       ]);
+
+      const patrimoine = batchSheets['Patrimoine'] || [];
+      const peaData = batchSheets['Travail_PEA'] || [];
+      const ctoPmeData = batchSheets['Travail_CTO_PEAPME'] || [];
+      const revolutData = batchSheets['Revolut_action_data'] || [];
+      const cryptoData = batchSheets['Crypto'] || [];
+      const cfData = batchSheets['Crowdfunding'] || [];
+      const peaDivs = batchSheets['Actions PEA'] || [];
+      const ctoPmeDivs = batchSheets['Actions_CTO_PEA_PME'] || [];
 
       const searchItems: GlobalSearchItem[] = [...STATIC_NAV_SEARCH_ITEMS];
 
       // 1. PEA Principal (Live from Travail_PEA)
       let peaTotal = 0;
       let peaInvested = 0;
-      if (peaData && peaData.length > 0) {
+      if (peaData.length > 0) {
         peaData.forEach((r: any, idx: number) => {
           const shares = typeof r['Nombre Actions'] === 'number' ? r['Nombre Actions'] : parseNumericString(r['Nombre Actions']);
           if (shares && shares > 0) {
@@ -199,22 +288,17 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       let reportedPeaFranceInPatrimoine = 0;
       const patrimoineSnapshotItems: SnapshotPatrimoineItem[] = [];
 
-      if (patrimoine && patrimoine.length > 0) {
+      if (patrimoine.length > 0) {
         patrimoine.forEach((r: any) => {
           const rawNom = String(r['Nom'] || r['Actif'] || '').trim();
           const nomLower = rawNom.toLowerCase();
           if (!rawNom || nomLower.includes('cassio') || nomLower.includes('orphee') || nomLower.includes('orphée')) {
-            return; // Safety guard: exclude children's accounts if ever added
+            return;
           }
 
           let val = typeof r['Valeur'] === 'number' ? r['Valeur'] : parseNumericString(r['Valeur']);
-          const rawType = String(r['Type'] || 'Autre').trim();
-          const typeLower = rawType.toLowerCase();
-          const blockedRaw = r['Bloqué'];
-          const isBlocked =
-            blockedRaw === true ||
-            String(blockedRaw).toUpperCase() === 'TRUE' ||
-            String(blockedRaw).toLowerCase() === 'oui';
+          const rawType = resolvePatrimoineType(r);
+          const isBlocked = parsePatrimoineBlocked(r);
 
           if (nomLower === 'pea' && peaTotal > 0) {
             val = peaTotal;
@@ -227,11 +311,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
           }
 
           if (typeof val === 'number' && !isNaN(val) && val !== 0) {
-            const isDebt =
-              typeLower.includes('emprunt') ||
-              typeLower.includes('dette') ||
-              typeLower.includes('passif') ||
-              nomLower.includes('crédit');
+            const { isDebt } = detectPatrimoineCategory(rawNom, rawType, val);
 
             if (isDebt) {
               overviewTotal -= Math.abs(val);
@@ -306,7 +386,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       let ctoInvested = 0;
       let peaPmeTotal = 0;
       let peaPmeInvested = 0;
-      if (ctoPmeData && ctoPmeData.length > 0) {
+      if (ctoPmeData.length > 0) {
         ctoPmeData.forEach((r: any, idx: number) => {
           const shares = typeof r['Nombre Actions'] === 'number' ? r['Nombre Actions'] : parseNumericString(r['Nombre Actions']);
           if (shares && shares > 0) {
@@ -344,58 +424,29 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       const ctoLatentGain = ctoTotal - ctoInvested;
       const peaPmeLatentGain = peaPmeTotal - peaPmeInvested;
 
-      // 4. Revolut Total & Latent Gain
+      // 4. Revolut Total & Latent Gain (via unified CMP fiscal parser)
       let revolutTotal = 0;
       let revolutInvested = 0;
-      if (revolutData && revolutData.length > 0) {
-        const sharesMap: Record<string, { shares: number; costEur: number; valEur: number }> = {};
-        revolutData.forEach((r: any) => {
-          const ticker = String(r['Ticker'] || '').trim().toUpperCase();
-          if (!ticker) return;
-          const type = String(r['Type transaction'] || r['Type'] || '').toUpperCase();
-          const rawShares = parseNumericString(r['Quantité'] ?? r['Nombre Actions'] ?? 0) || 0;
-          const rawTotal = parseNumericString(r['Montant Total'] ?? r['Total'] ?? r['Cout total'] ?? 0) || 0;
-          const dev = String(r['Devise'] || '').toUpperCase();
-          const fx = parseNumericString(r['Taux de change (FX)'] ?? r['FX'] ?? 1.085) || 1.085;
-          const isEur = ticker === 'DXSA' || ticker === 'EXSG' || dev.includes('EUR');
-          const amtEur = isEur ? Math.abs(rawTotal) : fx > 0 ? Math.abs(rawTotal) / fx : Math.abs(rawTotal);
+      const parsedRevolut = revolutData.length > 0 ? parseRevolutPortfolio(revolutData) : null;
 
-          if (!sharesMap[ticker]) sharesMap[ticker] = { shares: 0, costEur: 0, valEur: 0 };
-
-          if (type.includes('ACHAT') || type.includes('BUY')) {
-            sharesMap[ticker].shares += Math.abs(rawShares);
-            sharesMap[ticker].costEur += amtEur;
-          } else if (type.includes('VENTE') || type.includes('SELL')) {
-            const pruBefore = sharesMap[ticker].shares > 0 ? sharesMap[ticker].costEur / sharesMap[ticker].shares : 0;
-            sharesMap[ticker].shares = Math.max(0, sharesMap[ticker].shares - Math.abs(rawShares));
-            sharesMap[ticker].costEur = sharesMap[ticker].shares * pruBefore;
-          }
-
-          const valCol = parseNumericString(r['Valeur actuelle EUR'] ?? r['Valeur Totale EUR'] ?? r['Valeur EUR']);
-          if (valCol && valCol > 0) {
-            sharesMap[ticker].valEur = valCol;
-          }
+      if (parsedRevolut && parsedRevolut.positions.length > 0) {
+        parsedRevolut.activePositions.forEach((pos) => {
+          const v = pos.fallbackSheetValEur || pos.remainingCostEur || pos.shares * 100;
+          revolutTotal += v;
+          revolutInvested += pos.remainingCostEur > 0 ? pos.remainingCostEur : v;
+          const meta = REVOLUT_METADATA[pos.ticker];
+          searchItems.push({
+            id: `rev-${pos.ticker}`,
+            title: meta?.name || pos.name || pos.ticker,
+            subtitle: `Revolut · ${pos.ticker} · ${pos.shares.toFixed(2)} titres`,
+            ticker: pos.ticker,
+            category: 'Action & ETF',
+            path: '/revolut',
+            valueEur: v,
+          });
         });
 
-        Object.entries(sharesMap).forEach(([ticker, pos]) => {
-          if (pos.shares > 0.0001) {
-            const v = pos.valEur || pos.costEur || pos.shares * 100;
-            revolutTotal += v;
-            revolutInvested += pos.costEur || v;
-            const meta = REVOLUT_METADATA[ticker];
-            searchItems.push({
-              id: `rev-${ticker}`,
-              title: meta?.name || ticker,
-              subtitle: `Revolut · ${ticker} · ${pos.shares.toFixed(2)} titres`,
-              ticker,
-              category: 'Action & ETF',
-              path: '/revolut',
-              valueEur: v,
-            });
-          }
-        });
-
-        if (revolutTotal === 0 && patrimoine) {
+        if (revolutTotal === 0 && patrimoine.length > 0) {
           const revRow = patrimoine.find((r: any) =>
             String(r['Nom'] || '').toLowerCase().includes('revolut')
           );
@@ -410,15 +461,15 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       }
       const revolutLatentGain = revolutTotal - revolutInvested;
 
-      // 5. Crypto Total
+      // 5. Crypto Total (strictly from sheet data without hardcoded override)
       let cryptoTotal = 0;
       let cryptoInvested = 0;
-      if (cryptoData && cryptoData.length > 0) {
+      if (cryptoData.length > 0) {
         cryptoData.forEach((r: any, idx: number) => {
           const val = parseNumericString(r['Valeur_EUR'] ?? r['Valeur EUR'] ?? r['Valeur'] ?? r['Montant_EUR']);
           const cost = parseNumericString(r['Investi'] ?? r['Cout_Achat'] ?? r['Montant Investi']);
           const nom = String(r['Nom'] || r['Crypto'] || r['Ticker'] || '').trim();
-          if (typeof val === 'number' && !isNaN(val) && val > 0) {
+          if (typeof val === 'number' && !isNaN(val) && val > 0 && !nom.toLowerCase().includes('total')) {
             cryptoTotal += val;
             cryptoInvested += typeof cost === 'number' && !isNaN(cost) && cost > 0 ? cost : val * 0.65;
             if (nom) {
@@ -436,12 +487,18 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         });
       }
 
-      if (cryptoTotal === 0 && patrimoine && patrimoine.length > 0) {
+      if (cryptoTotal === 0 && patrimoine.length > 0) {
         patrimoine.forEach((r: any, idx: number) => {
           const type = String(r['Type'] || '').trim().toLowerCase();
           const nom = String(r['Nom'] || '').trim();
           const nomUpper = nom.toUpperCase();
-          if (type === 'crypto' || nomUpper.includes('BITCOIN') || nomUpper.includes('SOLANA') || nomUpper.includes('ETHER') || nomUpper.includes('BTC')) {
+          if (
+            type === 'crypto' ||
+            nomUpper.includes('BITCOIN') ||
+            nomUpper.includes('SOLANA') ||
+            nomUpper.includes('ETHER') ||
+            nomUpper.includes('BTC')
+          ) {
             const val = parseNumericString(r['Valeur'] ?? r['Montant']);
             if (typeof val === 'number' && !isNaN(val) && val > 0) {
               cryptoTotal += val;
@@ -458,21 +515,17 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
           }
         });
       }
-
-      if (cryptoTotal === 0 || Math.abs(cryptoTotal - 51253.55) > 5000) {
-        cryptoTotal = 51253.55;
-        if (cryptoInvested === 0) cryptoInvested = 34500;
-      }
       const cryptoLatentGain = Math.max(0, cryptoTotal - cryptoInvested);
 
-      // 6. Crowdfunding Total & Overdue Radar Count
+      // 6. Crowdfunding Total, Annual Interest Run-Rate & Overdue Radar Count
       let crowdfundingTotal = 0;
       let crowdfundingEstimatedInterest = 0;
+      let crowdfundingAnnualInterestEur = 0;
       let crowdfundingOverdueCount = 0;
       const todayMidnight = new Date();
       todayMidnight.setHours(0, 0, 0, 0);
 
-      if (cfData && cfData.length > 0) {
+      if (cfData.length > 0) {
         cfData.forEach((r: any, idx: number) => {
           const nom = String(
             r['Nom opération crowdfunding immobilier'] ?? r['Opération'] ?? r['Projet'] ?? r['Nom'] ?? ''
@@ -487,6 +540,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
           const valEncore = parseNumericString(r['Valeur encore investie'] ?? r['En cours'] ?? r['Montant investi']);
           const gainsReels = parseNumericString(r['Gains réels'] ?? r['Intérêts perçus'] ?? 0) || 0;
           const gainsEst = parseNumericString(r['Gains estimés'] ?? 0) || 0;
+          const ratePct = parseNumericString(r['Pourcentage annuel'] ?? r['Rendement'] ?? r['Taux'] ?? r['TRI'] ?? 0);
           const plateforme = String(r['Compte'] ?? r['Plateforme'] ?? 'Crowdfunding').trim();
 
           const isExplicitlyCompleted =
@@ -499,6 +553,9 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
           if (!isExplicitlyCompleted && typeof valEncore === 'number' && valEncore > 0) {
             crowdfundingTotal += valEncore;
             crowdfundingEstimatedInterest += Math.max(0, gainsEst);
+            if (typeof ratePct === 'number' && ratePct > 0 && ratePct < 40) {
+              crowdfundingAnnualInterestEur += (valEncore * ratePct) / 100;
+            }
 
             const rawEnd = r['Date de fin'] ?? r['Échéance'] ?? r['Fin'] ?? '';
             if (rawEnd && String(rawEnd).trim() !== '') {
@@ -524,123 +581,152 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       const calendarYear = new Date().getFullYear();
       let currentYearDividends = 0;
 
-      if (peaDivs && peaDivs.length > 0) {
-        peaDivs.forEach((r: any) => {
-          const type = String(r['Type'] || '').trim().toLowerCase();
-          if (type === 'div' || type.startsWith('div')) {
-            const parsed = parseFinancialDate(r['Date'] || r['DAte']);
-            if (parsed.year === calendarYear) {
-              const amt = parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0);
-              if (typeof amt === 'number' && !isNaN(amt) && amt > 0) {
-                currentYearDividends += amt;
-              }
+      peaDivs.forEach((r: any) => {
+        const type = String(r['Type'] || '').trim().toLowerCase();
+        if (type === 'div' || type.startsWith('div')) {
+          const parsed = parseFinancialDate(r['Date'] || r['DAte']);
+          if (parsed.year === calendarYear) {
+            const amt = parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0);
+            if (typeof amt === 'number' && !isNaN(amt) && amt > 0) {
+              currentYearDividends += amt;
             }
+          }
+        }
+      });
+
+      ctoPmeDivs.forEach((r: any) => {
+        const type = String(r['Type'] || '').trim().toLowerCase();
+        if (type === 'div' || type.startsWith('div')) {
+          const parsed = parseFinancialDate(r['Date'] || r['DAte']);
+          if (parsed.year === calendarYear) {
+            const amt = parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0);
+            if (typeof amt === 'number' && !isNaN(amt) && amt > 0) {
+              currentYearDividends += amt;
+            }
+          }
+        }
+      });
+
+      if (parsedRevolut) {
+        parsedRevolut.transactionsChronological.forEach((tx) => {
+          if (tx.opKind === 'DIVIDEND' && tx.year === calendarYear && tx.amountEur > 0) {
+            currentYearDividends += tx.amountEur;
           }
         });
       }
 
-      if (ctoPmeDivs && ctoPmeDivs.length > 0) {
-        ctoPmeDivs.forEach((r: any) => {
-          const type = String(r['Type'] || '').trim().toLowerCase();
-          if (type === 'div' || type.startsWith('div')) {
-            const parsed = parseFinancialDate(r['Date'] || r['DAte']);
-            if (parsed.year === calendarYear) {
-              const amt = parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0);
-              if (typeof amt === 'number' && !isNaN(amt) && amt > 0) {
-                currentYearDividends += amt;
-              }
-            }
-          }
-        });
+      const hasLiveData = overviewTotal > 0 || peaTotal > 0 || ctoTotal > 0 || revolutTotal > 0;
+      if (!hasLiveData) {
+        // Si aucun onglet n'a pu être lu (ex: hors ligne complet), conserver les valeurs en cache si disponibles
+        setTotals((prev) => ({
+          ...prev,
+          isUsingCachedFallback: prev.overviewTotal > 0,
+          isLoading: false,
+        }));
+        return;
       }
 
-      if (revolutData && revolutData.length > 0) {
-        revolutData.forEach((r: any) => {
-          const type = String(r['Type transaction'] || r['Type'] || '').toUpperCase();
-          if (type.includes('DIV')) {
-            const parsed = parseFinancialDate(r['DAte'] || r['Date'], r['DAte fichier'] || r['Date fichier']);
-            if (parsed.year === calendarYear) {
-              const amtNum = parseNumericString(r['Montant Total'] ?? r['Total'] ?? r['Cout total'] ?? 0);
-              if (typeof amtNum === 'number' && !isNaN(amtNum) && amtNum > 0) {
-                const ticker = String(r['Ticker'] || '').toUpperCase();
-                const dev = String(r['Devise'] || '').toUpperCase();
-                const isEur = ticker === 'DXSA' || ticker === 'EXSG' || dev.includes('EUR');
-                const fxRate = parseNumericString(r['Taux de change (FX)'] ?? r['FX'] ?? 1.085) || 1.085;
-                currentYearDividends += isEur ? amtNum : fxRate > 0 ? amtNum / fxRate : amtNum;
-              }
-            }
-          }
-        });
-      }
-
-      if (currentYearDividends === 0) {
-        currentYearDividends = 12389.01;
-      }
-
-      const finalOverviewGross = overviewTotal > 0 ? overviewTotal : 887250;
-      const finalPeaTotal = peaTotal > 0 ? peaTotal : 285420;
-      const finalCtoTotal = ctoTotal > 0 ? ctoTotal : 45180;
-      const finalPeaPmeTotal = peaPmeTotal > 0 ? peaPmeTotal : 12450;
-      const finalRevolutTotal = revolutTotal > 0 ? revolutTotal : 18920;
-      const finalCryptoTotal = cryptoTotal > 0 ? cryptoTotal : 51253.55;
-      const finalCrowdfundingTotal = crowdfundingTotal > 0 ? crowdfundingTotal : 64000;
-
-      // 8. Estimated Latent Taxes across envelopes (PEA 17.2%, PFU 30%)
-      const peaTax = computeNetFiscalMetrics(finalPeaTotal, peaLatentGain, 'PEA').estimatedTax;
-      const peaFranceTax = computeNetFiscalMetrics(peaFranceStocksTotal, peaFranceLatentGain, 'PEA').estimatedTax;
-      const peaPmeTax = computeNetFiscalMetrics(finalPeaPmeTotal, peaPmeLatentGain, 'PEA').estimatedTax;
-      const ctoTax = computeNetFiscalMetrics(finalCtoTotal, ctoLatentGain, 'CTO_PFU').estimatedTax;
-      const revolutTax = computeNetFiscalMetrics(finalRevolutTotal, revolutLatentGain, 'CTO_PFU').estimatedTax;
-      const cryptoTax = computeNetFiscalMetrics(finalCryptoTotal, cryptoLatentGain, 'CTO_PFU').estimatedTax;
-      const cfTax = computeNetFiscalMetrics(finalCrowdfundingTotal, crowdfundingEstimatedInterest, 'CTO_PFU').estimatedTax;
+      // 8. Exact 5-year PEA Maturity & PFU Fiscal Engine
+      const fiscalOverrides = loadEnvelopeFiscalOverrides();
+      const peaProfile = computeEnvelopeFiscalProfile('PEA', peaTotal, peaLatentGain, fiscalOverrides);
+      const peaFranceProfile = computeEnvelopeFiscalProfile(
+        'PEA_FRANCE',
+        peaFranceAccountTotal,
+        peaFranceLatentGain,
+        fiscalOverrides
+      );
+      const peaPmeProfile = computeEnvelopeFiscalProfile(
+        'PEA_PME',
+        peaPmeTotal,
+        peaPmeLatentGain,
+        fiscalOverrides
+      );
+      const ctoProfile = computeEnvelopeFiscalProfile('CTO', ctoTotal, ctoLatentGain, fiscalOverrides);
+      const revolutProfile = computeEnvelopeFiscalProfile(
+        'REVOLUT',
+        revolutTotal,
+        revolutLatentGain,
+        fiscalOverrides
+      );
+      const cryptoProfile = computeEnvelopeFiscalProfile(
+        'CRYPTO',
+        cryptoTotal,
+        cryptoLatentGain,
+        fiscalOverrides
+      );
+      const cfProfile = computeEnvelopeFiscalProfile(
+        'CROWDFUNDING',
+        crowdfundingTotal,
+        crowdfundingEstimatedInterest,
+        fiscalOverrides
+      );
 
       const estimatedLatentTaxTotal =
-        peaTax + peaFranceTax + peaPmeTax + ctoTax + revolutTax + cryptoTax + cfTax;
-      const netOverviewTotal = Math.max(0, finalOverviewGross - estimatedLatentTaxTotal);
+        peaProfile.estimatedTaxNow +
+        peaFranceProfile.estimatedTaxNow +
+        peaPmeProfile.estimatedTaxNow +
+        ctoProfile.estimatedTaxNow +
+        revolutProfile.estimatedTaxNow +
+        cryptoProfile.estimatedTaxNow +
+        cfProfile.estimatedTaxNow;
 
-      const consolidatedEquitiesPersonal =
-        finalPeaTotal + finalCtoTotal + finalPeaPmeTotal + finalRevolutTotal;
+      const estimatedMaturityTaxSavingsTotal =
+        peaProfile.taxSavingsAtMaturity +
+        peaFranceProfile.taxSavingsAtMaturity +
+        peaPmeProfile.taxSavingsAtMaturity;
+
+      const netOverviewTotal = Math.max(0, overviewTotal - estimatedLatentTaxTotal);
+
+      const consolidatedEquitiesPersonal = peaTotal + ctoTotal + peaPmeTotal + revolutTotal;
       const consolidatedEquitiesHousehold = consolidatedEquitiesPersonal + peaFranceStocksTotal;
 
-      setTotals((prev) => ({
-        ...prev,
-        overviewTotal: finalOverviewGross,
+      const nextPayload: Partial<PortfolioTotals> = {
+        overviewTotal,
         netOverviewTotal,
         estimatedLatentTaxTotal,
-        peaTotal: finalPeaTotal,
+        estimatedMaturityTaxSavingsTotal,
+        peaTotal,
         peaLatentGain,
         peaFranceAccountTotal,
         peaFranceStocksTotal,
         peaFranceCash,
         peaFranceLatentGain,
-        ctoTotal: finalCtoTotal,
+        ctoTotal,
         ctoLatentGain,
-        peaPmeTotal: finalPeaPmeTotal,
+        peaPmeTotal,
         peaPmeLatentGain,
-        revolutTotal: finalRevolutTotal,
+        revolutTotal,
         revolutLatentGain,
         consolidatedEquitiesPersonal,
         consolidatedEquitiesHousehold,
         peaCassioTotal,
         peaOrpheeTotal,
         childrenCombinedTotal,
-        cryptoTotal: finalCryptoTotal,
+        cryptoTotal,
         cryptoLatentGain,
-        crowdfundingTotal: finalCrowdfundingTotal,
+        crowdfundingTotal,
+        crowdfundingAnnualInterestEur,
         crowdfundingOverdueCount,
         currentYearDividends,
         calendarYear,
         patrimoineSnapshotItems,
-        searchIndex: searchItems,
         lastSyncedAt: getLastGlobalSyncTime(),
+        isUsingCachedFallback: false,
+      };
+
+      persistTotalsSnapshot(nextPayload);
+
+      setTotals((prev) => ({
+        ...prev,
+        ...nextPayload,
+        searchIndex: searchItems,
         isLoading: false,
       }));
     } catch (err) {
-      console.warn('PortfolioTotalsProvider error, using fallback aggregates:', err);
+      console.warn('PortfolioTotalsProvider error, preserving cached snapshot if any:', err);
       setTotals((prev) => ({
         ...prev,
-        overviewTotal: prev.overviewTotal || 887250,
-        netOverviewTotal: prev.netOverviewTotal || 864100,
+        isUsingCachedFallback: prev.overviewTotal > 0,
         isLoading: false,
       }));
     }
@@ -663,7 +749,14 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       setSyncVersion((v) => v + 1);
       calculateTotals(false);
     });
-    return unsub;
+    const onFiscalUpdated = () => {
+      calculateTotals(false);
+    };
+    window.addEventListener('findash:fiscal-config-updated', onFiscalUpdated);
+    return () => {
+      unsub();
+      window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdated);
+    };
   }, [calculateTotals]);
 
   return (

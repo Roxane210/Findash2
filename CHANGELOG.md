@@ -6,6 +6,53 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [3.3.0] - 2026-11-15
+
+### 🚀 Fiscalité PEA 5 Ans, Lecture Batch Google Sheets, Automatisation Cron/Webhooks & Outils d'Analyse Avancés
+
+- **Moteur Fiscal 5 ans Multi-Enveloppes & Plafonds Persistants (`src/services/financeAnalytics.ts`, `FiscalPEACard.tsx`)** :
+  - Gestion dynamique de l'ancienneté fiscale réglementaire à 5 ans :
+    - `PEA Principal` (ouvert `2004-01`, > 5 ans acquis) → Prélèvements Sociaux **17,2 %** + plafond **150 000 €** (`defaultManualDepositsEur: 150000`).
+    - `PEA France` (Conjoint, ouvert **juin 2026**, < 5 ans jusqu'en **06/2031**) → Application du **PFU 30 %** avant 5 ans avec projection directe de la valeur nette à maturité 5 ans (**PS 17,2 %**) et du gain fiscal d'IR économisé (`taxSavingsAtMaturity`).
+    - `PEA-PME` (ouvert **février 2023**, < 5 ans jusqu'en **02/2028**, plafond **75 000 €**) et comptes enfants `PEA Cassio` / `PEA Orphée` (< 5 ans) → **PFU 30 %** avant maturité + badge d'échéance à 5 ans.
+  - Personnalisation persistante (`localStorage` `findash_envelope_fiscal_config_v1`) des dates d'ouverture et versements manuels cumulés, synchronisée sur la `Vue d'ensemble`, `ActionsConsolidees` et l'API Agent.
+- **Acquisition Batch Google Sheets & Mode Secours Hors-Ligne (`server/googleSheetsService.ts`, `PortfolioTotalsContext.tsx`, `Overview.tsx`)** :
+  - Nouvel endpoint `POST /api/sheets/batch` exploitant `spreadsheets.values.batchGet` pour charger simultanément plusieurs onglets en une seule requête Google API v4.
+  - Bandeau d'avertissement ambre sur la `Vue d'ensemble` lorsque les données proviennent du cache local de secours hors-ligne.
+- **Tiroir de Détail d'Actif Unifié & Audit Gemini en 1 clic (`AssetDetailDrawer.tsx`)** :
+  - Intégré sur `/actions-globales`, `/pea`, `/pea-france`, `/pea-pme`, `/cto` et `/revolut` : décomposition multi-enveloppes, historique complet des opérations, poids dans le patrimoine foyer et audit Retraite Gemini ciblé par titre.
+- **Exposition Devises Look-Through & Détecteur Tax-Loss Harvesting (`ActionsConsolidees`, `Revolut`, `CTO`)** :
+  - Ventilation économique réelle des devises par transparence sur ETF (`MSCI World` ≈ 70 % USD / 18 % EUR / 12 % Autres, `S&P 500` / `Nasdaq` ≈ 100 % USD) comparée à la devise de cotation.
+  - Détecteur **Tax-Loss Harvesting** (`TaxLossHarvestingCard.tsx`) recensant les moins-values latentes exploitables (> 25 €) sur les enveloppes imposables (`CTO`, `Revolut`) pour neutraliser les plus-values YTD au PFU 30 % (art. 150-0 D CGI).
+- **Historique Enrichi, Comparateur d'Arrêtés & Dividendes Retraite (`History.tsx`, `DividendsPEA.tsx`)** :
+  - Nouvelles courbes empilées sur `Historique` (*Par Type de Support* et *Disponible vs Bloqué*) + **Comparateur d'Arrêtés (Date A vs Date B)** sur `Historique_Tableau`.
+  - Calcul du **Yield on Cost (YoC 12m)** par société sur `/dividendes` et intégration persistante des intérêts annuels de Crowdfunding immobilier dans l'objectif de rente retraite (`findash_retirement_target_v1`).
+  - Synchronisation bidirectionnelle des filtres `Type` / `Disponibilité` avec l'URL (`?cat=...&type=...&dispo=...`) sur `/` et chargement différé (`React.lazy`) des 14 pages secondaires.
+- **Automatisation Serveur Optionnelle : Arrêtés Cron & Webhooks NAS (`server/snapshotCronService.ts`, `server/notificationService.ts`, `/sheets`)** :
+  - Planification cron configurable via `SNAPSHOT_CRON_SCHEDULE` pour automatiser les arrêtés (`Historique` + `Historique_Tableau`) et alertes JSON sortantes via `WEBHOOK_NOTIFY_URL` / `WEBHOOK_OVERDUE_ALERT_ENABLED`.
+  - Supervision et déclenchement manuel (`Lancer arrêté serveur`, `Tester Webhook`) directement depuis `/sheets`.
+
+---
+
+## [3.2.1] - 2026-11-14
+
+### 🧩 Unification `Patrimoine` (`Bloqué` & `Type`), PRU CMP Revolut, Modèle Gemini Hydrogen & Audit Google Sheets
+
+- **Unification des attributs `Bloqué` et `Type` de la table `Patrimoine` (`src/services/patrimoineParser.ts`)** :
+  - Lecture fiable multi-locales de la case à cocher `Bloqué` / `Bloque` (`true`, `1`, `'TRUE'`, `'VRAI'`, `'Oui'`, `'Yes'`, `'✓'`).
+  - Priorité stricte donnée à la colonne `Type` du Google Sheet (`Actions`, `Cash`, `Assurance vie`, `Immobilier`, `Crypto`, `Crowdfunding`, etc.) sur les heuristiques du `Nom` (les dettes et montants négatifs conservent la priorité passif).
+  - Ajout sur la page **Vue d'ensemble (`/`)** de boutons de filtre rapide dynamiques par `Type` et d'un sélecteur segmenté `Tous` / `Disponible` / `Bloqué`, de la section *Répartition par Type de Support*, de l'affichage du `Type` exact dans l'inventaire et du calcul direct du ratio bloqué (`blockedTotal / grossAssets`).
+  - Propagation complète vers `PortfolioTotalsContext`, le service IA **Gemini** (`patrimoine_liquidite`, `disponibilite`, `type` exact) et l'**API Agent NAS (`/api/agent/resume`)** avec séparation nette actifs bruts / dettes (`grossAssetsEur`, `totalDebtsEur`) et agrégat `envelopesByType`.
+- **Unification du parseur Revolut & Diagnostic PRU (`src/services/revolutParser.ts`, `/revolut`)** :
+  - Calcul du **PRU moyen pondéré chronologique (CMP fiscal)** intégrant achats, ventes partielles, fractionnements (*stock splits*) et taux de change FX historiques (`Taux de change (FX)`) pour afficher PRU EUR historique et PRU USD natif.
+  - Ajout d'un panneau interactif *Audit & Diagnostic PRU* sur `/revolut`.
+- **Mise à niveau IA Gemini Hydrogen (`server/geminiService.ts`)** :
+  - Passage du moteur d'analyse et de projection sur le modèle **`gemini-4-hydrogen`**.
+- **Dossier d'Audit Comptable & Technique Google Sheets (`docs/` & `public/`)** :
+  - Production et mise à disposition en téléchargement direct (`.md` + `.pdf`) sur `/sheets` de la cartographie complète des 16 onglets, règles fiscales et interactions API.
+
+---
+
 ## [3.2.0] - 2026-11-02
 
 ### 🤖 API REST Lecture Seule pour Agent IA Local sur NAS (`/api/agent/*`) & Cloisonnement Réseau Privé

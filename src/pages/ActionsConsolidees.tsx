@@ -14,10 +14,16 @@ import {
   parseFinancialDate,
 } from '../services/googleSheets';
 import { fetchStockQuotes, fetchMarketSummary } from '../services/marketApi';
+import { parseRevolutPortfolio } from '../services/revolutParser';
 import { loadPEAFrancePortfolio } from '../services/peaJournalParser';
 import {
   classifyEquityAsset,
-  computeNetFiscalMetrics,
+  computeEnvelopeFiscalProfile,
+  loadEnvelopeFiscalOverrides,
+  EnvelopeFiscalKey,
+  EnvelopeFiscalOverridesMap,
+  computeLookThroughCurrencyBreakdown,
+  computeTaxLossHarvestingOpportunities,
   calculateXIRR,
   CashflowEntry,
   FiscalRegime,
@@ -25,6 +31,11 @@ import {
 import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import TaxLossHarvestingCard from '../components/TaxLossHarvestingCard';
+import AssetDetailDrawer, {
+  AssetDetailDrawerData,
+  AssetTransactionItem,
+} from '../components/AssetDetailDrawer';
 
 interface BrokerHoldingSlice {
   envelope: 'PEA Principal' | 'PEA France' | 'PEA-PME' | 'CTO' | 'Revolut';
@@ -57,15 +68,27 @@ interface ConsolidatedHolding {
 
 export default function ActionsConsolidees() {
   const { taxMode } = usePrivacy();
-  const { syncVersion } = usePortfolioTotals();
+  const { syncVersion, overviewTotal } = usePortfolioTotals();
   const [includeSpousePea, setIncludeSpousePea] = useState(true);
   const [loading, setLoading] = useState(true);
   const [rawHoldings, setRawHoldings] = useState<BrokerHoldingSliceAndMeta[]>([]);
+  const [txByCanonicalKey, setTxByCanonicalKey] = useState<Record<string, AssetTransactionItem[]>>({});
+  const [realizedYtdTaxableEur, setRealizedYtdTaxableEur] = useState(0);
   const [cashflowsPersonal, setCashflowsPersonal] = useState<CashflowEntry[]>([]);
   const [cashflowsSpouse, setCashflowsSpouse] = useState<CashflowEntry[]>([]);
   const [eurUsdRate, setEurUsdRate] = useState(1.085);
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'Action' | 'ETF' | 'USD'>('ALL');
+  const [selectedHolding, setSelectedHolding] = useState<ConsolidatedHolding | null>(null);
+  const [fiscalOverrides, setFiscalOverrides] = useState<EnvelopeFiscalOverridesMap>(() =>
+    loadEnvelopeFiscalOverrides()
+  );
+
+  useEffect(() => {
+    const onFiscalUpdate = () => setFiscalOverrides(loadEnvelopeFiscalOverrides());
+    window.addEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+    return () => window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+  }, []);
 
   interface BrokerHoldingSliceAndMeta extends BrokerHoldingSlice {
     rawTicker: string;
@@ -129,14 +152,18 @@ export default function ActionsConsolidees() {
 
         // 2. CTO & PEA-PME
         ctoPmeRows.forEach((r: any) => {
-          const shares = Number(parseNumericString(r['Nombre Actions']) || 0);
-          const val = Number(parseNumericString(r['Valeur Totale']) || 0);
+          const shares = Number(parseNumericString(r['Nombre Actions'] ?? r["Nombre d'actions"] ?? r['Quantité']) || 0);
+          const val = Number(parseNumericString(r['Valeur Totale'] ?? r['Valeur Totale du jour']) || 0);
           const pru = Number(parseNumericString(r['PRU'] ?? r['Prix Revient']) || 0);
+          const totalCostCol = Number(
+            parseNumericString(r['SUM de Total cost of Transaction'] ?? r['Cout Achat'] ?? r['Montant Investi']) || 0
+          );
           const compte = String(r['Compte'] || '').toLowerCase();
           const nom = String(r['Nom'] || r['Société'] || r['Ticker'] || '').trim();
           const ticker = String(r['Ticker'] || r['Symbole'] || nom).trim();
           if (shares > 0.0001 && val > 0 && nom && !nom.toLowerCase().includes('chargement')) {
             const isPme = compte.includes('pme') || compte.includes('pea pme');
+            const invested = totalCostCol > 0 ? totalCostCol : pru > 0 ? shares * pru : val;
             collected.push({
               envelope: isPme ? 'PEA-PME' : 'CTO',
               regime: isPme ? 'PEA' : 'CTO_PFU',
@@ -145,78 +172,45 @@ export default function ActionsConsolidees() {
               rawName: nom,
               shares,
               valueEur: val,
-              investedEur: pru > 0 ? shares * pru : val,
+              investedEur: invested,
               currency: 'EUR',
             });
           }
         });
 
-        // 3. Revolut (US & EU stocks with live quotes)
-        const revAcc: Record<
-          string,
-          { shares: number; costEur: number; costOrig: number; isUsd: boolean; fallbackValEur: number }
-        > = {};
-        const revFlows: CashflowEntry[] = [];
-
-        revolutRows.forEach((r: any) => {
-          const ticker = String(r['Ticker'] || '').trim().toUpperCase();
-          if (!ticker) return;
-          const type = String(r['Type transaction'] || r['Type'] || '').toUpperCase();
-          const qty = Math.abs(Number(parseNumericString(r['Quantité'] ?? r['Nombre Actions'] ?? 0) || 0));
-          const amtOrig = Math.abs(Number(parseNumericString(r['Montant Total'] ?? r['Total'] ?? r['Cout total'] ?? 0) || 0));
-          const rowFx = Number(parseNumericString(r['Taux de change (FX)'] ?? r['FX']) || fx);
-          const dev = String(r['Devise'] || '').toUpperCase();
-          const isEur = ticker === 'DXSA' || ticker === 'EXSG' || dev.includes('EUR');
-          const amtEur = isEur ? amtOrig : rowFx > 0 ? amtOrig / rowFx : amtOrig;
-          const dObj = parseFinancialDate(r['DAte'] || r['Date'], r['DAte fichier'] || r['Date fichier']);
-
-          if (!revAcc[ticker]) {
-            revAcc[ticker] = { shares: 0, costEur: 0, costOrig: 0, isUsd: !isEur, fallbackValEur: 0 };
-          }
-
-          if (type.includes('ACHAT') || type.includes('BUY')) {
-            revAcc[ticker].shares += qty;
-            revAcc[ticker].costEur += amtEur;
-            revAcc[ticker].costOrig += amtOrig;
-            if (amtEur > 0) revFlows.push({ date: dObj.timestamp, amount: -amtEur });
-          } else if (type.includes('VENTE') || type.includes('SELL')) {
-            const pruEur = revAcc[ticker].shares > 0 ? revAcc[ticker].costEur / revAcc[ticker].shares : 0;
-            const pruOrig = revAcc[ticker].shares > 0 ? revAcc[ticker].costOrig / revAcc[ticker].shares : 0;
-            revAcc[ticker].shares = Math.max(0, revAcc[ticker].shares - qty);
-            revAcc[ticker].costEur = revAcc[ticker].shares * pruEur;
-            revAcc[ticker].costOrig = revAcc[ticker].shares * pruOrig;
-            if (amtEur > 0) revFlows.push({ date: dObj.timestamp, amount: amtEur });
-          } else if (type.includes('DIV') && amtEur > 0) {
-            revFlows.push({ date: dObj.timestamp, amount: amtEur });
-          }
-
-          const valEurCol = Number(parseNumericString(r['Valeur actuelle EUR'] ?? r['Valeur Totale EUR'] ?? r['Valeur EUR']) || 0);
-          if (valEurCol > 0) revAcc[ticker].fallbackValEur = valEurCol;
+        // 3. Revolut (US & EU stocks with live quotes via unified CMP parser)
+        const preRevolut = parseRevolutPortfolio(revolutRows, { fallbackEurUsdRate: fx });
+        const activeRevTickers = preRevolut.activePositions.map((p) => p.ticker);
+        const revQuotes = activeRevTickers.length > 0 ? await fetchStockQuotes(activeRevTickers).catch(() => ({})) : {};
+        const parsedRevolut = parseRevolutPortfolio(revolutRows, {
+          fallbackEurUsdRate: fx,
+          liveQuotes: revQuotes,
         });
 
-        const activeRevTickers = Object.keys(revAcc).filter((t) => revAcc[t].shares > 0.0001);
-        const revQuotes = activeRevTickers.length > 0 ? await fetchStockQuotes(activeRevTickers).catch(() => ({})) : {};
-
-        activeRevTickers.forEach((ticker) => {
-          const item = revAcc[ticker];
-          const q = revQuotes[ticker];
-          let valueEur = item.fallbackValEur || item.costEur;
-          let valueOrig = item.costOrig;
-          if (q && q.price > 0) {
-            valueOrig = item.shares * q.price;
-            valueEur = item.isUsd ? (fx > 0 ? valueOrig / fx : valueOrig) : valueOrig;
+        const revFlows: CashflowEntry[] = [];
+        parsedRevolut.transactionsChronological.forEach((tx) => {
+          if (tx.amountEur <= 0) return;
+          if (tx.opKind === 'BUY') {
+            revFlows.push({ date: tx.timestamp, amount: -tx.amountEur });
+          } else if (tx.opKind === 'SELL' || tx.opKind === 'DIVIDEND') {
+            revFlows.push({ date: tx.timestamp, amount: tx.amountEur });
           }
+        });
+
+        parsedRevolut.activePositions.forEach((pos) => {
+          const q = revQuotes[pos.ticker];
+          const valueOrig = pos.currency === 'USD' ? pos.currentValueUsd : pos.currentValueEur;
           collected.push({
             envelope: 'Revolut',
             regime: 'CTO_PFU',
             path: '/revolut',
-            rawTicker: ticker,
-            rawName: q?.name || ticker,
-            shares: item.shares,
-            valueEur,
-            investedEur: item.costEur || valueEur,
+            rawTicker: pos.ticker,
+            rawName: q?.name || pos.name || pos.ticker,
+            shares: pos.shares,
+            valueEur: pos.currentValueEur,
+            investedEur: pos.initialCostEur > 0 ? pos.initialCostEur : pos.currentValueEur,
             valueOriginalCurrency: valueOrig,
-            currency: item.isUsd ? 'USD' : 'EUR',
+            currency: pos.currency,
           });
         });
 
@@ -245,9 +239,57 @@ export default function ActionsConsolidees() {
           });
         }
 
-        // 5. Personal Cashflows from Actions PEA & Actions_CTO_PEA_PME for XIRR
+        // Build transaction map per canonical holding for AssetDetailDrawer
+        const groupedTx: Record<string, AssetTransactionItem[]> = {};
+        const addTx = (tickerRaw: string, nameRaw: string, currencyHint: string | undefined, item: AssetTransactionItem) => {
+          const cls = classifyEquityAsset(tickerRaw, nameRaw, currencyHint);
+          if (!groupedTx[cls.canonicalKey]) groupedTx[cls.canonicalKey] = [];
+          groupedTx[cls.canonicalKey].push(item);
+        };
+
+        const currentYear = new Date().getFullYear();
+        let revYtdRealized = 0;
+        parsedRevolut.positions.forEach((pos) => {
+          const soldThisYear = pos.history.some((t) => t.opKind === 'SELL' && t.year === currentYear);
+          if (soldThisYear && pos.realizedGainEur !== 0) {
+            revYtdRealized += pos.realizedGainEur;
+          }
+        });
+        parsedRevolut.transactionsChronological.forEach((tx) => {
+          if (!tx.ticker) return;
+          const unitEur =
+            typeof tx.unitPrice === 'number' && tx.unitPrice > 0
+              ? tx.currency === 'USD' && tx.fxRate > 0
+                ? tx.unitPrice / tx.fxRate
+                : tx.unitPrice
+              : undefined;
+          addTx(tx.ticker, tx.sheetStockName || tx.ticker, tx.currency, {
+            date: tx.date,
+            type: tx.type,
+            quantity: tx.quantity,
+            unitPrice: unitEur,
+            totalEur: tx.amountEur,
+            envelope: 'Revolut',
+          });
+        });
+
+        peaFrancePf?.transactions.forEach((tx) => {
+          addTx(tx.ticker, tx.name, 'EUR', {
+            date: tx.dateFormatted,
+            type: tx.type,
+            quantity: tx.quantity > 0 ? tx.quantity : undefined,
+            unitPrice: tx.unitPrice > 0 ? tx.unitPrice : undefined,
+            totalEur: tx.totalAmount,
+            envelope: 'PEA France',
+          });
+        });
+
+        // 5. Personal Cashflows from Actions PEA & Actions_CTO_PEA_PME for XIRR + drawer tx mapping
         const persFlows: CashflowEntry[] = [...revFlows];
-        [peaTxRows, ctoTxRows].forEach((txSheet) => {
+        [
+          { rows: peaTxRows, defaultEnv: 'PEA Principal' },
+          { rows: ctoTxRows, defaultEnv: 'CTO / PEA-PME' },
+        ].forEach(({ rows: txSheet, defaultEnv }) => {
           txSheet.forEach((r: any) => {
             const t = String(r['Type'] || '').trim().toLowerCase();
             const dObj = parseFinancialDate(r['Date'] || r['DAte']);
@@ -255,7 +297,7 @@ export default function ActionsConsolidees() {
             const totalCol = Math.abs(
               Number(
                 parseNumericString(
-                  r['Total Cost'] ?? r['Montant Total'] ?? r['Total'] ?? r['Dividende'] ?? 0
+                  r['Total Cost'] ?? r['Cout Achat'] ?? r['Montant Total'] ?? r['Total'] ?? r['Dividende'] ?? 0
                 ) || 0
               )
             );
@@ -263,6 +305,26 @@ export default function ActionsConsolidees() {
             const price = Math.abs(Number(parseNumericString(r['Cost per Unit'] ?? r['Prix'] ?? r['Cours'] ?? 0) || 0));
             const amt = totalCol > 0 ? totalCol : qty * price;
             if (amt <= 0) return;
+
+            const rawTicker = String(r['Ticker'] || '').trim();
+            const rawName = String(r['Nom'] || r['Nom Entreprise'] || rawTicker).trim();
+            const rawCompte = String(r['Compte'] || '').toLowerCase();
+            const envName =
+              defaultEnv === 'PEA Principal'
+                ? 'PEA Principal'
+                : rawCompte.includes('pme')
+                ? 'PEA-PME'
+                : 'CTO';
+            if (rawTicker || rawName) {
+              addTx(rawTicker || rawName, rawName || rawTicker, 'EUR', {
+                date: dObj.formatted || String(r['Date'] || '—'),
+                type: String(r['Type'] || 'Opération').trim(),
+                quantity: qty > 0 ? qty : undefined,
+                unitPrice: price > 0 ? price : undefined,
+                totalEur: amt,
+                envelope: envName,
+              });
+            }
 
             if (t === 'buy' || t.includes('achat')) {
               persFlows.push({ date: dObj.timestamp, amount: -amt });
@@ -275,6 +337,8 @@ export default function ActionsConsolidees() {
         if (mounted) {
           setEurUsdRate(fx);
           setRawHoldings(collected);
+          setTxByCanonicalKey(groupedTx);
+          setRealizedYtdTaxableEur(Math.max(0, revYtdRealized));
           setCashflowsPersonal(persFlows);
           setCashflowsSpouse(spouseFlows);
         }
@@ -297,6 +361,8 @@ export default function ActionsConsolidees() {
     totalLatentGainNet,
     usdSharePct,
     usdTotalOrig,
+    lookThroughCurrency,
+    tlhSummary,
     sectorBreakdown,
     regionBreakdown,
     duplicateAlerts,
@@ -370,10 +436,48 @@ export default function ActionsConsolidees() {
 
     list.sort((a, b) => b.totalValueEur - a.totalValueEur);
 
+    const ENVELOPE_TO_FISCAL_KEY: Record<BrokerHoldingSlice['envelope'], EnvelopeFiscalKey> = {
+      'PEA Principal': 'PEA',
+      'PEA France': 'PEA_FRANCE',
+      'PEA-PME': 'PEA_PME',
+      CTO: 'CTO',
+      Revolut: 'REVOLUT',
+    };
+
     let totalEstimatedTax = 0;
-    Object.values(envTotals).forEach((env) => {
-      totalEstimatedTax += computeNetFiscalMetrics(env.gross, env.gain, env.regime).estimatedTax;
+    Object.entries(envTotals).forEach(([envName, env]) => {
+      const fKey = ENVELOPE_TO_FISCAL_KEY[envName as BrokerHoldingSlice['envelope']] || 'CTO';
+      totalEstimatedTax += computeEnvelopeFiscalProfile(
+        fKey,
+        env.gross,
+        env.gain,
+        fiscalOverrides
+      ).estimatedTaxNow;
     });
+
+    const lookThroughCurrency = computeLookThroughCurrencyBreakdown(
+      activeSlices.map((s) => ({
+        ticker: s.rawTicker,
+        name: s.rawName,
+        currency: s.currency,
+        valueEur: s.valueEur,
+      }))
+    );
+
+    const tlhSummary = computeTaxLossHarvestingOpportunities(
+      activeSlices
+        .filter((s) => s.envelope === 'CTO' || s.envelope === 'Revolut')
+        .map((s) => ({
+          ticker: s.rawTicker,
+          name: s.rawName,
+          envelope: s.envelope,
+          shares: s.shares,
+          valueEur: s.valueEur,
+          investedEur: s.investedEur,
+          gainEur: s.valueEur - s.investedEur,
+        })),
+      realizedYtdTaxableEur
+    );
 
     const sectorMap = new Map<string, number>();
     const regionMap = new Map<string, number>();
@@ -457,12 +561,14 @@ export default function ActionsConsolidees() {
       totalLatentGainNet: grossGain - totalEstimatedTax,
       usdSharePct: sumGross > 0 ? (sumUsdEur / sumGross) * 100 : 0,
       usdTotalOrig: sumUsdOrig,
+      lookThroughCurrency,
+      tlhSummary,
       sectorBreakdown: sectors,
       regionBreakdown: regions,
       duplicateAlerts: alerts,
       xirrPct: computedXirr,
     };
-  }, [rawHoldings, includeSpousePea, eurUsdRate, cashflowsPersonal, cashflowsSpouse]);
+  }, [rawHoldings, includeSpousePea, eurUsdRate, cashflowsPersonal, cashflowsSpouse, fiscalOverrides, realizedYtdTaxableEur]);
 
   const filteredHoldings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -565,13 +671,13 @@ export default function ActionsConsolidees() {
         <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-5 space-y-2">
           <div className="text-xs font-medium text-zinc-400 flex items-center gap-1.5">
             <Globe2 className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Exposition Devises (EUR / USD)</span>
+            <span>Exposition Devises Réelle (Look-Through)</span>
           </div>
-          <div className="text-2xl font-bold font-mono tabular-nums text-zinc-100">
-            {(100 - usdSharePct).toFixed(1)} % EUR · {usdSharePct.toFixed(1)} % USD
+          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-zinc-100">
+            {lookThroughCurrency.economic.usdPct.toFixed(1)} % USD · {lookThroughCurrency.economic.eurPct.toFixed(1)} % EUR
           </div>
           <div className="text-xs text-zinc-500 font-mono tabular-nums">
-            Poche USD : {formatUSDGlobal(usdTotalOrig)} (FX {eurUsdRate.toFixed(3)})
+            Cotation directe : {(100 - usdSharePct).toFixed(1)} % EUR / {usdSharePct.toFixed(1)} % USD · {formatUSDGlobal(usdTotalOrig)}
           </div>
         </div>
 
@@ -708,6 +814,14 @@ export default function ActionsConsolidees() {
         </div>
       )}
 
+      {/* Tax-Loss Harvesting Detector (CTO & Revolut) */}
+      {tlhSummary.candidates.length > 0 && (
+        <TaxLossHarvestingCard
+          summary={tlhSummary}
+          accountLabel="CTO Ordinaire & Revolut (PFU 30 %)"
+        />
+      )}
+
       {/* Full Consolidated Equity Ledger */}
       <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -760,9 +874,13 @@ export default function ActionsConsolidees() {
             </thead>
             <tbody className="divide-y divide-zinc-800/60">
               {filteredHoldings.map((h) => (
-                <tr key={h.canonicalKey} className="hover:bg-zinc-800/30 transition-colors">
+                <tr
+                  key={h.canonicalKey}
+                  onClick={() => setSelectedHolding(h)}
+                  className="hover:bg-zinc-800/40 transition-colors cursor-pointer group"
+                >
                   <td className="py-3.5 px-5">
-                    <div className="font-medium text-zinc-100">{h.name}</div>
+                    <div className="font-medium text-zinc-100 group-hover:text-emerald-300 transition-colors">{h.name}</div>
                     <div className="text-xs text-zinc-500 mt-0.5">
                       <span className="font-mono">{h.ticker}</span> · {h.sector} · {h.region} · {h.currency}
                     </div>
@@ -774,6 +892,7 @@ export default function ActionsConsolidees() {
                           {i > 0 && <span className="text-zinc-600">·</span>}
                           <Link
                             to={s.path}
+                            onClick={(e) => e.stopPropagation()}
                             className="hover:text-emerald-400 hover:underline transition-colors whitespace-nowrap"
                           >
                             {s.envelope}
@@ -808,6 +927,50 @@ export default function ActionsConsolidees() {
           </table>
         </div>
       </div>
+
+      {/* Interactive Consolidated Holding Detail Drawer */}
+      <AssetDetailDrawer
+        isOpen={!!selectedHolding}
+        onClose={() => setSelectedHolding(null)}
+        totalHouseholdNetWorthEur={overviewTotal}
+        asset={
+          selectedHolding
+            ? ({
+                ticker: selectedHolding.ticker,
+                name: selectedHolding.name,
+                sector: selectedHolding.sector,
+                region: selectedHolding.region,
+                assetType: selectedHolding.assetType,
+                currency: selectedHolding.currency,
+                shares: selectedHolding.totalShares,
+                totalValueEur: selectedHolding.totalValueEur,
+                totalInvestedEur: selectedHolding.totalInvestedEur,
+                latentGainEur: selectedHolding.latentGainEur,
+                latentGainPct: selectedHolding.latentGainPct,
+                pruEur:
+                  selectedHolding.totalShares > 0
+                    ? selectedHolding.totalInvestedEur / selectedHolding.totalShares
+                    : undefined,
+                currentPriceEur:
+                  selectedHolding.totalShares > 0
+                    ? selectedHolding.totalValueEur / selectedHolding.totalShares
+                    : undefined,
+                envelopes: selectedHolding.slices.map((s) => {
+                  const gain = s.valueEur - s.investedEur;
+                  return {
+                    envelope: s.envelope,
+                    shares: s.shares,
+                    valueEur: s.valueEur,
+                    investedEur: s.investedEur,
+                    gainEur: gain,
+                    gainPct: s.investedEur > 0 ? (gain / s.investedEur) * 100 : 0,
+                  };
+                }),
+                transactions: txByCanonicalKey[selectedHolding.canonicalKey] || [],
+              } as AssetDetailDrawerData)
+            : null
+        }
+      />
     </div>
   );
 }

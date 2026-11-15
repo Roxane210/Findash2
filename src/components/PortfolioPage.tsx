@@ -42,9 +42,18 @@ import {
 import BenchmarkComparisonCard from './BenchmarkComparisonCard';
 import FiscalPEACard from './FiscalPEACard';
 import MarketHeatmap from './MarketHeatmap';
+import TaxLossHarvestingCard from './TaxLossHarvestingCard';
+import AssetDetailDrawer, { AssetTransactionItem } from './AssetDetailDrawer';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
-import { computeNetFiscalMetrics, calculateXIRR, CashflowEntry } from '../services/financeAnalytics';
+import {
+  computeEnvelopeFiscalProfile,
+  loadEnvelopeFiscalOverrides,
+  EnvelopeFiscalOverridesMap,
+  computeTaxLossHarvestingOpportunities,
+  calculateXIRR,
+  CashflowEntry,
+} from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from './ui/Skeleton';
 import Sparkline, { generateSparklinePoints } from './Sparkline';
 
@@ -102,12 +111,19 @@ export default function PortfolioPage({
 }: Props) {
   const navigate = useNavigate();
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion } = usePortfolioTotals();
+  const { syncVersion, overviewTotal } = usePortfolioTotals();
   const [data, setData] = useState<PositionData[]>([]);
   const [accountTxRows, setAccountTxRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fiscalOverrides, setFiscalOverrides] = useState<EnvelopeFiscalOverridesMap>(() => loadEnvelopeFiscalOverrides());
+
+  useEffect(() => {
+    const onFiscalUpdate = () => setFiscalOverrides(loadEnvelopeFiscalOverrides());
+    window.addEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+    return () => window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+  }, []);
 
   // Filters & Tabs
   const [searchQuery, setSearchQuery] = useState('');
@@ -363,8 +379,25 @@ export default function PortfolioPage({
     const gainersCount = activePositions.filter((p) => p.capitalGain >= 0).length;
     const losersCount = activePositions.filter((p) => p.capitalGain < 0).length;
 
-    const regime = compteFilter === 'PEA PME' ? 'PEA' : 'CTO_PFU';
-    const fiscal = computeNetFiscalMetrics(totalValuation, totalCapitalGain, regime);
+    const fiscalKey = compteFilter === 'PEA PME' ? 'PEA_PME' : 'CTO';
+    const fiscal = computeEnvelopeFiscalProfile(fiscalKey, totalValuation, totalCapitalGain, fiscalOverrides);
+    const netCapitalGain = totalCapitalGain - fiscal.estimatedTaxNow;
+
+    const tlhSummary =
+      compteFilter === 'Ordinaire'
+        ? computeTaxLossHarvestingOpportunities(
+            activePositions.map((p) => ({
+              ticker: p.ticker || p.name,
+              name: p.name,
+              envelope: 'CTO',
+              shares: p.shares,
+              valueEur: p.currentValue,
+              investedEur: p.initialCost,
+              gainEur: p.capitalGain,
+            })),
+            0
+          )
+        : null;
 
     const cashflows: CashflowEntry[] = [];
     accountTxRows.forEach((r) => {
@@ -395,24 +428,25 @@ export default function PortfolioPage({
     return {
       activeCount: activePositions.length,
       totalValuation,
-      netValuation: fiscal.netValue,
-      estimatedTax: fiscal.estimatedTax,
-      taxRatePct: fiscal.taxRatePct,
+      netValuation: fiscal.netValueNow,
+      estimatedTax: fiscal.estimatedTaxNow,
+      taxRatePct: fiscal.currentTaxRatePct,
       totalInvested,
       totalCapitalGain,
-      netCapitalGain: fiscal.latentGainNet,
+      netCapitalGain,
       totalCapitalGainPct,
       totalDividends,
       totalReturn,
-      netTotalReturn: fiscal.latentGainNet + totalDividends,
+      netTotalReturn: netCapitalGain + totalDividends,
       totalReturnPct,
       xirrPct,
       dayChangeEur,
+      tlhSummary,
       dayChangePct,
       gainersCount,
       losersCount,
     };
-  }, [data, accountTxRows, compteFilter]);
+  }, [data, accountTxRows, compteFilter, fiscalOverrides]);
 
   // Filtered & Sorted Positions
   const filteredPositions = useMemo(() => {
@@ -726,7 +760,18 @@ export default function PortfolioPage({
             accountType="PEA_PME"
             totalInvested={summary.totalInvested}
             currentValuation={summary.totalValuation}
+            latentGain={summary.totalCapitalGain}
             customMaxLimit={75000}
+          />
+        </motion.div>
+      )}
+
+      {/* 2.ter Tax-Loss Harvesting Detector for CTO Ordinaire */}
+      {compteFilter === 'Ordinaire' && summary.tlhSummary && summary.tlhSummary.candidates.length > 0 && (
+        <motion.div variants={itemVariants}>
+          <TaxLossHarvestingCard
+            summary={summary.tlhSummary}
+            accountLabel="CTO Ordinaire (PFU 30 %)"
           />
         </motion.div>
       )}
@@ -1196,99 +1241,65 @@ export default function PortfolioPage({
         </Card>
       </motion.div>
 
-      {/* 6. Stock Detail Modal */}
-      <AnimatePresence>
-        {selectedStock && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl"
-            >
-              <div className="p-6 border-b border-zinc-800 flex items-center justify-between bg-zinc-950/40">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-lg font-bold text-white">{selectedStock.name}</h3>
-                    <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-zinc-800 text-zinc-300">
-                      {selectedStock.ticker}
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-400 mt-1">Compte: {selectedStock.compte} • Poids: {formatPct(selectedStock.weightPct)}</p>
-                </div>
-                <button
-                  onClick={() => setSelectedStock(null)}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div className="p-6 space-y-6">
-                {/* 4 Cards Grid */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3.5 bg-zinc-950/60 rounded-xl border border-zinc-800/80">
-                    <div className="text-[11px] text-zinc-400">Valeur Actuelle</div>
-                    <div className="text-lg font-bold text-white mt-0.5">{formatEUR(selectedStock.currentValue)}</div>
-                    <div className="text-[10px] text-zinc-500 mt-1">{selectedStock.shares} parts @ {formatEUR(selectedStock.unitPrice)}</div>
-                  </div>
-                  <div className="p-3.5 bg-zinc-950/60 rounded-xl border border-zinc-800/80">
-                    <div className="text-[11px] text-zinc-400">Plus-Value Latente</div>
-                    <div className={`text-lg font-bold mt-0.5 ${selectedStock.capitalGain >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {formatEUR(selectedStock.capitalGain, { showSign: true })}
-                    </div>
-                    <div className="text-[10px] text-zinc-500 mt-1">{formatPct(selectedStock.capitalGainPct, { showSign: true })}</div>
-                  </div>
-                  <div className="p-3.5 bg-zinc-950/60 rounded-xl border border-zinc-800/80">
-                    <div className="text-[11px] text-zinc-400">Dividendes Encaissés</div>
-                    <div className="text-lg font-bold text-amber-400 mt-0.5">{formatEUR(selectedStock.dividends)}</div>
-                    <div className="text-[10px] text-zinc-500 mt-1">Rendement: {selectedStock.initialCost > 0 ? formatPct((selectedStock.dividends / selectedStock.initialCost) * 100) : '0%'}</div>
-                  </div>
-                  <div className="p-3.5 bg-zinc-950/60 rounded-xl border border-zinc-800/80">
-                    <div className="text-[11px] text-zinc-400">Performance Globale</div>
-                    <div className={`text-lg font-bold mt-0.5 ${selectedStock.totalReturn >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {formatEUR(selectedStock.totalReturn, { showSign: true })}
-                    </div>
-                    <div className="text-[10px] text-zinc-500 mt-1">{formatPct(selectedStock.totalReturnPct, { showSign: true })}</div>
-                  </div>
-                </div>
-
-                {/* Details Breakdown */}
-                <div className="bg-zinc-950/40 rounded-xl p-4 border border-zinc-800/60 space-y-2 text-xs">
-                  <div className="flex justify-between py-1 border-b border-zinc-800/40">
-                    <span className="text-zinc-400">Prix de Revient Unitaire (PRU)</span>
-                    <span className="font-semibold text-white">{formatEUR(selectedStock.pru)}</span>
-                  </div>
-                  <div className="flex justify-between py-1 border-b border-zinc-800/40">
-                    <span className="text-zinc-400">Montant Total Investi</span>
-                    <span className="font-semibold text-white">{formatEUR(selectedStock.initialCost)}</span>
-                  </div>
-                  <div className="flex justify-between py-1 border-b border-zinc-800/40">
-                    <span className="text-zinc-400">Variation Aujourd'hui</span>
-                    <span className={`font-semibold ${selectedStock.changeDayEur >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                      {formatEUR(selectedStock.changeDayEur, { showSign: true })} ({formatPct(selectedStock.changeDayPct, { showSign: true })})
-                    </span>
-                  </div>
-                </div>
-
-                {/* Footer Buttons */}
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    onClick={() => {
-                      setSelectedStock(null);
-                      navigate('/ai-analysis');
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Analyser {selectedStock.name} avec l'IA</span>
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* 6. Stock Detail Drawer */}
+      <AssetDetailDrawer
+        isOpen={!!selectedStock}
+        onClose={() => setSelectedStock(null)}
+        totalHouseholdNetWorthEur={overviewTotal}
+        asset={
+          selectedStock
+            ? {
+                ticker: selectedStock.ticker || selectedStock.name,
+                name: selectedStock.name,
+                currency: 'EUR',
+                shares: selectedStock.shares,
+                pruEur: selectedStock.pru,
+                currentPriceEur: selectedStock.unitPrice,
+                totalValueEur: selectedStock.currentValue,
+                totalInvestedEur: selectedStock.initialCost,
+                latentGainEur: selectedStock.capitalGain,
+                latentGainPct: selectedStock.capitalGainPct,
+                dividendsReceivedEur: selectedStock.dividends,
+                envelopes: [
+                  {
+                    envelope: compteFilter,
+                    shares: selectedStock.shares,
+                    valueEur: selectedStock.currentValue,
+                    investedEur: selectedStock.initialCost,
+                    gainEur: selectedStock.capitalGain,
+                    gainPct: selectedStock.capitalGainPct,
+                  },
+                ],
+                transactions: accountTxRows
+                  .filter((r) => {
+                    const rowTicker = String(r['Ticker'] || '').replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '').trim().toUpperCase();
+                    const rowName = String(r['Nom'] || r['Société'] || '').trim().toLowerCase();
+                    const selTicker = (selectedStock.ticker || '').replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '').trim().toUpperCase();
+                    const selName = selectedStock.name.trim().toLowerCase();
+                    return (selTicker && rowTicker === selTicker) || (selName && rowName === selName);
+                  })
+                  .map((r): AssetTransactionItem => {
+                    const parsedDate = parseFinancialDate(r['Date'] ?? r['date']);
+                    const rawType = String(r['Type'] || r['Opération'] || 'Opération').trim();
+                    const qty = Number(parseNumericString(r['Quantité'] ?? r['Nombre'] ?? r['Transacted Units'] ?? 0) || 0);
+                    const div = Number(parseNumericString(r['Total dividende'] ?? r['Dividende'] ?? 0) || 0);
+                    const total = Number(
+                      parseNumericString(r['Total cost of Transaction'] ?? r['Cout Achat'] ?? r['Prix'] ?? 0) || 0
+                    );
+                    const unit = Number(parseNumericString(r['Cost per Unit'] ?? r['Cours'] ?? r['Prix'] ?? 0) || 0);
+                    return {
+                      date: parsedDate.formatted || String(r['Date'] || '—'),
+                      type: rawType,
+                      envelope: compteFilter,
+                      quantity: qty > 0 ? qty : undefined,
+                      unitPrice: unit > 0 ? unit : undefined,
+                      totalEur: div > 0 ? div : total > 0 ? total : qty * unit,
+                    };
+                  }),
+              }
+            : null
+        }
+      />
     </motion.div>
   );
 }

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { PrivacyProvider } from './context/PrivacyContext';
 import { PortfolioTotalsProvider } from './context/PortfolioTotalsContext';
@@ -12,20 +12,22 @@ import { AppAuthProvider, useAppAuth } from './context/AppAuthContext';
 import Layout from './components/Layout';
 import LoginPage from './pages/LoginPage';
 import Overview from './pages/Overview';
-import PEA from './pages/PEA';
-import DividendsPEA from './pages/DividendsPEA';
-import CTO from './pages/CTO';
-import Revolut from './pages/Revolut';
-import PEAPME from './pages/PEAPME';
-import Crypto from './pages/Crypto';
-import Crowdfunding from './pages/Crowdfunding';
-import AIAnalysis from './pages/AIAnalysis';
-import History from './pages/History';
-import GoogleSheetsWorkspace from './pages/GoogleSheetsWorkspace';
-import ActionsConsolidees from './pages/ActionsConsolidees';
-import PEAFrance from './pages/PEAFrance';
-import PEAEnfants from './pages/PEAEnfants';
-import Echeancier from './pages/Echeancier';
+import { DashboardPageSkeleton } from './components/ui/Skeleton';
+
+const PEA = lazy(() => import('./pages/PEA'));
+const DividendsPEA = lazy(() => import('./pages/DividendsPEA'));
+const CTO = lazy(() => import('./pages/CTO'));
+const Revolut = lazy(() => import('./pages/Revolut'));
+const PEAPME = lazy(() => import('./pages/PEAPME'));
+const Crypto = lazy(() => import('./pages/Crypto'));
+const Crowdfunding = lazy(() => import('./pages/Crowdfunding'));
+const AIAnalysis = lazy(() => import('./pages/AIAnalysis'));
+const History = lazy(() => import('./pages/History'));
+const GoogleSheetsWorkspace = lazy(() => import('./pages/GoogleSheetsWorkspace'));
+const ActionsConsolidees = lazy(() => import('./pages/ActionsConsolidees'));
+const PEAFrance = lazy(() => import('./pages/PEAFrance'));
+const PEAEnfants = lazy(() => import('./pages/PEAEnfants'));
+const Echeancier = lazy(() => import('./pages/Echeancier'));
 
 function AuthenticatedWorkspace() {
   const { isLoading, authEnabled, isAuthenticated, isPreviewLocked } = useAppAuth();
@@ -50,30 +52,32 @@ function AuthenticatedWorkspace() {
       <PrivacyProvider>
         <PortfolioTotalsProvider>
           <BrowserRouter>
-            <Routes>
-              <Route path="/" element={<Layout />}>
-                <Route index element={<Overview />} />
-                <Route path="actions-globales" element={<ActionsConsolidees />} />
-                <Route path="echeancier" element={<Echeancier />} />
-                <Route path="history" element={<History />} />
-                <Route path="historique" element={<History />} />
-                <Route path="pea" element={<PEA />} />
-                <Route path="pea-france" element={<PEAFrance />} />
-                <Route path="pea-enfants" element={<PEAEnfants />} />
-                <Route path="dividendes-pea" element={<DividendsPEA />} />
-                <Route path="dividendes" element={<DividendsPEA />} />
-                <Route path="cto" element={<CTO />} />
-                <Route path="revolut" element={<Revolut />} />
-                <Route path="revolut-actions" element={<Revolut />} />
-                <Route path="actions-revolut" element={<Revolut />} />
-                <Route path="pea-pme" element={<PEAPME />} />
-                <Route path="crypto" element={<Crypto />} />
-                <Route path="crowdfunding" element={<Crowdfunding />} />
-                <Route path="ai-analysis" element={<AIAnalysis />} />
-                <Route path="sheets" element={<GoogleSheetsWorkspace />} />
-                <Route path="google-sheets" element={<GoogleSheetsWorkspace />} />
-              </Route>
-            </Routes>
+            <Suspense fallback={<DashboardPageSkeleton rows={6} />}>
+              <Routes>
+                <Route path="/" element={<Layout />}>
+                  <Route index element={<Overview />} />
+                  <Route path="actions-globales" element={<ActionsConsolidees />} />
+                  <Route path="echeancier" element={<Echeancier />} />
+                  <Route path="history" element={<History />} />
+                  <Route path="historique" element={<History />} />
+                  <Route path="pea" element={<PEA />} />
+                  <Route path="pea-france" element={<PEAFrance />} />
+                  <Route path="pea-enfants" element={<PEAEnfants />} />
+                  <Route path="dividendes-pea" element={<DividendsPEA />} />
+                  <Route path="dividendes" element={<DividendsPEA />} />
+                  <Route path="cto" element={<CTO />} />
+                  <Route path="revolut" element={<Revolut />} />
+                  <Route path="revolut-actions" element={<Revolut />} />
+                  <Route path="actions-revolut" element={<Revolut />} />
+                  <Route path="pea-pme" element={<PEAPME />} />
+                  <Route path="crypto" element={<Crypto />} />
+                  <Route path="crowdfunding" element={<Crowdfunding />} />
+                  <Route path="ai-analysis" element={<AIAnalysis />} />
+                  <Route path="sheets" element={<GoogleSheetsWorkspace />} />
+                  <Route path="google-sheets" element={<GoogleSheetsWorkspace />} />
+                </Route>
+              </Routes>
+            </Suspense>
           </BrowserRouter>
         </PortfolioTotalsProvider>
       </PrivacyProvider>

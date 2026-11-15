@@ -1,7 +1,7 @@
-# Dossier d'Audit Comptable & Technique — Source de Données Google Sheets (FinDash v3.2.0)
+# Dossier d'Audit Comptable & Technique — Source de Données Google Sheets (FinDash v3.3.0)
 
 **Projet :** FinDash / Appli-Patrimoine  
-**Version applicative auditée :** `3.2.0`  
+**Version applicative auditée :** `3.3.0`  
 **Objet :** Cartographie exhaustive du classeur maître Google Sheets, des tables et colonnes exploitées, des interactions inter-onglets, des règles comptables et fiscales, des flux d'écriture et de l'exposition API.  
 **Confidentialité :** Document structurel et méthodologique strictement anonymisé (**aucune donnée financière personnelle, aucun solde réel ni valeur chiffrée privée**).
 
@@ -58,7 +58,7 @@ Compte de Service IAM (JWT)   Google OAuth 2.0 Client      Export CSV / HTML
 ```
 
 ### 2.2 Paramètres techniques d'extraction et de résilience
-- **Plage API v4** : Requête `values.get` sur `'NomOnglet'!A1:ZZ5000` avec `valueRenderOption=FORMATTED_VALUE`, afin de récupérer exactement les libellés et formats numériques affichés par Google Sheets tout en protégeant contre les formules internes cassées.
+- **Plage API v4 & Lecture Batch (`POST /api/sheets/batch`)** : Requêtes `values.get` et `values.batchGet` sur `'NomOnglet'!A1:ZZ5000` avec `valueRenderOption=FORMATTED_VALUE`, afin de récupérer en une passe plusieurs onglets et exactement les libellés et formats numériques affichés par Google Sheets.
 - **Détection des lignes d'en-tête et filtrage des erreurs Sheets** : Le serveur identifie la première ligne contenant au moins 2 cellules non vides parmi les 5 premières lignes. Le parseur client neutralise en `null` les états transitoires Google Sheets (`Chargement...`, `Loading...`, `#N/A`, `#VALUE!`, `#REF!`, `#ERROR!`, `Non trouvé`).
 - **Disjoncteur CSV anti-bruit (`401/403/404`)** : Lorsque la publication web du classeur est volontairement fermée, le serveur et le navigateur suspendent automatiquement les tentatives CSV pendant 10 minutes et retournent un état structuré `source: 'unconfigured', requiresAuth: true` sans erreur HTTP bloquante.
 - **Sécurité d'accès (Reverse Proxy NAS & IAM)** : Lorsque `APP_PASSWORD` est configuré, 100 % des routes `/api/sheets/*`, `/api/cache/*` et `/api/market/*` exigent une session signée `HMAC-SHA256` (cookie `HttpOnly` + en-tête `Bearer`), complétée par un blocage anti-force brute par IP (5 échecs / 15 min). Les clés du Compte de Service IAM (`GOOGLE_SERVICE_ACCOUNT_KEY` ou couple `CLIENT_EMAIL` + `PRIVATE_KEY`) ne quittent jamais le conteneur serveur.
@@ -99,8 +99,8 @@ Le classeur maître est référencé dans FinDash à travers **16 identifiants d
 - **Colonnes exploitées & alias tolérés** :
   - Identifiant de poche : `Nom`, `Actif`, `Nom Entreprise`, `name`
   - Valorisation : `Valeur`, `Valeur Actuelle €`, `Montant`, `Total`
-  - Classification : `Type` (permet notamment d'identifier les dettes/emprunts via mots-clés `emprunt`, `dette`, `passif`, `crédit`)
-  - Liquidité : `Bloqué` (`TRUE` / `OUI` / booléen)
+  - Classification : `Type` (colonne prioritaire pour le classement des supports : `Actions`, `Cash`, `Assurance vie`, `Immobilier`, `Crypto`, `Crowdfunding`, et identification des dettes via `emprunt`, `dette`, `passif`, `crédit`)
+  - Liquidité : `Bloqué` / `Bloque` (case à cocher multi-locales `TRUE` / `VRAI` / `OUI` / `1` / `✓` / booléen)
 - **Interactions & Raison d'intégration** :
   - Fournit la base du calcul du patrimoine global dans `Overview` et `PortfolioTotalsContext`.
   - **Substitution dynamique PEA** : Si une ligne est nommée `PEA`, sa valeur brute issue de la feuille est remplacée dynamiquement par la valorisation temps réel recalculée depuis `Travail_PEA`.
@@ -248,7 +248,8 @@ Le classeur maître est référencé dans FinDash à travers **16 identifiants d
 | **Liquidités PEA France** | `Espèces = max(0, Patrimoine["PEA France"] - ∑ (Actions_PEA_France × Cours_Live))` | `Patrimoine`, `PEA_France` |
 | **PRU Pondéré & Actions Gratuites** | `PRU = (∑ Coûts_Achat) / (Parts_Payées + Parts_Gratuites à 0 €)` ; après vente partielle : `Coût_Restant = Parts_Restantes × PRU_AvantVente` | `PEA_France`, `PEA_Cassio`, `PEA_Orphee`, `Revolut_action_data` |
 | **Plus-Value Réalisée (Cessions)** | `PV_Réalisée = Produit_NetVente - (min(Qté_Vendue, Parts) × PRU_AvantVente)` | `PEA_France`, `PEA_Cassio`, `PEA_Orphee`, `Revolut_action_data` |
-| **Fiscalité Latente (Mode Net)** | `Impôt_Latent = max(0, PV_Latente) × τ`, avec `τ = 17,2 %` (PS PEA / PEA France / PEA-PME) et `τ = 30,0 %` (PFU CTO / Revolut / Crypto / Crowdfunding). **Aucun impôt déduit si PV ≤ 0.** | Toutes enveloppes imposables |
+| **Fiscalité Latente (Mode Net & Règle 5 ans)** | `Impôt_Latent = max(0, PV_Latente) × τ` : `τ = 17,2 %` pour le `PEA Principal` (> 5 ans acquis), et `τ = 30,0 %` (PFU) pour les enveloppes < 5 ans (`PEA France` jusqu'en 06/2031, `PEA-PME` jusqu'en 02/2028, `PEA Cassio`, `PEA Orphée`) ainsi que CTO / Revolut / Crypto / Crowdfunding, avec projection de l'économie d'IR à maturité 5 ans. **Aucun impôt déduit si PV ≤ 0.** | Toutes enveloppes imposables |
+| **Exposition Look-Through & TLH** | Transparence devises sur ETF (`MSCI World` 70/18/12 %, `S&P 500` 100 % USD) et recensement des moins-values latentes exploitables (`CTO`, `Revolut`) imputables au PFU 30 % (art. 150-0 D CGI) | `ActionsConsolidees`, `CTO`, `Revolut` |
 | **TRI Annualisé (XIRR)** | Résolution de `∑ [CFᵢ / (1 + r)^((tᵢ - t₀) / 365,25)] = 0` par Newton-Raphson (80 itérations) + repli par dichotomie sur `[-95 %, +500 %]` (`CF < 0` achats, `CF > 0` ventes/dividendes/valeur finale) | `Actions PEA`, `Actions_CTO_PEA_PME`, `Revolut_action_data`, `PEA_France`, `PEA_Cassio`, `PEA_Orphee` |
 | **Conversion Multi-Devises** | Titres `USD` convertis via le `Taux de change (FX)` historique de la ligne pour le PRU en EUR, et via le taux `EUR/USD` marché temps réel pour la valorisation actuelle | `Revolut_action_data`, `Crypto` |
 
@@ -265,6 +266,8 @@ FinDash distingue deux mécanismes d'écriture strictement encadrés par confirm
   2. Si l'option d'archivage détaillé est cochée : ajout d'une ligne par poche dans **`Historique_Tableau`** : `[Horodatage_Europe_Paris, Nom_Poche, Valeur_Arrondie, Est_Bloqué, Type]`.
 - **Garanties d'intégrité** : Validation numérique stricte (`netWorth > 0`), contrôle anti-doublon journalier côté interface et invalidation immédiate des caches serveur et client après écriture.
 
+- **Automatisation Cron & Webhooks NAS (`POST /api/sheets/snapshot-cron-run`, `POST /api/notifications/test`)** : Un planificateur optionnel (`SNAPSHOT_CRON_SCHEDULE`) exécute les arrêtés automatiques avec déduplication journalière et émet des alertes Webhook (`WEBHOOK_NOTIFY_URL`, `WEBHOOK_OVERDUE_ALERT_ENABLED`).
+
 ### 6.2 Export Bilan vers Google Drive (`/sheets`)
 - **Mécanisme** : Utilise exclusivement le jeton OAuth 2.0 navigateur de l'utilisateur connecté (portée Workspace Drive/Sheets) après validation d'une modale de confirmation dédiée.
 - **Effet** : Crée un **nouveau** classeur indépendant intitulé `FinDash - Bilan Patrimoine (JJ/MM/AAAA)` sans jamais modifier ni écraser le classeur maître source.
@@ -276,10 +279,10 @@ FinDash distingue deux mécanismes d'écriture strictement encadrés par confirm
 ### 7.1 Moteur IA Gemini interne (Backend 24/7)
 - Le serveur collecte en arrière-plan (`getPortfolioContextForAI`) les données de `Travail_PEA`, `Revolut_action_data`, `Travail_CTO_PEAPME`, `Patrimoine` et `PEA_France` pour alimenter les diagnostics patrimoniaux, audits de rendement retraite et projections de croissance sans nécessiter de session OAuth navigateur ouverte.
 
-### 7.2 API REST Lecture Seule pour Agent IA Local sur NAS (v3.2.0)
+### 7.2 API REST Lecture Seule pour Agent IA Local sur NAS (v3.3.0)
 Exposée sur le serveur Express existant, la passerelle `/api/agent/*` permet à un agent IA local du réseau domestique d'interroger la consolidation complète sans exposer le mot de passe humain `APP_PASSWORD` ni les identifiants Google :
 - `GET /api/agent/schema` : Auto-découverte des endpoints et des règles comptables (non-double comptage `PEA France`, exclusion des comptes enfants).
-- `GET /api/agent/resume` *(ou `/summary`)* : Synthèse globale Brut/Net, liquidité, poids par enveloppe, ATH historique et contexte marché.
+- `GET /api/agent/resume` *(ou `/summary`)* : Synthèse globale Brut/Net, liquidité disponible vs bloquée, ventilation par enveloppe et par `Type` exact (`envelopesByType`), ATH historique et contexte marché.
 - `GET /api/agent/positions` *(filtre `?envelope=...`)* : Positions valorisées en direct, doublons inter-courtiers et section séparée pour les comptes enfants.
 - `GET /api/agent/echeancier` : Retards Crowdfunding, échéances et dividendes à venir.
 - **Cloisonnement & Anonymisation** :

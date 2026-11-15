@@ -11,6 +11,7 @@ import {
   CartesianGrid,
   Tooltip,
   ReferenceLine,
+  Legend,
 } from 'recharts';
 import { ChartContainer } from '../components/ui/ChartContainer';
 import {
@@ -119,6 +120,7 @@ export default function History() {
 
   // Filters & display options
   const [historyViewMode, setHistoryViewMode] = useState<'patrimoine' | 'benchmark' | 'archives'>('patrimoine');
+  const [historyChartBreakdown, setHistoryChartBreakdown] = useState<'curve' | 'type' | 'liquidity'>('curve');
   const [timeRange, setTimeRange] = useState<'1W' | '1M' | '3M' | 'ALL'>('ALL');
   const [curveType, setCurveType] = useState<'monotone' | 'linear'>('monotone');
   const [searchQuery, setSearchQuery] = useState('');
@@ -127,6 +129,8 @@ export default function History() {
   const [isForecastOpen, setIsForecastOpen] = useState(false);
   const [isSnapshotOpen, setIsSnapshotOpen] = useState(false);
   const [selectedArchiveDate, setSelectedArchiveDate] = useState<string>('');
+  const [compareDateA, setCompareDateA] = useState<string>('');
+  const [compareDateB, setCompareDateB] = useState<string>('');
   const [archiveSearch, setArchiveSearch] = useState<string>('');
 
   const loadData = async () => {
@@ -382,7 +386,11 @@ export default function History() {
     if (archiveSnapshots.length > 0 && !selectedArchiveDate) {
       setSelectedArchiveDate(archiveSnapshots[0].dateRaw);
     }
-  }, [archiveSnapshots, selectedArchiveDate]);
+    if (archiveSnapshots.length >= 2) {
+      if (!compareDateB) setCompareDateB(archiveSnapshots[0].dateRaw);
+      if (!compareDateA) setCompareDateA(archiveSnapshots[1].dateRaw);
+    }
+  }, [archiveSnapshots, selectedArchiveDate, compareDateA, compareDateB]);
 
   const activeArchiveSnapshot = useMemo(() => {
     if (archiveSnapshots.length === 0) return null;
@@ -396,6 +404,102 @@ export default function History() {
       .filter((r) => !q || r.nom.toLowerCase().includes(q) || r.type.toLowerCase().includes(q))
       .sort((a, b) => Math.abs(b.valeur) - Math.abs(a.valeur));
   }, [activeArchiveSnapshot, archiveSearch]);
+
+  // Stacked chronological breakdown (Par Type & Disponible vs Bloqué) from Historique_Tableau
+  const { stackedTypeHistory, stackedLiquidityHistory } = useMemo(() => {
+    if (archiveSnapshots.length === 0) {
+      return { stackedTypeHistory: [], stackedLiquidityHistory: [] };
+    }
+    const chronological = [...archiveSnapshots].reverse();
+    const mapBucket = (rawType: string): 'Actions' | 'Cash & Livrets' | 'Assurance vie' | 'Immobilier & Crowdfunding' | 'Crypto' | 'Autre' => {
+      const t = rawType.toLowerCase();
+      if (t.includes('action') || t.includes('pea') || t.includes('cto') || t.includes('bourse')) return 'Actions';
+      if (t.includes('cash') || t.includes('livret') || t.includes('courant') || t.includes('épargne') || t.includes('epargne') || t.includes('espèce')) return 'Cash & Livrets';
+      if (t.includes('assurance')) return 'Assurance vie';
+      if (t.includes('crypto')) return 'Crypto';
+      if (t.includes('immo') || t.includes('scpi') || t.includes('crowd')) return 'Immobilier & Crowdfunding';
+      return 'Autre';
+    };
+
+    const typeRows = chronological.map((snap) => {
+      const parsed = parseDateString(snap.dateRaw);
+      const buckets: Record<string, number> = {
+        Actions: 0,
+        'Cash & Livrets': 0,
+        'Assurance vie': 0,
+        'Immobilier & Crowdfunding': 0,
+        Crypto: 0,
+        Autre: 0,
+      };
+      snap.rows.forEach((r) => {
+        if (r.valeur > 0) {
+          const b = mapBucket(r.type || r.nom);
+          buckets[b] += r.valeur;
+        }
+      });
+      return {
+        dateShort: parsed.dateShort,
+        dateFormatted: snap.dateLabel,
+        ...buckets,
+      };
+    });
+
+    const liqRows = chronological.map((snap) => {
+      const parsed = parseDateString(snap.dateRaw);
+      let disponible = 0;
+      let bloque = 0;
+      snap.rows.forEach((r) => {
+        if (r.valeur > 0) {
+          if (r.isBlocked) bloque += r.valeur;
+          else disponible += r.valeur;
+        }
+      });
+      return {
+        dateShort: parsed.dateShort,
+        dateFormatted: snap.dateLabel,
+        Disponible: Math.round(disponible),
+        Bloqué: Math.round(bloque),
+      };
+    });
+
+    return { stackedTypeHistory: typeRows, stackedLiquidityHistory: liqRows };
+  }, [archiveSnapshots]);
+
+  // Date A vs Date B Snapshot Comparator
+  const snapshotComparison = useMemo(() => {
+    if (archiveSnapshots.length < 2) return null;
+    const snapA = archiveSnapshots.find((s) => s.dateRaw === compareDateA) || archiveSnapshots[1];
+    const snapB = archiveSnapshots.find((s) => s.dateRaw === compareDateB) || archiveSnapshots[0];
+    if (!snapA || !snapB) return null;
+
+    const mapA = new Map<string, ArchiveAssetRow>();
+    const mapB = new Map<string, ArchiveAssetRow>();
+    snapA.rows.forEach((r) => mapA.set(r.nom.toLowerCase(), r));
+    snapB.rows.forEach((r) => mapB.set(r.nom.toLowerCase(), r));
+
+    const allKeys = Array.from(new Set([...mapA.keys(), ...mapB.keys()]));
+    const rows = allKeys.map((k) => {
+      const a = mapA.get(k);
+      const b = mapB.get(k);
+      const valA = a?.valeur ?? 0;
+      const valB = b?.valeur ?? 0;
+      const deltaEur = valB - valA;
+      const deltaPct = valA !== 0 ? (deltaEur / Math.abs(valA)) * 100 : null;
+      return {
+        nom: b?.nom || a?.nom || k,
+        type: b?.type || a?.type || '—',
+        valA,
+        valB,
+        deltaEur,
+        deltaPct,
+      };
+    }).sort((x, y) => Math.abs(y.deltaEur) - Math.abs(x.deltaEur));
+
+    const totalDeltaEur = snapB.total - snapA.total;
+    const totalDeltaPct = snapA.total !== 0 ? (totalDeltaEur / Math.abs(snapA.total)) * 100 : 0;
+
+    return { snapA, snapB, rows, totalDeltaEur, totalDeltaPct };
+  }, [archiveSnapshots, compareDateA, compareDateB]);
 
   if (loading && rawData.length === 0) {
     return <DashboardPageSkeleton rows={6} />;
@@ -737,6 +841,103 @@ export default function History() {
                   </button>
                 </div>
               )}
+
+              {/* Snapshot Comparator (Date A vs Date B) */}
+              {snapshotComparison && (
+                <div className="mt-6 pt-5 border-t border-zinc-800 space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm font-semibold text-white flex items-center gap-2">
+                        <Scale className="w-4 h-4 text-emerald-400" />
+                        Comparateur d'Arrêtés (Date A vs Date B)
+                      </h4>
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        Variation nette entre les deux arrêtés :{' '}
+                        <span
+                          className={`font-mono font-semibold ${
+                            snapshotComparison.totalDeltaEur >= 0 ? 'text-emerald-400' : 'text-red-400'
+                          }`}
+                        >
+                          {formatEUR(snapshotComparison.totalDeltaEur, { showSign: true })} ({snapshotComparison.totalDeltaPct >= 0 ? '+' : ''}
+                          {snapshotComparison.totalDeltaPct.toFixed(2)} %)
+                        </span>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <select
+                        value={snapshotComparison.snapA.dateRaw}
+                        onChange={(e) => setCompareDateA(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200 font-mono"
+                        aria-label="Date A"
+                      >
+                        {archiveSnapshots.map((s) => (
+                          <option key={`cmpA-${s.dateRaw}`} value={s.dateRaw}>
+                            A : {s.dateLabel}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-zinc-500">→</span>
+                      <select
+                        value={snapshotComparison.snapB.dateRaw}
+                        onChange={(e) => setCompareDateB(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-200 font-mono"
+                        aria-label="Date B"
+                      >
+                        {archiveSnapshots.map((s) => (
+                          <option key={`cmpB-${s.dateRaw}`} value={s.dateRaw}>
+                            B : {s.dateLabel}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-white/5 max-h-[320px] overflow-y-auto">
+                    <table className="w-full text-left text-xs text-zinc-300">
+                      <thead className="bg-zinc-950/90 sticky top-0 text-[11px] font-semibold text-zinc-400 border-b border-white/5">
+                        <tr>
+                          <th className="px-4 py-2.5">Actif / Support</th>
+                          <th className="px-3 py-2.5">Type</th>
+                          <th className="px-3 py-2.5 text-right">Date A</th>
+                          <th className="px-3 py-2.5 text-right">Date B</th>
+                          <th className="px-3 py-2.5 text-right">Δ €</th>
+                          <th className="px-4 py-2.5 text-right">Δ %</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5">
+                        {snapshotComparison.rows.map((row) => (
+                          <tr key={`cmp-row-${row.nom}`} className="hover:bg-zinc-800/30">
+                            <td className="px-4 py-2 font-medium text-zinc-100">{row.nom}</td>
+                            <td className="px-3 py-2 text-zinc-400">{row.type}</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-400">
+                              {formatEUR(row.valA)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-zinc-100">
+                              {formatEUR(row.valB)}
+                            </td>
+                            <td
+                              className={`px-3 py-2 text-right font-mono tabular-nums font-semibold ${
+                                row.deltaEur >= 0 ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {formatEUR(row.deltaEur, { showSign: true })}
+                            </td>
+                            <td
+                              className={`px-4 py-2 text-right font-mono tabular-nums ${
+                                (row.deltaPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
+                              }`}
+                            >
+                              {row.deltaPct !== null
+                                ? `${row.deltaPct >= 0 ? '+' : ''}${row.deltaPct.toFixed(1)} %`
+                                : 'Nouveau'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         ) : historyViewMode === 'benchmark' ? (
@@ -760,51 +961,168 @@ export default function History() {
                 </CardDescription>
               </div>
 
-              {/* Controls: Time filters & Curve settings */}
+              {/* Controls: Breakdown mode, Time filters & Curve settings */}
               <div className="flex flex-wrap items-center gap-2">
-                {/* Range Selector */}
+                {/* Breakdown Sub-Mode */}
                 <div className="flex items-center p-1 rounded-xl bg-zinc-950/80 border border-white/10">
-                  {(['1W', '1M', '3M', 'ALL'] as const).map((r) => (
-                    <button
-                      key={r}
-                      onClick={() => setTimeRange(r)}
-                      className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                        timeRange === r
-                          ? 'bg-emerald-500 text-zinc-950 shadow-sm'
-                          : 'text-zinc-400 hover:text-zinc-200'
-                      }`}
-                    >
-                      {r === '1W' ? '1 Sem' : r === '1M' ? '1 Mois' : r === '3M' ? '3 Mois' : 'Tout'}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setHistoryChartBreakdown('curve')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      historyChartBreakdown === 'curve'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Courbe Globale
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryChartBreakdown('type')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      historyChartBreakdown === 'type'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Par Type
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryChartBreakdown('liquidity')}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      historyChartBreakdown === 'liquidity'
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Disponible vs Bloqué
+                  </button>
                 </div>
 
-                {/* Curve Style */}
-                <button
-                  onClick={() => setCurveType(curveType === 'monotone' ? 'linear' : 'monotone')}
-                  className="px-2.5 py-1.5 text-xs font-medium rounded-xl bg-zinc-950/80 border border-white/10 text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
-                  title="Basculer courbe lissée / linéaire"
-                >
-                  {curveType === 'monotone' ? 'Lissée' : 'Linéaire'}
-                </button>
+                {historyChartBreakdown === 'curve' && (
+                  <>
+                    {/* Range Selector */}
+                    <div className="flex items-center p-1 rounded-xl bg-zinc-950/80 border border-white/10">
+                      {(['1W', '1M', '3M', 'ALL'] as const).map((r) => (
+                        <button
+                          key={r}
+                          onClick={() => setTimeRange(r)}
+                          className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                            timeRange === r
+                              ? 'bg-emerald-500 text-zinc-950 shadow-sm'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {r === '1W' ? '1 Sem' : r === '1M' ? '1 Mois' : r === '3M' ? '3 Mois' : 'Tout'}
+                        </button>
+                      ))}
+                    </div>
 
-                {/* Toggle ATH line */}
-                <button
-                  onClick={() => setShowReferenceLines(!showReferenceLines)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
-                    showReferenceLines
-                      ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
-                      : 'bg-zinc-950/80 text-zinc-500 border-white/10'
-                  }`}
-                  title="Afficher/Masquer le repère ATH"
-                >
-                  ATH
-                </button>
+                    {/* Curve Style */}
+                    <button
+                      onClick={() => setCurveType(curveType === 'monotone' ? 'linear' : 'monotone')}
+                      className="px-2.5 py-1.5 text-xs font-medium rounded-xl bg-zinc-950/80 border border-white/10 text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+                      title="Basculer courbe lissée / linéaire"
+                    >
+                      {curveType === 'monotone' ? 'Lissée' : 'Linéaire'}
+                    </button>
+
+                    {/* Toggle ATH line */}
+                    <button
+                      onClick={() => setShowReferenceLines(!showReferenceLines)}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
+                        showReferenceLines
+                          ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                          : 'bg-zinc-950/80 text-zinc-500 border-white/10'
+                      }`}
+                      title="Afficher/Masquer le repère ATH"
+                    >
+                      ATH
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </CardHeader>
 
           <CardContent>
+            {historyChartBreakdown === 'type' ? (
+              stackedTypeHistory.length < 2 ? (
+                <div className="h-[340px] flex flex-col items-center justify-center text-center text-xs text-zinc-400 space-y-2">
+                  <p>Enregistrez au moins 2 arrêtés détaillés dans <span className="font-mono text-zinc-200">Historique_Tableau</span> (« Figer le patrimoine ») pour afficher l'empilement chronologique par Type.</p>
+                  <button
+                    type="button"
+                    onClick={() => setIsSnapshotOpen(true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 text-zinc-950 font-semibold cursor-pointer"
+                  >
+                    Figer un arrêté maintenant
+                  </button>
+                </div>
+              ) : (
+                <div className="h-[380px] w-full min-w-0 pt-2">
+                  <ChartContainer>
+                    <AreaChart data={stackedTypeHistory} margin={{ top: 10, right: 15, left: 10, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      <XAxis dataKey="dateShort" stroke="#71717a" fontSize={11} />
+                      <YAxis
+                        stroke="#71717a"
+                        fontSize={11}
+                        width={85}
+                        tickFormatter={(val) =>
+                          isPrivate
+                            ? '•••'
+                            : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(val)
+                        }
+                      />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#18181b', borderColor: '#3f3f46', borderRadius: '10px', fontSize: '12px' }}
+                        formatter={(val: any) => [formatEUR(Number(val)), '']}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Area type="monotone" dataKey="Actions" stackId="1" stroke="#10b981" fill="#10b981" fillOpacity={0.55} />
+                      <Area type="monotone" dataKey="Cash & Livrets" stackId="1" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.55} />
+                      <Area type="monotone" dataKey="Assurance vie" stackId="1" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.55} />
+                      <Area type="monotone" dataKey="Immobilier & Crowdfunding" stackId="1" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.55} />
+                      <Area type="monotone" dataKey="Crypto" stackId="1" stroke="#ec4899" fill="#ec4899" fillOpacity={0.55} />
+                      <Area type="monotone" dataKey="Autre" stackId="1" stroke="#71717a" fill="#71717a" fillOpacity={0.45} />
+                    </AreaChart>
+                  </ChartContainer>
+                </div>
+              )
+            ) : historyChartBreakdown === 'liquidity' ? (
+              stackedLiquidityHistory.length < 2 ? (
+                <div className="h-[340px] flex flex-col items-center justify-center text-center text-xs text-zinc-400 space-y-2">
+                  <p>Enregistrez au moins 2 arrêtés détaillés dans <span className="font-mono text-zinc-200">Historique_Tableau</span> pour suivre l'évolution Disponible vs Bloqué.</p>
+                </div>
+              ) : (
+                <div className="h-[380px] w-full min-w-0 pt-2">
+                  <ChartContainer>
+                    <AreaChart data={stackedLiquidityHistory} margin={{ top: 10, right: 15, left: 10, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                      <XAxis dataKey="dateShort" stroke="#71717a" fontSize={11} />
+                      <YAxis
+                        stroke="#71717a"
+                        fontSize={11}
+                        width={85}
+                        tickFormatter={(val) =>
+                          isPrivate
+                            ? '•••'
+                            : new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(val)
+                        }
+                      />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#18181b', borderColor: '#3f3f46', borderRadius: '10px', fontSize: '12px' }}
+                        formatter={(val: any) => [formatEUR(Number(val)), '']}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Area type="monotone" dataKey="Disponible" stackId="1" stroke="#10b981" fill="#10b981" fillOpacity={0.55} />
+                      <Area type="monotone" dataKey="Bloqué" stackId="1" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.55} />
+                    </AreaChart>
+                  </ChartContainer>
+                </div>
+              )
+            ) : (
             <AnimatePresence mode="wait">
               <motion.div
                 key={`${timeRange}-${curveType}`}
@@ -926,6 +1244,7 @@ export default function History() {
                 </ChartContainer>
               </motion.div>
             </AnimatePresence>
+            )}
           </CardContent>
         </Card>
         )}

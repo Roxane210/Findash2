@@ -7,20 +7,34 @@ import {
   CheckCircle2,
   ArrowUpDown,
 } from 'lucide-react';
-import { loadPEAFrancePortfolio, ReconstructedPEAPortfolio } from '../services/peaJournalParser';
-import { computeNetFiscalMetrics } from '../services/financeAnalytics';
+import { loadPEAFrancePortfolio, ReconstructedPEAPortfolio, ReconstructedPosition } from '../services/peaJournalParser';
+import {
+  computeEnvelopeFiscalProfile,
+  loadEnvelopeFiscalOverrides,
+  EnvelopeFiscalOverridesMap,
+} from '../services/financeAnalytics';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import FiscalPEACard from '../components/FiscalPEACard';
+import AssetDetailDrawer from '../components/AssetDetailDrawer';
 
 export default function PEAFrance() {
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion } = usePortfolioTotals();
+  const { syncVersion, overviewTotal } = usePortfolioTotals();
   const [portfolio, setPortfolio] = useState<ReconstructedPEAPortfolio | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'positions' | 'transactions'>('positions');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'value' | 'gain' | 'gainPct' | 'weight'>('value');
+  const [selectedPosition, setSelectedPosition] = useState<ReconstructedPosition | null>(null);
+  const [fiscalOverrides, setFiscalOverrides] = useState<EnvelopeFiscalOverridesMap>(() => loadEnvelopeFiscalOverrides());
+
+  useEffect(() => {
+    const onFiscalUpdate = () => setFiscalOverrides(loadEnvelopeFiscalOverrides());
+    window.addEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+    return () => window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -41,19 +55,25 @@ export default function PEAFrance() {
 
   const fiscal = useMemo(() => {
     if (!portfolio) return null;
-    const stocksMetrics = computeNetFiscalMetrics(
+    const stocksProfile = computeEnvelopeFiscalProfile(
+      'PEA_FRANCE',
       portfolio.stocksLiveTotal,
       portfolio.latentGainTotal,
-      'PEA'
+      fiscalOverrides
     );
     const totalAccountGross = portfolio.accountTotalValue;
-    const totalAccountNet = Math.max(0, totalAccountGross - stocksMetrics.estimatedTax);
+    const totalAccountNet = Math.max(0, totalAccountGross - stocksProfile.estimatedTaxNow);
+    const totalAccountNetAt5Years = Math.max(
+      0,
+      totalAccountGross - Math.max(0, portfolio.latentGainTotal) * 0.172
+    );
     return {
-      ...stocksMetrics,
+      ...stocksProfile,
       totalAccountGross,
       totalAccountNet,
+      totalAccountNetAt5Years,
     };
-  }, [portfolio]);
+  }, [portfolio, fiscalOverrides]);
 
   const filteredPositions = useMemo(() => {
     if (!portfolio) return [];
@@ -100,9 +120,9 @@ export default function PEAFrance() {
   const displayedAccountTotal =
     taxMode === 'net' ? fiscal.totalAccountNet : fiscal.totalAccountGross;
   const displayedStocksValue =
-    taxMode === 'net' ? fiscal.netValue : portfolio.stocksLiveTotal;
+    taxMode === 'net' ? fiscal.netValueNow : portfolio.stocksLiveTotal;
   const displayedLatentGain =
-    taxMode === 'net' ? fiscal.latentGainNet : portfolio.latentGainTotal;
+    taxMode === 'net' ? portfolio.latentGainTotal - fiscal.estimatedTaxNow : portfolio.latentGainTotal;
 
   return (
     <div className="space-y-8">
@@ -126,7 +146,7 @@ export default function PEAFrance() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-5 space-y-2">
           <div className="text-xs font-medium text-zinc-400">
-            Valeur Totale du Compte ({taxMode === 'net' ? 'Nette PS 17,2 %' : 'Brute'})
+            Valeur Totale du Compte ({taxMode === 'net' ? `Nette ${fiscal.isMature5Years ? 'PS 17,2 %' : 'PFU 30 % < 5 ans'}` : 'Brute'})
           </div>
           <div
             className={`text-2xl font-bold font-mono tabular-nums ${
@@ -136,7 +156,13 @@ export default function PEAFrance() {
             {formatEURGlobal(displayedAccountTotal)}
           </div>
           <div className="text-xs text-zinc-500 font-mono tabular-nums">
-            Réf. Patrimoine : {formatEURGlobal(portfolio.patrimoineReportedTotal || portfolio.accountTotalValue)}
+            {taxMode === 'net' && !fiscal.isMature5Years ? (
+              <span className="text-emerald-400/90">
+                À 5 ans ({fiscal.maturityLabelFr}) : {formatEURGlobal(fiscal.totalAccountNetAt5Years)} (+{formatEURGlobal(fiscal.taxSavingsAtMaturity)})
+              </span>
+            ) : (
+              <>Réf. Patrimoine : {formatEURGlobal(portfolio.patrimoineReportedTotal || portfolio.accountTotalValue)}</>
+            )}
           </div>
         </div>
 
@@ -226,12 +252,21 @@ export default function PEAFrance() {
           />
         </div>
         <div className="flex items-center justify-between text-[11px] text-zinc-500">
-          <span>Actions Euronext valorisées en temps réel</span>
+          <span>Actions Euronext valorisées en temps réel · Versements nets : {formatEURGlobal(portfolio.netExternalCashInvested || portfolio.totalInvestedActive)}</span>
           <span>
             Dividendes perçus : {formatEURGlobal(portfolio.dividendsTotal)} · Frais cumulés : {formatEURGlobal(portfolio.feesTotal)}
           </span>
         </div>
       </div>
+
+      {/* Plafond Légal 150 k€ & Cap Fiscal 5 Ans (06/2026 -> 06/2031) */}
+      <FiscalPEACard
+        accountType="PEA_FRANCE"
+        totalInvested={portfolio.netExternalCashInvested || portfolio.totalInvestedActive}
+        currentValuation={portfolio.accountTotalValue}
+        latentGain={portfolio.latentGainTotal}
+        customMaxLimit={150000}
+      />
 
       {/* Main Table Card */}
       <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl overflow-hidden">
@@ -318,9 +353,13 @@ export default function PEAFrance() {
                   </tr>
                 ) : (
                   filteredPositions.map((pos) => (
-                    <tr key={pos.id} className="hover:bg-zinc-800/30 transition-colors">
+                    <tr
+                      key={pos.id}
+                      onClick={() => setSelectedPosition(pos)}
+                      className="hover:bg-zinc-800/40 transition-colors cursor-pointer group"
+                    >
                       <td className="py-3.5 px-5">
-                        <div className="font-medium text-zinc-100">{pos.name}</div>
+                        <div className="font-medium text-zinc-100 group-hover:text-emerald-400 transition-colors">{pos.name}</div>
                         <div className="text-xs text-zinc-500 mt-0.5">
                           <span className="font-mono">{pos.ticker}</span> · {pos.sector}
                         </div>
@@ -433,6 +472,54 @@ export default function PEAFrance() {
           </div>
         )}
       </div>
+
+      <AssetDetailDrawer
+        isOpen={!!selectedPosition}
+        onClose={() => setSelectedPosition(null)}
+        totalHouseholdNetWorthEur={overviewTotal}
+        asset={
+          selectedPosition
+            ? {
+                ticker: selectedPosition.ticker,
+                name: selectedPosition.name,
+                currency: 'EUR',
+                sector: selectedPosition.sector,
+                shares: selectedPosition.shares,
+                pruEur: selectedPosition.pru,
+                currentPriceEur: selectedPosition.currentPrice,
+                totalValueEur: selectedPosition.totalValue,
+                totalInvestedEur: selectedPosition.totalInvested,
+                latentGainEur: selectedPosition.latentGain,
+                latentGainPct: selectedPosition.latentGainPercent,
+                dividendsReceivedEur: 0,
+                envelopes: [
+                  {
+                    envelope: 'PEA France (Conjoint)',
+                    shares: selectedPosition.shares,
+                    valueEur: selectedPosition.totalValue,
+                    investedEur: selectedPosition.totalInvested,
+                    gainEur: selectedPosition.latentGain,
+                    gainPct: selectedPosition.latentGainPercent,
+                  },
+                ],
+                transactions: portfolio.transactions
+                  .filter(
+                    (tx) =>
+                      tx.ticker.toUpperCase() === selectedPosition.ticker.toUpperCase() ||
+                      tx.name.toLowerCase() === selectedPosition.name.toLowerCase()
+                  )
+                  .map((tx) => ({
+                    date: tx.dateFormatted,
+                    type: tx.type,
+                    envelope: 'PEA France',
+                    quantity: tx.quantity > 0 ? tx.quantity : undefined,
+                    unitPrice: tx.unitPrice > 0 ? tx.unitPrice : undefined,
+                    totalEur: tx.totalAmount,
+                  })),
+              }
+            : null
+        }
+      />
     </div>
   );
 }

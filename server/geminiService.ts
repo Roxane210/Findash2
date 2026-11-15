@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import { getPortfolioContextForAI } from './googleSheetsService';
+import { summarizePatrimoineRows } from '../src/services/patrimoineParser';
 
 dotenv.config({ quiet: true });
 
@@ -115,15 +116,31 @@ function compactPortfolioData(portfolioData: {
   crypto?: any[];
   crowdfunding?: any[];
 }) {
-  // 1. Patrimoine global
-  const cleanPatrimoine = (portfolioData.patrimoine || [])
-    .filter((row) => row && Object.keys(row).length > 0)
-    .map((row) => {
-      const nom = row['Catégorie'] || row['Nom'] || row['Actif'] || row['Type'] || row.categorie || '';
-      const valeur = row['Montant'] || row['Valeur'] || row['Total'] || row['Valeur Actuelle €'] || row.valeur || 0;
-      const part = row['Part %'] || row['%'] || row.part || '';
-      return { categorie: nom, valeur, part };
-    });
+  // 1. Patrimoine global (avec Type exact, Bloqué/Disponible et synthèse liquidité)
+  const patrimoineSummary = summarizePatrimoineRows(portfolioData.patrimoine || []);
+  const cleanPatrimoine = patrimoineSummary.items.map((item) => ({
+    nom: item.name,
+    type: item.typeRaw,
+    categorie: item.categoryKey,
+    valeur: item.value,
+    bloque: item.isBlocked,
+    disponibilite: item.isBlocked ? 'Bloqué' : 'Disponible',
+    part_pct:
+      !item.isDebt && patrimoineSummary.grossAssets > 0
+        ? Math.round((item.absValue / patrimoineSummary.grossAssets) * 1000) / 10
+        : 0,
+  }));
+
+  const patrimoineLiquidite = {
+    actifs_bruts_eur: patrimoineSummary.grossAssets,
+    dettes_eur: patrimoineSummary.totalDebts,
+    patrimoine_net_eur: patrimoineSummary.netWorth,
+    disponible_eur: patrimoineSummary.availableTotal,
+    bloque_eur: patrimoineSummary.blockedTotal,
+    part_disponible_pct: patrimoineSummary.availableRatioPct,
+    part_bloquee_pct: patrimoineSummary.blockedRatioPct,
+    repartition_par_type: patrimoineSummary.typeBreakdown,
+  };
 
   // 2. PEA (Plan d'Épargne en Actions)
   const cleanPEA = (portfolioData.pea || [])
@@ -319,6 +336,7 @@ function compactPortfolioData(portfolioData: {
 
   return {
     patrimoine: cleanPatrimoine,
+    patrimoine_liquidite: patrimoineLiquidite,
     pea: cleanPEA,
     cto: cleanCTO,
     pea_pme: cleanPEAPME,
@@ -416,11 +434,24 @@ function generateHeuristicAnalysis(portfolioData: any): AIAnalysisResult {
   const cfTotal = crowdfunding.reduce((acc, cf) => acc + (cf.valeur_encore_investie || cf.montant_investi || 0), 0);
 
   const totalActions = totalPeaVal + totalCtoVal + totalPmeVal + totalRevVal;
+  const patLiq = compacted.patrimoine_liquidite;
+  const hasPatLiq = patLiq && patLiq.actifs_bruts_eur > 0;
+  const liqSummary = hasPatLiq
+    ? ` Liquidité : ${patLiq.disponible_eur.toLocaleString('fr-FR')} € disponibles (${patLiq.part_disponible_pct.toFixed(1)} %) vs ${patLiq.bloque_eur.toLocaleString('fr-FR')} € bloqués (${patLiq.part_bloquee_pct.toFixed(1)} %).`
+    : '';
+  const typeSummary =
+    hasPatLiq && patLiq.repartition_par_type.length > 0
+      ? ` Répartition par type (Google Sheet) : ${patLiq.repartition_par_type
+          .filter((t) => t.grossValueEur > 0)
+          .slice(0, 4)
+          .map((t) => `${t.type} ${t.sharePct.toFixed(1)}%`)
+          .join(', ')}.`
+      : '';
 
   return {
     healthScore: 84,
     riskProfile: 'Dynamique & Multi-Enveloppes',
-    executiveSummary: `Portefeuille multi-comptes diversifié totalisant environ ${totalActions.toLocaleString('fr-FR')} € d'actions et ETFs (PEA: ${totalPeaVal.toLocaleString('fr-FR')} €, CTO: ${totalCtoVal.toLocaleString('fr-FR')} €, PEA PME: ${totalPmeVal.toLocaleString('fr-FR')} €, Revolut: ${totalRevVal.toLocaleString('fr-FR')} €), complété par ${cfTotal.toLocaleString('fr-FR')} € en crowdfunding immobilier et ${cryptoTotal.toLocaleString('fr-FR')} € de crypto-actifs.`,
+    executiveSummary: `Portefeuille multi-comptes diversifié totalisant environ ${totalActions.toLocaleString('fr-FR')} € d'actions et ETFs (PEA: ${totalPeaVal.toLocaleString('fr-FR')} €, CTO: ${totalCtoVal.toLocaleString('fr-FR')} €, PEA PME: ${totalPmeVal.toLocaleString('fr-FR')} €, Revolut: ${totalRevVal.toLocaleString('fr-FR')} €), complété par ${cfTotal.toLocaleString('fr-FR')} € en crowdfunding immobilier et ${cryptoTotal.toLocaleString('fr-FR')} € de crypto-actifs.${liqSummary}`,
     keyStrengths: [
       `Excellente répartition entre véhicules fiscaux (PEA, PEA PME) et investissements mondiaux (CTO, Revolut).`,
       `Flux réguliers de dividendes cumulés sur le PEA (~${totalPeaDiv.toLocaleString('fr-FR')} €) et Revolut (~${totalRevDiv.toLocaleString('fr-FR')} €).`,
@@ -433,7 +464,7 @@ function generateHeuristicAnalysis(portfolioData: any): AIAnalysisResult {
       `Illiquidité des ${crowdfunding.length} projets de crowdfunding jusqu'aux dates d'échéances.`,
     ],
     assetAllocationAnalysis: {
-      diagnosis: `L'articulation entre PEA (Europe/France), CTO (ETFs factoriels et sectoriels), PEA PME (small caps françaises) et Revolut (Tech et dividende US) est équilibrée et cohérente.`,
+      diagnosis: `L'articulation entre PEA (Europe/France), CTO (ETFs factoriels et sectoriels), PEA PME (small caps françaises) et Revolut (Tech et dividende US) est équilibrée et cohérente.${typeSummary}${liqSummary}`,
       suggestions: `Poursuivre le réinvestissement régulier des dividendes perçus et réallouer les remboursements de crowdfunding vers les lignes actions à fort potentiel.`,
       targetAllocationText: `55% Actions (PEA, CTO, Revolut, PEA PME), 20% Crowdfunding immobilier, 15% Crypto-actifs, 10% Liquidités.`,
     },
@@ -533,16 +564,21 @@ DONNÉES DU PORTEFEUILLE (SYNTHÈSE MULTI-COMPTES CONSOLIDÉE) :
 ${JSON.stringify(compactedData, null, 2)}
 
 Instructions d'analyse :
-1. Évalue la répartition globale des actifs (Actions PEA, CTO, PEA PME, Actions Revolut, Cryptomonnaies, Crowdfunding Immobilier, Liquidités).
-2. Analyse détaillée de chaque poche d'actions :
+1. Évalue la répartition globale des actifs en t'appuyant sur \`patrimoine\` et \`patrimoine_liquidite\` : analyse chaque type de support exact (Actions, Cash, Assurance vie, Immobilier, Crypto, Crowdfunding...) ainsi que le ratio réel de liquidité **Disponible** vs **Bloqué** (issu de la colonne \`Bloqué\`).
+2. Tiens compte du cadre fiscal exact des enveloppes :
+   - **PEA Principal** : ouvert depuis > 20 ans (> 5 ans acquis), retraits/plus-values soumis aux seuls Prélèvements Sociaux (**17,2 %**).
+   - **PEA France (Conjoint)** : ouvert en **juin 2026** (< 5 ans jusqu'en **juin 2031**), soumis au **PFU 30 %** en cas de retrait anticipé avant 06/2031, puis **17,2 %** ensuite.
+   - **PEA-PME** : ouvert en **février 2023** (< 5 ans jusqu'en **février 2028**), soumis au **PFU 30 %** avant 02/2028 puis **17,2 %**.
+   - **CTO / Revolut / Crypto / Crowdfunding** : **PFU 30 %** (opportunités éventuelles de cristallisation de moins-values / Tax-Loss Harvesting sur CTO/Revolut).
+3. Analyse détaillée de chaque poche d'actions :
    - PEA : rentabilité latente, impact des dividendes, diversification, meilleures lignes et points d'attention.
    - CTO (Compte-Titres Ordinaire) : investissements en ETFs indiciels / factoriels mondiaux, performance et équilibre.
    - PEA PME : petites et moyennes capitalisations françaises, potentiel et risques.
    - Revolut (Actions & ETFs US / Internationaux) : exposition aux leaders mondiaux (Tech US, dividendes), impact devises USD.
-3. Analyse l'exposition aux cryptomonnaies : poids relatif, niveau de risque et stratégie de sécurisation.
-4. Analyse les projets de Crowdfunding : encours encore investi, taux d'intérêt contractuels et échéances.
-5. Calcule un score global de santé financière entre 0 et 100 et définis le profil d'investisseur.
-6. Fournis des recommandations concrètes et prioritaires (Haute, Moyenne, Faible) classées par catégorie (Allocation, PEA, CTO, Revolut, PEA PME, Crypto, Crowdfunding).
+4. Analyse l'exposition aux cryptomonnaies : poids relatif, niveau de risque et stratégie de sécurisation.
+5. Analyse les projets de Crowdfunding : encours encore investi, taux d'intérêt contractuels et échéances.
+6. Calcule un score global de santé financière entre 0 et 100 et définis le profil d'investisseur.
+7. Fournis des recommandations concrètes et prioritaires (Haute, Moyenne, Faible) classées par catégorie (Allocation, PEA, CTO, Revolut, PEA PME, Crypto, Crowdfunding).
 
 Réponds impérativement en français avec un ton professionnel, rigoureux, direct et bienveillant.
 `;
@@ -746,11 +782,12 @@ Lorsque l'utilisateur te pose une question ou te demande d'évaluer / comparer d
    - Indique dans quelle enveloppe fiscale l'actif s'intègre le mieux (PEA si éligible, PEA PME, CTO, Revolut, ou Crypto).
    - Évalue l'impact marginal sur le risque global, le flux de dividendes annuel prévisionnel et l'exposition aux devises (EUR vs USD).
    - Formule une recommandation claire et actionnable : Renforcer, Arbitrer, Conserver, Alléger ou Éviter, avec proposition de pondération recommandée en % du portefeuille global.
+   - Contexte fiscal des enveloppes : PEA Principal > 5 ans (PS 17,2 %, plafond versements 150 k€ atteint), PEA France Conjoint ouvert 06/2026 (< 5 ans, PFU 30 % jusqu'en 06/2031), PEA-PME ouvert 02/2023 (< 5 ans, PFU 30 % jusqu'en 02/2028, plafond 75 k€).
 
 DONNÉES DÉTAILLÉES DU PORTEFEUILLE DE L'UTILISATEUR :
 
-1. SYNTHÈSE PATRIMONIALE :
-${JSON.stringify(compacted.patrimoine, null, 2)}
+1. SYNTHÈSE PATRIMONIALE (AVEC TYPE EXACT ET DISPONIBILITÉ BLOQUÉ/DISPONIBLE) :
+${JSON.stringify({ lignes: compacted.patrimoine, bilan_liquidite_et_types: compacted.patrimoine_liquidite }, null, 2)}
 
 2. PORTEFEUILLE PEA (${compacted.pea.length} POSITIONS DÉTAILLÉES) :
 ${JSON.stringify(compacted.pea, null, 2)}
@@ -835,7 +872,7 @@ PROFIL DE RISQUE ET OBJECTIF DE L'UTILISATEUR (TRÈS STRICT) :
 - **Horizon & Objectif de vie** : Entrée proche dans la phase de retraite. Fin des investissements spéculatifs ou à forte incertitude. Recherche active de génération de REVENUS RÉGULIERS et PRÉVISIBLES (dividendes pérennes, flux de trésorerie confortables) pour compléter la pension et profiter sereinement de son patrimoine.
 
 STRUCTURE DU PORTEFEUILLE ACTUEL DE L'UTILISATEUR :
-- Synthèse globale du patrimoine : ${JSON.stringify(compacted.patrimoine, null, 2)}
+- Synthèse globale du patrimoine (avec Type exact et disponibilité Bloqué/Disponible) : ${JSON.stringify({ lignes: compacted.patrimoine, bilan_liquidite_et_types: compacted.patrimoine_liquidite }, null, 2)}
 - PEA (${compacted.pea.length} lignes) : ${JSON.stringify(compacted.pea.slice(0, 30), null, 2)}
 - CTO (${compacted.cto.length} lignes) : ${JSON.stringify(compacted.cto, null, 2)}
 - PEA PME (${compacted.pea_pme.length} lignes) : ${JSON.stringify(compacted.pea_pme, null, 2)}
@@ -862,7 +899,7 @@ Rédige une note d'analyse financière et patrimoniale exhaustive, claire, direc
 - **Rente nette générée** : Ce que rapporterait concrètement cet investissement en flux annuel / mensuel.
 
 ### 4. 🧩 Intégration dans vos Portefeuilles Actuels
-- **Enveloppe Fiscale Recommandée** : Éligibilité PEA (prioritaire pour franchise fiscale après 5 ans) vs CTO (ou Revolut).
+- **Enveloppe Fiscale Recommandée** : Éligibilité PEA Principal (> 5 ans, franchise IR déjà acquise), PEA France Conjoint (maturité 06/2031), PEA-PME (maturité 02/2028) vs CTO / Revolut (PFU 30 %).
 - **Doublon & Diversification** : Fait-elle doublon avec une de vos lignes déjà détenues (PEA, CTO, Revolut) ? Améliore-t-elle la stabilité globale ?
 
 ### 5. 🌟 Alternatives Recommandées (Même secteur / Même taille, Mieux Adaptées Retraite)

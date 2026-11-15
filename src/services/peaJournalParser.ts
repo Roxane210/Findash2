@@ -48,6 +48,7 @@ export interface ReconstructedPEAPortfolio {
   transactions: ReconstructedTransaction[];
   stocksLiveTotal: number;
   totalInvestedActive: number;
+  netExternalCashInvested: number;
   latentGainTotal: number;
   latentGainPercent: number;
   realizedGainTotal: number;
@@ -60,7 +61,7 @@ export interface ReconstructedPEAPortfolio {
   accountTotalValue: number;
 }
 
-function normalizeFrenchTickerForYahoo(rawTicker: string): { canonicalId: string; quoteSymbol: string } {
+export function normalizeFrenchTickerForYahoo(rawTicker: string): { canonicalId: string; quoteSymbol: string } {
   const trimmed = String(rawTicker || '').trim().toUpperCase();
   if (!trimmed) return { canonicalId: '', quoteSymbol: '' };
 
@@ -92,32 +93,31 @@ function normalizeFrenchTickerForYahoo(rawTicker: string): { canonicalId: string
   return { canonicalId: trimmed, quoteSymbol: trimmed };
 }
 
-/**
- * Reconstruit intégralement le portefeuille d'un compte enfant (PEA_Cassio ou PEA_Orphee)
- * à partir du journal brut de transactions (Symbole "EPA:XXX Nom", dates FR en toutes lettres,
- * actions gratuites à 0 € diluant le PRU, ventes partielles/totales et cours Euronext live).
- */
-export async function loadChildPEAPortfolio(
-  sheetName: 'PEA_Cassio' | 'PEA_Orphee',
-  forceRefresh = false
-): Promise<ReconstructedPEAPortfolio> {
+interface RawPosAcc {
+  canonicalId: string;
+  quoteSymbol: string;
+  name: string;
+  shares: number;
+  bonusShares: number;
+  totalCost: number;
+  lastKnownPrice: number;
+  realizedGain: number;
+  dividendsReceived: number;
+  feesPaid: number;
+}
+
+interface ChildParsedState {
+  sheetName: 'PEA_Cassio' | 'PEA_Orphee';
+  ownerLabel: string;
+  rawPositions: RawPosAcc[];
+  transactions: ReconstructedTransaction[];
+  cashflows: CashflowEntry[];
+  netExternalCashInvested: number;
+}
+
+function parseChildPeaState(rows: any[], sheetName: 'PEA_Cassio' | 'PEA_Orphee'): ChildParsedState {
   const ownerLabel = sheetName === 'PEA_Cassio' ? 'PEA Cassio' : 'PEA Orphée';
-  const rows = await fetchSheetData(sheetName, 4, forceRefresh);
-
-  interface PosAcc {
-    canonicalId: string;
-    quoteSymbol: string;
-    name: string;
-    shares: number;
-    bonusShares: number;
-    totalCost: number;
-    lastKnownPrice: number;
-    realizedGain: number;
-    dividendsReceived: number;
-    feesPaid: number;
-  }
-
-  const posMap = new Map<string, PosAcc>();
+  const posMap = new Map<string, RawPosAcc>();
   const parsedTxs: Array<{
     rawIndex: number;
     dateObj: ReturnType<typeof parseFinancialDate>;
@@ -130,7 +130,7 @@ export async function loadChildPEAPortfolio(
     rawTotal: number | null;
   }> = [];
 
-  rows.forEach((r: any, idx: number) => {
+  (rows || []).forEach((r: any, idx: number) => {
     const rawSymbole = String(r['Symbole'] || r['Ticker'] || '').trim();
     if (!rawSymbole || rawSymbole.toLowerCase().includes('chargement')) return;
 
@@ -169,11 +169,11 @@ export async function loadChildPEAPortfolio(
     });
   });
 
-  // Tri chronologique strict pour calcul exact du PRU et des ventes partielles
   parsedTxs.sort((a, b) => a.dateObj.timestamp - b.dateObj.timestamp || a.rawIndex - b.rawIndex);
 
   const transactions: ReconstructedTransaction[] = [];
   const cashflows: CashflowEntry[] = [];
+  let netBuys = 0;
 
   for (const tx of parsedTxs) {
     let acc = posMap.get(tx.canonicalId);
@@ -247,7 +247,6 @@ export async function loadChildPEAPortfolio(
         totalAmount: proceeds,
       });
     } else {
-      // Achat ou attribution d'action gratuite (ex: Air Liquide avec Cours vide et Total vide)
       const isFreeBonusShare =
         tx.qty > 0 && tx.unitPrice === 0 && (tx.rawTotal === null || Math.abs(tx.rawTotal) === 0);
       const costAdded = isFreeBonusShare
@@ -262,6 +261,7 @@ export async function loadChildPEAPortfolio(
         acc.bonusShares += tx.qty;
       }
       if (costAdded > 0) {
+        netBuys += costAdded;
         cashflows.push({ date: tx.dateObj.timestamp, amount: -costAdded });
       }
 
@@ -281,59 +281,73 @@ export async function loadChildPEAPortfolio(
     }
   }
 
-  return finalizeReconstructedPortfolio(
+  return {
     sheetName,
     ownerLabel,
-    Array.from(posMap.values()),
+    rawPositions: Array.from(posMap.values()),
     transactions,
     cashflows,
-    0
+    netExternalCashInvested: Math.max(0, netBuys),
+  };
+}
+
+/**
+ * Fonction pure synchrone : reconstruit un compte PEA enfant (PEA_Cassio / PEA_Orphee)
+ * à partir des lignes brutes et d'un dictionnaire de cours live (compatible Frontend & Backend).
+ */
+export function reconstructChildPeaFromRows(
+  rows: any[],
+  sheetName: 'PEA_Cassio' | 'PEA_Orphee',
+  quotesMap: Record<string, StockQuote> = {}
+): ReconstructedPEAPortfolio {
+  const parsed = parseChildPeaState(rows, sheetName);
+  return buildPortfolioSnapshotSync(
+    parsed.sheetName,
+    parsed.ownerLabel,
+    parsed.rawPositions,
+    parsed.transactions,
+    parsed.cashflows,
+    0,
+    parsed.netExternalCashInvested,
+    quotesMap
   );
 }
 
 /**
- * Reconstruit intégralement le portefeuille PEA_France (épouse) depuis son journal d'opérations
- * et réconcilie automatiquement les liquidités avec la ligne "PEA France" de l'onglet Patrimoine.
+ * Reconstruit intégralement le portefeuille d'un compte enfant (PEA_Cassio ou PEA_Orphee)
+ * à partir du journal brut de transactions + récupération des cours Euronext live.
  */
-export async function loadPEAFrancePortfolio(
-  patrimoineOverride?: number,
+export async function loadChildPEAPortfolio(
+  sheetName: 'PEA_Cassio' | 'PEA_Orphee',
   forceRefresh = false
 ): Promise<ReconstructedPEAPortfolio> {
-  const [rows, patrimoineRows] = await Promise.all([
-    fetchSheetData('PEA_France', 4, forceRefresh),
-    patrimoineOverride !== undefined
-      ? Promise.resolve([])
-      : fetchSheetData('Patrimoine', 4, forceRefresh).catch(() => []),
-  ]);
+  const rows = await fetchSheetData(sheetName, 4, forceRefresh);
+  const parsed = parseChildPeaState(rows, sheetName);
+  const activeSymbols = parsed.rawPositions.filter((p) => p.shares > 0.0001).map((p) => p.quoteSymbol);
+  const liveQuotes: Record<string, StockQuote> =
+    activeSymbols.length > 0 ? await fetchStockQuotes(activeSymbols).catch(() => ({})) : {};
 
-  let patrimoineReportedTotal = patrimoineOverride ?? 0;
-  if (patrimoineOverride === undefined && patrimoineRows.length > 0) {
-    const match = patrimoineRows.find((r: any) => {
-      const nom = String(r['Nom'] || r['Actif'] || '').trim().toLowerCase();
-      return nom === 'pea france' || nom === 'pea_france' || nom.includes('pea france');
-    });
-    if (match) {
-      const val = parseNumericString(match['Valeur']);
-      if (typeof val === 'number' && val > 0) {
-        patrimoineReportedTotal = val;
-      }
-    }
-  }
+  return buildPortfolioSnapshotSync(
+    parsed.sheetName,
+    parsed.ownerLabel,
+    parsed.rawPositions,
+    parsed.transactions,
+    parsed.cashflows,
+    0,
+    parsed.netExternalCashInvested,
+    liveQuotes
+  );
+}
 
-  interface PosAcc {
-    canonicalId: string;
-    quoteSymbol: string;
-    name: string;
-    shares: number;
-    bonusShares: number;
-    totalCost: number;
-    lastKnownPrice: number;
-    realizedGain: number;
-    dividendsReceived: number;
-    feesPaid: number;
-  }
+interface PeaFranceParsedState {
+  rawPositions: RawPosAcc[];
+  transactions: ReconstructedTransaction[];
+  cashflows: CashflowEntry[];
+  netExternalCashInvested: number;
+}
 
-  const posMap = new Map<string, PosAcc>();
+function parsePeaFranceState(rows: any[]): PeaFranceParsedState {
+  const posMap = new Map<string, RawPosAcc>();
   const parsedTxs: Array<{
     rawIndex: number;
     dateObj: ReturnType<typeof parseFinancialDate>;
@@ -349,9 +363,8 @@ export async function loadPEAFrancePortfolio(
     totalCostCol: number | null;
   }> = [];
 
-  rows.forEach((r: any, idx: number) => {
+  (rows || []).forEach((r: any, idx: number) => {
     const rawTicker = String(r['Ticker'] ?? r['Symbole'] ?? '').trim();
-    // Ignorer les lignes de formules pré-remplies sans ticker (ex: lignes 6 à 60 avec "0,00€")
     if (!rawTicker || rawTicker === '0' || rawTicker.includes('0,00') || rawTicker.toLowerCase().includes('chargement')) {
       return;
     }
@@ -403,6 +416,7 @@ export async function loadPEAFrancePortfolio(
 
   const transactions: ReconstructedTransaction[] = [];
   const cashflows: CashflowEntry[] = [];
+  let netBuys = 0;
 
   for (const tx of parsedTxs) {
     let acc = posMap.get(tx.canonicalId);
@@ -477,7 +491,6 @@ export async function loadPEAFrancePortfolio(
         totalAmount: proceeds,
       });
     } else {
-      // Buy / Achat / Action gratuite
       const isFreeBonus =
         tx.qty > 0 &&
         tx.unitPrice === 0 &&
@@ -501,6 +514,7 @@ export async function loadPEAFrancePortfolio(
         cashflows.push({ date: tx.dateObj.timestamp, amount: tx.totalDividende });
       }
       if (costAdded > 0) {
+        netBuys += costAdded;
         cashflows.push({ date: tx.dateObj.timestamp, amount: -costAdded });
       }
 
@@ -520,39 +534,92 @@ export async function loadPEAFrancePortfolio(
     }
   }
 
-  return finalizeReconstructedPortfolio(
-    'PEA_France',
-    'PEA France (Conjoint)',
-    Array.from(posMap.values()),
+  return {
+    rawPositions: Array.from(posMap.values()),
     transactions,
     cashflows,
-    patrimoineReportedTotal
+    netExternalCashInvested: Math.max(0, netBuys),
+  };
+}
+
+/**
+ * Fonction pure synchrone : reconstruit le portefeuille PEA_France (Conjoint)
+ * à partir des lignes brutes, du total Patrimoine["PEA France"] et des cours live.
+ */
+export function reconstructPeaFranceFromRows(
+  rows: any[],
+  patrimoineReportedTotal = 0,
+  quotesMap: Record<string, StockQuote> = {}
+): ReconstructedPEAPortfolio {
+  const parsed = parsePeaFranceState(rows);
+  return buildPortfolioSnapshotSync(
+    'PEA_France',
+    'PEA France (Conjoint)',
+    parsed.rawPositions,
+    parsed.transactions,
+    parsed.cashflows,
+    patrimoineReportedTotal,
+    parsed.netExternalCashInvested,
+    quotesMap
   );
 }
 
-async function finalizeReconstructedPortfolio(
-  sheetName: 'PEA_Cassio' | 'PEA_Orphee' | 'PEA_France',
-  ownerLabel: string,
-  rawPositions: Array<{
-    canonicalId: string;
-    quoteSymbol: string;
-    name: string;
-    shares: number;
-    bonusShares: number;
-    totalCost: number;
-    lastKnownPrice: number;
-    realizedGain: number;
-    dividendsReceived: number;
-    feesPaid: number;
-  }>,
-  transactions: ReconstructedTransaction[],
-  cashflows: CashflowEntry[],
-  patrimoineReportedTotal: number
+/**
+ * Reconstruit intégralement le portefeuille PEA_France (épouse) depuis son journal d'opérations
+ * et réconcilie automatiquement les liquidités avec la ligne "PEA France" de l'onglet Patrimoine.
+ */
+export async function loadPEAFrancePortfolio(
+  patrimoineOverride?: number,
+  forceRefresh = false
 ): Promise<ReconstructedPEAPortfolio> {
-  const activeSymbols = rawPositions.filter((p) => p.shares > 0.0001).map((p) => p.quoteSymbol);
+  const [rows, patrimoineRows] = await Promise.all([
+    fetchSheetData('PEA_France', 4, forceRefresh),
+    patrimoineOverride !== undefined
+      ? Promise.resolve([])
+      : fetchSheetData('Patrimoine', 4, forceRefresh).catch(() => []),
+  ]);
+
+  let patrimoineReportedTotal = patrimoineOverride ?? 0;
+  if (patrimoineOverride === undefined && patrimoineRows.length > 0) {
+    const match = patrimoineRows.find((r: any) => {
+      const nom = String(r['Nom'] || r['Actif'] || '').trim().toLowerCase();
+      return nom === 'pea france' || nom === 'pea_france' || nom.includes('pea france');
+    });
+    if (match) {
+      const val = parseNumericString(match['Valeur']);
+      if (typeof val === 'number' && val > 0) {
+        patrimoineReportedTotal = val;
+      }
+    }
+  }
+
+  const parsed = parsePeaFranceState(rows);
+  const activeSymbols = parsed.rawPositions.filter((p) => p.shares > 0.0001).map((p) => p.quoteSymbol);
   const liveQuotes: Record<string, StockQuote> =
     activeSymbols.length > 0 ? await fetchStockQuotes(activeSymbols).catch(() => ({})) : {};
 
+  return buildPortfolioSnapshotSync(
+    'PEA_France',
+    'PEA France (Conjoint)',
+    parsed.rawPositions,
+    parsed.transactions,
+    parsed.cashflows,
+    patrimoineReportedTotal,
+    parsed.netExternalCashInvested,
+    liveQuotes
+  );
+}
+
+function buildPortfolioSnapshotSync(
+  sheetName: 'PEA_Cassio' | 'PEA_Orphee' | 'PEA_France',
+  ownerLabel: string,
+  rawPositions: RawPosAcc[],
+  transactions: ReconstructedTransaction[],
+  cashflows: CashflowEntry[],
+  patrimoineReportedTotal: number,
+  netExternalCashInvested: number,
+  liveQuotes: Record<string, StockQuote>
+): ReconstructedPEAPortfolio {
   const activePositions: ReconstructedPosition[] = [];
   const closedPositions: ReconstructedPosition[] = [];
 
@@ -567,7 +634,8 @@ async function finalizeReconstructedPortfolio(
     dividendsTotal += p.dividendsReceived;
     feesTotal += p.feesPaid;
 
-    const quote = liveQuotes[p.quoteSymbol] || liveQuotes[p.canonicalId];
+    const shortCode = p.canonicalId.replace(/^(EPA|AMS|BIT|ETR):/, '');
+    const quote = liveQuotes[p.quoteSymbol] || liveQuotes[p.canonicalId] || liveQuotes[shortCode];
     const pru = p.shares > 0 ? p.totalCost / p.shares : 0;
     const currentPrice = quote && quote.price > 0 ? quote.price : p.lastKnownPrice || pru;
     const dayChangePercent = quote ? quote.changePercent : 0;
@@ -642,7 +710,6 @@ async function finalizeReconstructedPortfolio(
   const latentGainTotal = stocksLiveTotal - totalInvestedActive;
   const latentGainPercent = totalInvestedActive > 0 ? (latentGainTotal / totalInvestedActive) * 100 : 0;
 
-  // Terminal valuation cashflow for XIRR
   const xirrFlows: CashflowEntry[] = [...cashflows];
   if (stocksLiveTotal > 0) {
     xirrFlows.push({ date: Date.now(), amount: stocksLiveTotal });
@@ -654,7 +721,6 @@ async function finalizeReconstructedPortfolio(
   const accountTotalValue =
     patrimoineReportedTotal > 0 ? Math.max(patrimoineReportedTotal, stocksLiveTotal) : stocksLiveTotal;
 
-  // Sort transactions most-recent first for UI display
   const sortedTransactions = [...transactions].sort((a, b) => b.timestamp - a.timestamp);
 
   return {
@@ -665,6 +731,7 @@ async function finalizeReconstructedPortfolio(
     transactions: sortedTransactions,
     stocksLiveTotal,
     totalInvestedActive,
+    netExternalCashInvested: Math.max(netExternalCashInvested, totalInvestedActive + estimatedCash),
     latentGainTotal,
     latentGainPercent,
     realizedGainTotal,

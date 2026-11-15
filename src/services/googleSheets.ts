@@ -1,6 +1,9 @@
 import Papa from 'papaparse';
 import { getAccessToken } from './googleAuth';
 import { apiFetch } from './appAuth';
+import { parsePatrimoineBlocked, resolvePatrimoineType } from './patrimoineParser';
+
+export { apiFetch };
 
 // Default private Google Sheet ID (used when authenticated via OAuth if backend Service Account is not configured)
 export const PRIVATE_MASTER_SHEET_ID = '1_lDxzDdHzklbWzuOyTNqdv4bu-M51XNIvzZBNqr9RzU';
@@ -485,12 +488,12 @@ async function fetchPatrimoineDetailFallback(): Promise<any[]> {
     parsed.forEach((r) => {
       const nom = String(r['Nom'] || '').trim();
       const val = typeof r['Valeur'] === 'number' ? r['Valeur'] : parseNumericString(r['Valeur']);
-      if (nom && !nom.includes('Chargement') && typeof val === 'number' && val > 0) {
+      if (nom && !nom.includes('Chargement') && typeof val === 'number' && !isNaN(val) && val !== 0) {
         latestByNom.set(nom, {
           Nom: nom,
           Valeur: val,
-          'Bloqué': r['Bloqué'] === true || String(r['Bloqué']).toUpperCase() === 'TRUE',
-          Type: String(r['Type'] || 'Autre').trim(),
+          'Bloqué': parsePatrimoineBlocked(r),
+          Type: resolvePatrimoineType(r),
           Date_Enregistrement: r['Date_Enregistrement'],
         });
       }
@@ -503,18 +506,39 @@ async function fetchPatrimoineDetailFallback(): Promise<any[]> {
   }
 }
 
-export async function checkServiceAccountStatus(): Promise<{
+export interface BackendAutomationStatus {
   isConfigured: boolean;
   clientEmail: string | null;
   spreadsheetId: string | null;
   availableTabs?: string[];
   lastSyncedAt?: string;
-}> {
+  agentApiEnabled?: boolean;
+  cron?: {
+    enabled: boolean;
+    schedule: string;
+    isRunning: boolean;
+    lastRunAt: string | null;
+    lastResult: string | null;
+  };
+  webhook?: {
+    configured: boolean;
+    overdueAlertEnabled: boolean;
+    targetHost: string | null;
+  };
+}
+
+export async function checkServiceAccountStatus(): Promise<BackendAutomationStatus> {
   try {
     const res = await apiFetch('/api/sheets-status');
     if (!res.ok) return { isConfigured: false, clientEmail: null, spreadsheetId: null };
     const json = await res.json();
-    return json.status || { isConfigured: false, clientEmail: null, spreadsheetId: null };
+    const base = json.status || { isConfigured: false, clientEmail: null, spreadsheetId: null };
+    return {
+      ...base,
+      agentApiEnabled: json.agentApiEnabled,
+      cron: json.cron,
+      webhook: json.webhook,
+    };
   } catch (e) {
     return { isConfigured: false, clientEmail: null, spreadsheetId: null };
   }
@@ -983,3 +1007,129 @@ export const fetchSheetData = async (
   inFlightRequests.set(inflightKey, reqPromise);
   return reqPromise;
 };
+
+/**
+ * Récupère plusieurs onglets Google Sheets en un seul appel réseau (/api/sheets-batch)
+ * et alimente le cache client mémoire pour accélérer les navigations suivantes.
+ */
+export const fetchMultipleSheetsData = async (
+  sheetNames: string[],
+  forceRefresh = false
+): Promise<Record<string, any[]>> => {
+  const result: Record<string, any[]> = {};
+  const uniqueNames = Array.from(new Set(sheetNames.map((n) => String(n || '').trim()).filter(Boolean)));
+  if (uniqueNames.length === 0) return result;
+
+  const missing: string[] = [];
+  const now = Date.now();
+
+  if (!forceRefresh) {
+    for (const name of uniqueNames) {
+      if (clientMemoryCache.has(name)) {
+        const entry = clientMemoryCache.get(name)!;
+        if (now - entry.timestamp < CLIENT_SWR_TTL_MS) {
+          result[name] = entry.data;
+          continue;
+        }
+      }
+      missing.push(name);
+    }
+  } else {
+    missing.push(...uniqueNames);
+  }
+
+  if (missing.length === 0) {
+    return result;
+  }
+
+  let oauthToken: string | null = null;
+  try {
+    oauthToken = await getAccessToken();
+  } catch {
+    oauthToken = null;
+  }
+
+  try {
+    const headers: Record<string, string> = {};
+    if (oauthToken) {
+      headers['X-Google-Access-Token'] = oauthToken;
+    }
+    const refreshParam = forceRefresh ? '&refresh=true' : '';
+    const namesParam = encodeURIComponent(missing.join(','));
+    const res = await apiFetch(`/api/sheets-batch?names=${namesParam}&_t=${Date.now()}${refreshParam}`, {
+      headers,
+    });
+
+    if (res.status === 401) {
+      throw new Error('AUTH_REQUIRED');
+    }
+
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.sheets && typeof json.sheets === 'object') {
+        const stillMissing: string[] = [];
+
+        for (const name of missing) {
+          const entry = json.sheets[name];
+          if (entry && Array.isArray(entry.data) && entry.source !== 'unconfigured') {
+            const sanitized = entry.data.map((row: any) => {
+              const cleanObj: any = {};
+              for (const k in row) {
+                const ck = k.trim();
+                if (!ck) continue;
+                cleanObj[ck] = parseNumericString(row[k]);
+              }
+              return cleanObj;
+            });
+
+            if (name === 'Patrimoine') {
+              const valid = sanitized.filter((r: any) => {
+                const nom = String(r['Nom'] || r['Actif'] || '');
+                const val = typeof r['Valeur'] === 'number' ? r['Valeur'] : parseNumericString(r['Valeur']);
+                return nom && !nom.includes('Chargement') && typeof val === 'number' && val > 0;
+              });
+              if (valid.length > 0) {
+                clientMemoryCache.set(name, { data: valid, timestamp: Date.now() });
+                result[name] = valid;
+              } else {
+                stillMissing.push(name);
+              }
+            } else {
+              clientMemoryCache.set(name, { data: sanitized, timestamp: Date.now() });
+              result[name] = sanitized;
+            }
+          } else {
+            stillMissing.push(name);
+          }
+        }
+
+        if (stillMissing.length < missing.length) {
+          lastGlobalSyncDate = new Date();
+        }
+
+        if (stillMissing.length > 0) {
+          await Promise.all(
+            stillMissing.map(async (name) => {
+              result[name] = await fetchSheetData(name, 4, forceRefresh).catch(() => []);
+            })
+          );
+        }
+        return result;
+      }
+    }
+  } catch (err: any) {
+    if (err?.message === 'AUTH_REQUIRED') {
+      throw err;
+    }
+  }
+
+  // Fallback to individual calls if batch route is unavailable
+  await Promise.all(
+    missing.map(async (name) => {
+      result[name] = await fetchSheetData(name, 4, forceRefresh).catch(() => []);
+    })
+  );
+
+  return result;
+};
+

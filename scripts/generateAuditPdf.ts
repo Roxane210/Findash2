@@ -185,7 +185,7 @@ function drawCoverPage(doc: PDFKit.PDFDocument): void {
     .font(FONT_MONO_BOLD)
     .fontSize(9.5)
     .fillColor('#34D399')
-    .text('FINDASH · APPLI-PATRIMOINE · VERSION 3.2.0', MARGIN_X, 56);
+    .text('FINDASH · APPLI-PATRIMOINE · VERSION 3.3.0', MARGIN_X, 56);
 
   doc
     .font(FONT_BOLD)
@@ -217,7 +217,7 @@ function drawCoverPage(doc: PDFKit.PDFDocument): void {
     ['Périmètre audité', '16 références d’onglets, 15 modules UI, écriture Snapshot, IA Gemini & API Agent NAS'],
     ['Angle d’analyse', 'Mixte : cohérence comptable/fiscale + architecture logicielle & sécurité'],
     ['Confidentialité', 'Structure, colonnes, GIDs de référence et formules uniquement (zéro donnée privée)'],
-    ['Date d’édition', '14 novembre 2026'],
+    ["Date d’édition", '15 novembre 2026'],
     ['Format compagnon', 'docs/AUDIT_GOOGLE_SHEETS_FINDASH.md (source Markdown synchronisée)'],
   ];
 
@@ -269,7 +269,7 @@ function drawCoverPage(doc: PDFKit.PDFDocument): void {
     .fontSize(8.5)
     .fillColor(COLORS.muted)
     .text(
-      'Note d’audit : toutes les règles décrites dans ce dossier sont vérifiées directement sur le code source serveur et client de FinDash v3.2.0.',
+      'Note d’audit : toutes les règles décrites dans ce dossier sont vérifiées directement sur le code source serveur et client de FinDash v3.3.0.',
       MARGIN_X,
       748,
       { width: CONTENT_WIDTH, lineBreak: false }
@@ -426,7 +426,7 @@ function buildAuditPdf(): Promise<void> {
     },
     bufferPages: true,
     info: {
-      Title: "Dossier d'Audit Google Sheets — FinDash v3.2.0",
+      Title: "Dossier d'Audit Google Sheets — FinDash v3.3.0",
       Author: 'FinDash / Appli-Patrimoine',
       Subject: 'Audit comptable et technique des 16 onglets Google Sheets',
     },
@@ -592,7 +592,7 @@ function buildAuditPdf(): Promise<void> {
       .font(FONT_REGULAR)
       .fontSize(7.8)
       .fillColor(COLORS.muted)
-      .text("FinDash v3.2.0 — Dossier d'Audit Comptable & Technique (Google Sheets)", MARGIN_X, 24, {
+      .text("FinDash v3.3.0 — Dossier d'Audit Comptable & Technique (Google Sheets)", MARGIN_X, 24, {
         width: CONTENT_WIDTH - 130,
         lineBreak: false,
       });

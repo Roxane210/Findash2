@@ -12,7 +12,11 @@ import {
   ReconstructedPEAPortfolio,
   ReconstructedPosition,
 } from '../services/peaJournalParser';
-import { computeNetFiscalMetrics } from '../services/financeAnalytics';
+import {
+  computeEnvelopeFiscalProfile,
+  loadEnvelopeFiscalOverrides,
+  EnvelopeFiscalOverridesMap,
+} from '../services/financeAnalytics';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
@@ -28,6 +32,13 @@ export default function PEAEnfants() {
   const [scope, setScope] = useState<ActiveScope>('compare');
   const [subView, setSubView] = useState<'positions' | 'transactions'>('positions');
   const [searchQuery, setSearchQuery] = useState('');
+  const [fiscalOverrides, setFiscalOverrides] = useState<EnvelopeFiscalOverridesMap>(() => loadEnvelopeFiscalOverrides());
+
+  useEffect(() => {
+    const onFiscalUpdate = () => setFiscalOverrides(loadEnvelopeFiscalOverrides());
+    window.addEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+    return () => window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdate);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -97,19 +108,41 @@ export default function PEAEnfants() {
     return <DashboardPageSkeleton rows={6} />;
   }
 
-  const renderChildSummaryCard = (pf: ReconstructedPEAPortfolio | null, label: string) => {
+  const renderChildSummaryCard = (
+    pf: ReconstructedPEAPortfolio | null,
+    label: string,
+    fiscalKey: 'PEA_CASSIO' | 'PEA_ORPHEE'
+  ) => {
     if (!pf) return null;
-    const netMetrics = computeNetFiscalMetrics(pf.stocksLiveTotal, pf.latentGainTotal, 'PEA');
-    const displayVal = taxMode === 'net' ? netMetrics.netValue : pf.stocksLiveTotal;
-    const displayGain = taxMode === 'net' ? netMetrics.latentGainNet : pf.latentGainTotal;
+    const fiscalProfile = computeEnvelopeFiscalProfile(
+      fiscalKey,
+      pf.stocksLiveTotal,
+      pf.latentGainTotal,
+      fiscalOverrides
+    );
+    const displayVal = taxMode === 'net' ? fiscalProfile.netValueNow : pf.stocksLiveTotal;
+    const displayGain = taxMode === 'net' ? pf.latentGainTotal - fiscalProfile.estimatedTaxNow : pf.latentGainTotal;
     const bonusCount = pf.positions.reduce((acc, p) => acc + p.bonusShares, 0);
 
     return (
       <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-6 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="text-xs font-medium text-zinc-400">Portefeuille Actions</div>
-            <h2 className="text-lg font-semibold text-zinc-100 mt-0.5">{label}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-zinc-400">Portefeuille Actions</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                  fiscalProfile.isMature5Years
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                    : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                }`}
+              >
+                {fiscalProfile.isMature5Years
+                  ? `PS 17,2 % acquis`
+                  : `PFU 30 % (< 5 ans) · Cap 5 ans : ${fiscalProfile.maturityLabelFr}`}
+              </span>
+            </div>
+            <h2 className="text-lg font-semibold text-zinc-100 mt-1">{label}</h2>
           </div>
           <div className="text-right">
             <div className="text-2xl font-bold font-mono tabular-nums text-zinc-100">
@@ -118,6 +151,11 @@ export default function PEAEnfants() {
             <div className="text-xs text-zinc-500 font-mono tabular-nums">
               Investi : {formatEURGlobal(pf.totalInvestedActive)}
             </div>
+            {!fiscalProfile.isMature5Years && fiscalProfile.taxSavingsAtMaturity > 0 && (
+              <div className="text-[11px] font-mono tabular-nums text-emerald-400/90 mt-0.5">
+                Gain fiscal à 5 ans : +{formatEURGlobal(fiscalProfile.taxSavingsAtMaturity)}
+              </div>
+            )}
           </div>
         </div>
 
@@ -232,8 +270,8 @@ export default function PEAEnfants() {
 
       {/* Summary Cards */}
       <div className={`grid grid-cols-1 ${scope === 'compare' ? 'lg:grid-cols-2' : ''} gap-5`}>
-        {(scope === 'compare' || scope === 'cassio') && renderChildSummaryCard(cassio, 'PEA Cassio')}
-        {(scope === 'compare' || scope === 'orphee') && renderChildSummaryCard(orphee, 'PEA Orphée')}
+        {(scope === 'compare' || scope === 'cassio') && renderChildSummaryCard(cassio, 'PEA Cassio', 'PEA_CASSIO')}
+        {(scope === 'compare' || scope === 'orphee') && renderChildSummaryCard(orphee, 'PEA Orphée', 'PEA_ORPHEE')}
       </div>
 
       {/* Positions & Transactions Table */}

@@ -437,6 +437,120 @@ export async function getBackendSheetData(
 }
 
 /**
+ * Fetches multiple Google Sheet tabs in a single values:batchGet API call (with per-tab memory cache
+ * and graceful fallback to individual fetch when Service Account / OAuth fails).
+ */
+export async function getBackendBatchSheetsData(
+  sheetNames: string[],
+  forceRefresh = false,
+  oauthAccessToken?: string
+): Promise<Record<string, { data: any[]; source: SheetDataSource; requiresAuth?: boolean }>> {
+  const results: Record<string, { data: any[]; source: SheetDataSource; requiresAuth?: boolean }> = {};
+  const uniqueNames = Array.from(new Set(sheetNames.map((n) => String(n || '').trim()).filter(Boolean)));
+  if (uniqueNames.length === 0) return results;
+
+  const now = Date.now();
+  const missing: Array<{ requested: string; resolved: string }> = [];
+
+  for (const name of uniqueNames) {
+    const resolved = SHEET_ALIASES[name] || name;
+    const cacheKey = `sheet_${resolved}`;
+    if (!forceRefresh && memoryCache.has(cacheKey)) {
+      const cached = memoryCache.get(cacheKey)!;
+      if (now - cached.timestamp < CACHE_TTL_MS && cached.source !== 'unconfigured') {
+        results[name] = { data: cached.data, source: cached.source };
+        continue;
+      }
+    }
+    missing.push({ requested: name, resolved });
+  }
+
+  if (missing.length === 0) {
+    return results;
+  }
+
+  const creds = getServiceAccountCredentials();
+  const spreadsheetId = process.env.GOOGLE_SHEET_ID || process.env.SPREADSHEET_ID || DEFAULT_SPREADSHEET_ID;
+
+  let accessToken: string | null = null;
+  let tokenSource: SheetDataSource = 'unconfigured';
+
+  if (creds?.client_email && creds?.private_key && spreadsheetId && !spreadsheetId.startsWith('2PACX-')) {
+    try {
+      const jwt = new JWT({
+        email: creds.client_email,
+        key: creds.private_key,
+        scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
+      });
+      const tokenResponse = await jwt.getAccessToken();
+      if (tokenResponse?.token) {
+        accessToken = tokenResponse.token;
+        tokenSource = 'service_account';
+      }
+    } catch (err: any) {
+      console.warn('[GoogleSheetsService] Batch JWT error:', err?.message || err);
+    }
+  }
+
+  if (!accessToken && oauthAccessToken && spreadsheetId && !spreadsheetId.startsWith('2PACX-')) {
+    accessToken = oauthAccessToken;
+    tokenSource = 'google_oauth';
+  }
+
+  if (accessToken && spreadsheetId && !spreadsheetId.startsWith('2PACX-')) {
+    try {
+      const params = new URLSearchParams();
+      params.set('valueRenderOption', 'FORMATTED_VALUE');
+      for (const m of missing) {
+        params.append('ranges', `'${m.resolved.replace(/'/g, "''")}'!A1:ZZ5000`);
+      }
+
+      const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${params.toString()}`;
+      const response = await fetch(url, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+        },
+      });
+
+      if (response.ok) {
+        const json = await response.json();
+        const valueRanges: Array<{ range?: string; values?: any[][] }> = json?.valueRanges || [];
+        if (valueRanges.length === missing.length) {
+          missing.forEach((m, idx) => {
+            const vr = valueRanges[idx];
+            const rows = convertValuesToObjects(vr?.values || []);
+            memoryCache.set(`sheet_${m.resolved}`, { timestamp: now, data: rows, source: tokenSource });
+            results[m.requested] = { data: rows, source: tokenSource };
+          });
+          lastBackendSyncIso = new Date(now).toISOString();
+          return results;
+        }
+      } else {
+        const errText = await response.text().catch(() => '');
+        console.warn(`[GoogleSheetsService] batchGet HTTP ${response.status}: ${errText.slice(0, 200)}`);
+      }
+    } catch (err: any) {
+      console.warn('[GoogleSheetsService] batchGet failed, falling back to parallel single fetches:', err?.message || err);
+    }
+  }
+
+  // Fallback gracefully per missing sheet (handles optional legacy tabs or CSV fallback)
+  await Promise.all(
+    missing.map(async (m) => {
+      try {
+        const single = await getBackendSheetData(m.requested, forceRefresh, oauthAccessToken);
+        results[m.requested] = single;
+      } catch {
+        results[m.requested] = { data: [], source: 'unconfigured', requiresAuth: true };
+      }
+    })
+  );
+
+  return results;
+}
+
+/**
  * Append rows to a target tab ('Historique' or 'Historique_Tableau') via Service Account with Editor permission.
  */
 export async function appendBackendSheetRows(

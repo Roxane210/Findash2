@@ -1,5 +1,6 @@
 import { fetchSheetData } from './googleSheets';
-import { REVOLUT_METADATA } from '../data/revolutMetadata';
+import { parseRevolutPortfolio } from './revolutParser';
+import { summarizePatrimoineRows } from './patrimoineParser';
 import { apiFetch } from './appAuth';
 
 export interface AIAnalysisResult {
@@ -192,83 +193,29 @@ export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
       };
     });
 
-  // 4. Clean Revolut (Actions & ETFs): aggregate transaction history into current holdings
-  const posMap: Record<string, any> = {};
-  revolutRaw.forEach((r: any) => {
-    const ticker = r['Ticker'] ? String(r['Ticker']).trim() : undefined;
-    if (!ticker) return;
-
-    const rawType = String(r['Type transaction'] || r['Type'] || '').trim().toUpperCase();
-    const rawQty = r['Quantité'] ?? r['Quantite'];
-    const quantity = typeof rawQty === 'number' ? rawQty : (parseFloat(String(rawQty).replace(',', '.')) || 0);
-
-    const rawAmount = String(r['Montant Total'] || r['Montant'] || '0');
-    let amountNum = 0;
-    if (typeof r['Montant Total'] === 'number') {
-      amountNum = r['Montant Total'];
-    } else {
-      const cleanNum = parseFloat(rawAmount.replace(/[^0-9.-]/g, ''));
-      amountNum = isNaN(cleanNum) ? 0 : cleanNum;
-    }
-
-    let currency: 'USD' | 'EUR' = 'USD';
-    if (ticker === 'DXSA' || ticker === 'EXSG') {
-      currency = 'EUR';
-    } else if (r['Devise']) {
-      currency = String(r['Devise']).toUpperCase().includes('EUR') ? 'EUR' : 'USD';
-    }
-
-    const rawFx = r['Taux de change (FX)'] ?? r['FX'] ?? r['Taux FX'];
-    const fxRate = typeof rawFx === 'number' ? rawFx : (parseFloat(String(rawFx).replace(',', '.')) || 1.085);
-    const amountEur = currency === 'EUR' ? amountNum : (fxRate > 0 ? amountNum / fxRate : amountNum);
-
-    if (!posMap[ticker]) {
-      posMap[ticker] = {
-        ticker,
-        shares: 0,
-        buyAmountEur: 0,
-        sellAmountEur: 0,
-        dividendsEur: 0,
-        currency,
-      };
-    }
-
-    const p = posMap[ticker];
-    if (rawType.includes('BUY')) {
-      p.shares += quantity;
-      p.buyAmountEur += Math.abs(amountEur);
-    } else if (rawType.includes('SELL')) {
-      p.shares -= quantity;
-      p.sellAmountEur += Math.abs(amountEur);
-    } else if (rawType.includes('SPLIT')) {
-      p.shares += quantity;
-    } else if (rawType.includes('DIVIDEND')) {
-      p.dividendsEur += Math.abs(amountEur);
-    }
+  // 4. Clean Revolut (Actions & ETFs): aggregate transaction history via unified CMP fiscal engine
+  const parsedRevolut = parseRevolutPortfolio(revolutRaw);
+  const cleanedRevolut = parsedRevolut.activePositions.map((p) => {
+    const round2 = (v: number) => Math.round(v * 100) / 100;
+    return {
+      nom: p.name,
+      ticker: p.ticker,
+      isin: p.isin,
+      secteur: p.sector,
+      pays: p.country,
+      compte: 'Revolut Actions',
+      type: p.type,
+      devise: p.currency,
+      actions: Math.round(p.shares * 1000) / 1000,
+      pruEur: round2(p.pruEur),
+      pruUsd: round2(p.pruUsd),
+      coutAchatEur: round2(p.remainingCostEur),
+      coutAchatUsd: round2(p.remainingCostUsd),
+      fxMoyenAchat: Math.round(p.weightedAvgBuyFx * 10000) / 10000,
+      plusValueRealiseeEur: round2(p.realizedGainEur),
+      dividendesEur: round2(p.dividendsEur),
+    };
   });
-
-  const cleanedRevolut = Object.values(posMap)
-    .filter((p: any) => p.shares > 0.0001)
-    .map((p: any) => {
-      const meta = REVOLUT_METADATA[p.ticker];
-      const shares = Math.max(0, p.shares);
-      const coutAchatEur = Math.round(p.buyAmountEur * 100) / 100;
-      const pruEur = shares > 0 ? Math.round((coutAchatEur / shares) * 100) / 100 : 0;
-      return {
-        nom: meta?.name || p.ticker,
-        ticker: p.ticker,
-        isin: meta?.isin || `US-${p.ticker}`,
-        secteur: meta?.sector || 'Action Internationale',
-        pays: meta?.country || 'International',
-        compte: 'Revolut Actions',
-        type: meta?.type || 'Action',
-        devise: p.currency,
-        actions: Math.round(shares * 1000) / 1000,
-        pruEur,
-        coutAchatEur,
-        dividendesEur: Math.round(p.dividendsEur * 100) / 100,
-      };
-    });
 
   // Helper to parse French dates
   const parseDateFr = (dateStr: string): Date | null => {
@@ -377,10 +324,23 @@ export function generateClientSideAnalysis(portfolioData: AllPortfolioData): AIA
   const totalActions = totalPeaVal + totalCtoVal + totalPmeVal + totalRevVal;
   const grandTotal = totalActions + cryptoTotal + cfTotal;
 
+  const patSummary = summarizePatrimoineRows(portfolioData?.patrimoine || []);
+  const hasPatSummary = patSummary.items.length > 0 && patSummary.grossAssets > 0;
+  const liquidityNote = hasPatSummary
+    ? ` Liquidité : ${patSummary.availableTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € disponibles (${patSummary.availableRatioPct.toFixed(1)} %) vs ${patSummary.blockedTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € bloqués (${patSummary.blockedRatioPct.toFixed(1)} %).`
+    : '';
+  const typeNote = hasPatSummary
+    ? patSummary.typeBreakdown
+        .filter((t) => t.grossValueEur > 0)
+        .slice(0, 4)
+        .map((t) => `${t.type}: ${t.sharePct.toFixed(1)}%`)
+        .join(', ')
+    : '';
+
   return {
     healthScore: 86,
     riskProfile: 'Dynamique & Équilibré (Multi-Enveloppes)',
-    executiveSummary: `Portefeuille multi-comptes diversifié totalisant environ ${grandTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € d'actifs sous gestion, répartis entre Actions & ETFs (${totalActions.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €), Crowdfunding immobilier actif (${cfTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € sur ${cfActive.length} projets) et Cryptomonnaies (${cryptoTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €). L'architecture fiscale et internationale (PEA, PEA-PME, CTO, Revolut) offre une remarquable résilience.`,
+    executiveSummary: `Portefeuille multi-comptes diversifié totalisant environ ${grandTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € d'actifs sous gestion, répartis entre Actions & ETFs (${totalActions.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €), Crowdfunding immobilier actif (${cfTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € sur ${cfActive.length} projets) et Cryptomonnaies (${cryptoTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €). L'architecture fiscale et internationale (PEA, PEA-PME, CTO, Revolut) offre une remarquable résilience.${liquidityNote}`,
     keyStrengths: [
       `Structure multi-enveloppes mature : excellente combinaison des avantages fiscaux français (PEA, PEA-PME) et de l'accès direct aux marchés mondiaux (CTO, Revolut).`,
       `Flux récurrents de dividendes encaissés : plus de ${(totalPeaDiv + totalRevDiv).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € cumulés entre le PEA (${totalPeaDiv.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €) et Revolut (${totalRevDiv.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €).`,
@@ -393,7 +353,7 @@ export function generateClientSideAnalysis(portfolioData: AllPortfolioData): AIA
       `Illiquidité temporaire des ${cfActive.length} projets de crowdfunding jusqu'à leur date d'échéance contractuelle.`,
     ],
     assetAllocationAnalysis: {
-      diagnosis: `L'allocation globale est bien calibrée pour un profil orienté croissance patrimoniale et rendement. Le cœur de portefeuille actions (${Math.round((totalActions / (grandTotal || 1)) * 100)}%) est complété par le rendement obligataire/crowdfunding (${Math.round((cfTotal / (grandTotal || 1)) * 100)}%) et l'asymétrie crypto (${Math.round((cryptoTotal / (grandTotal || 1)) * 100)}%).`,
+      diagnosis: `L'allocation globale est bien calibrée pour un profil orienté croissance patrimoniale et rendement. Le cœur de portefeuille actions (${Math.round((totalActions / (grandTotal || 1)) * 100)}%) est complété par le rendement obligataire/crowdfunding (${Math.round((cfTotal / (grandTotal || 1)) * 100)}%) et l'asymétrie crypto (${Math.round((cryptoTotal / (grandTotal || 1)) * 100)}%).${typeNote ? ` Répartition par type de support : ${typeNote}.` : ''}${liquidityNote}`,
       suggestions: `Poursuivre le réinvestissement systématique des dividendes et réorienter les remboursements de crowdfunding échus vers les supports actions à haut dividende ou ETF indiciels.`,
       targetAllocationText: `55% Actions & ETFs (PEA / CTO / Revolut / PEA PME), 25% Crowdfunding immobilier, 10% Cryptomonnaies, 10% Liquidités & Épargne de précaution.`,
     },
@@ -494,6 +454,20 @@ export function generateClientSideAnswer(portfolioData: AllPortfolioData, questi
 
   if (q.includes('pea') || q.includes('cto') || q.includes('action')) {
     return `L'ensemble de vos poches d'actions totalise :\n- **PEA** : ${totalPeaVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n- **CTO** : ${totalCtoVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n- **Revolut** : ${totalRevVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n\nLe PEA assure une optimisation fiscale sur les leaders français et européens, tandis que le CTO et Revolut capturent la croissance mondiale via des ETFs et actions internationales.`;
+  }
+
+  if (q.includes('bloqu') || q.includes('disponib') || q.includes('liquidit') || q.includes('type')) {
+    const patSummary = summarizePatrimoineRows(portfolioData?.patrimoine || []);
+    if (patSummary.items.length > 0) {
+      const typesLines = patSummary.typeBreakdown
+        .filter((t) => t.grossValueEur > 0)
+        .map(
+          (t) =>
+            `- **${t.type}** : ${t.grossValueEur.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € (${t.sharePct.toFixed(1)} %) — Dispo : ${t.availableEur.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € · Bloqué : ${t.blockedEur.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €`
+        )
+        .join('\n');
+      return `### Disponibilité & Répartition par Type (Table Patrimoine)\n\n- **Disponible immédiatement** : ${patSummary.availableTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € (${patSummary.availableRatioPct.toFixed(1)} % des actifs bruts)\n- **Sommes bloquées** : ${patSummary.blockedTotal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € (${patSummary.blockedRatioPct.toFixed(1)} % des actifs bruts)\n\n${typesLines}`;
+    }
   }
 
   return `Synthèse de votre patrimoine :\n- **Actions & ETFs (PEA, CTO, Revolut, PEA-PME)** : ${(totalPeaVal + totalCtoVal + totalRevVal).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n- **Crowdfunding Immobilier (${cfActive.length} projets actifs)** : ${totalCfVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n- **Cryptomonnaies** : ${totalCryptoVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n\nVotre portefeuille présente un excellent profil d'équilibre avec un score de santé financière estimé à **86/100**.`;

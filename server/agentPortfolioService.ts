@@ -1,8 +1,17 @@
-import { getBackendSheetData } from './googleSheetsService';
+import { getBackendBatchSheetsData } from './googleSheetsService';
 import { getMarketSummary, getStockQuotes, getUpcomingDividends, type StockQuote } from './marketService';
-
-const PEA_PS_RATE = 0.172; // 17.2% prélèvements sociaux (PEA / PEA France / PEA-PME)
-const PFU_FLAT_TAX_RATE = 0.30; // 30% PFU (CTO / Revolut / Crypto / Crowdfunding)
+import { parseRevolutPortfolio } from '../src/services/revolutParser';
+import {
+  reconstructChildPeaFromRows,
+  reconstructPeaFranceFromRows,
+  normalizeFrenchTickerForYahoo,
+} from '../src/services/peaJournalParser';
+import { computeEnvelopeFiscalProfile } from '../src/services/financeAnalytics';
+import {
+  summarizePatrimoineRows,
+  type PatrimoineCategoryKey,
+  type PatrimoineTypeBreakdownItem,
+} from '../src/services/patrimoineParser';
 
 const FRENCH_MONTHS: Record<string, number> = {
   janvier: 1,
@@ -30,30 +39,6 @@ const FRENCH_MONTHS: Record<string, number> = {
   décembre: 12,
   dec: 12,
   déc: 12,
-};
-
-const KNOWN_REVOLUT_NAMES: Record<string, { name: string; sector: string; currency: 'USD' | 'EUR' }> = {
-  AAPL: { name: 'Apple Inc.', sector: 'Technologie & IA', currency: 'USD' },
-  MSFT: { name: 'Microsoft Corp.', sector: 'Technologie & IA', currency: 'USD' },
-  NVDA: { name: 'NVIDIA Corp.', sector: 'Semi-conducteurs & IA', currency: 'USD' },
-  GOOGL: { name: 'Alphabet Inc.', sector: 'Technologie & IA', currency: 'USD' },
-  GOOG: { name: 'Alphabet Inc.', sector: 'Technologie & IA', currency: 'USD' },
-  AMZN: { name: 'Amazon.com Inc.', sector: 'Cloud & E-commerce', currency: 'USD' },
-  META: { name: 'Meta Platforms', sector: 'Technologie & Réseaux', currency: 'USD' },
-  BRK: { name: 'Berkshire Hathaway', sector: 'Holding & Finance', currency: 'USD' },
-  'BRK.B': { name: 'Berkshire Hathaway B', sector: 'Holding & Finance', currency: 'USD' },
-  O: { name: 'Realty Income Corp.', sector: 'Immobilier (REIT)', currency: 'USD' },
-  MAIN: { name: 'Main Street Capital', sector: 'Finance & Dividendes (BDC)', currency: 'USD' },
-  ARCC: { name: 'Ares Capital Corp.', sector: 'Finance & Dividendes (BDC)', currency: 'USD' },
-  JNJ: { name: 'Johnson & Johnson', sector: 'Santé & Pharmacie', currency: 'USD' },
-  PG: { name: 'Procter & Gamble', sector: 'Consommation Défensive', currency: 'USD' },
-  KO: { name: 'Coca-Cola Co.', sector: 'Consommation Défensive', currency: 'USD' },
-  PEP: { name: 'PepsiCo Inc.', sector: 'Consommation Défensive', currency: 'USD' },
-  ABBV: { name: 'AbbVie Inc.', sector: 'Santé & Pharmacie', currency: 'USD' },
-  CVX: { name: 'Chevron Corp.', sector: 'Énergie', currency: 'USD' },
-  XOM: { name: 'Exxon Mobil Corp.', sector: 'Énergie', currency: 'USD' },
-  DXSA: { name: 'Xtrackers Euro Stoxx Quality Dividend ETF', sector: 'ETF Dividendes Europe', currency: 'EUR' },
-  EXSG: { name: 'iShares STOXX Europe 600 Oil & Gas ETF', sector: 'ETF Énergie Europe', currency: 'EUR' },
 };
 
 export interface AgentPositionItem {
@@ -104,6 +89,8 @@ interface ConsolidatedSnapshot {
   };
   householdSummary: {
     grossNetWorthEur: number;
+    grossAssetsEur: number;
+    totalDebtsEur: number;
     netOfTaxWorthEur: number;
     estimatedLatentTaxEur: number;
     liquidWorthEur: number;
@@ -120,16 +107,23 @@ interface ConsolidatedSnapshot {
       totalGainSinceStartPct: number | null;
       measurementsCount: number;
     };
+    envelopesByType: PatrimoineTypeBreakdownItem[];
     envelopes: Array<{
       id: string;
       label: string;
       type: string;
+      categoryKey: PatrimoineCategoryKey;
+      isDebt: boolean;
       isBlocked: boolean;
       grossValueEur: number;
       netValueEur: number;
       latentGainEur: number;
       estimatedTaxEur: number;
       taxRegime: string;
+      isMature5Years?: boolean;
+      maturityDate?: string;
+      netValueAtMaturityEur?: number;
+      taxSavingsAtMaturityEur?: number;
       weightPct: number;
       notes?: string;
     }>;
@@ -150,6 +144,12 @@ interface ConsolidatedSnapshot {
         account: 'PEA_Cassio' | 'PEA_Orphee';
         owner: 'Cassio' | 'Orphée';
         totalValueEur: number;
+        netValueEur: number;
+        estimatedTaxEur: number;
+        taxRegime: string;
+        isMature5Years: boolean;
+        maturityDate: string;
+        taxSavingsAtMaturityEur: number;
         totalInvestedEur: number;
         latentGainEur: number;
         latentGainPct: number;
@@ -290,21 +290,6 @@ function parseDateSmart(val: unknown): { year: number; formatted: string; timest
   return { year: 0, formatted: raw || '', timestamp: 0 };
 }
 
-function normalizeEuronextSymbol(rawTicker: string): string {
-  const t = String(rawTicker || '').trim().toUpperCase();
-  if (!t) return '';
-  if (t === 'EPA:FDJ' || t === 'FDJ.PA' || t === 'FDJ' || t === 'EPA:FDJU' || t === 'FDJU.PA') {
-    return 'EPA:FDJU';
-  }
-  if (t.startsWith('EPA:') || t.startsWith('AMS:') || t.startsWith('BIT:') || t.startsWith('ETR:')) {
-    return t;
-  }
-  if (t.endsWith('.PA')) return `EPA:${t.slice(0, -3)}`;
-  if (t.endsWith('.AS')) return `AMS:${t.slice(0, -3)}`;
-  if (/^[A-Z0-9]{2,6}$/.test(t)) return `EPA:${t}`;
-  return t;
-}
-
 function tickerRoot(rawTicker: string): string {
   const upper = String(rawTicker || '')
     .trim()
@@ -316,244 +301,49 @@ function tickerRoot(rawTicker: string): string {
   return upper;
 }
 
-interface ReconstructedAccountResult {
-  positions: Array<{
-    ticker: string;
-    name: string;
-    shares: number;
-    bonusShares: number;
-    pruEur: number;
-    currentPriceEur: number;
-    investedEur: number;
-    valueEur: number;
-    latentGainEur: number;
-    latentGainPct: number;
-  }>;
-  stocksTotalEur: number;
-  investedTotalEur: number;
-  latentGainEur: number;
-  realizedGainEur: number;
-  dividendsEur: number;
-}
-
-function reconstructJournalPortfolio(
-  rows: any[],
-  isChildFormat: boolean,
-  quotesMap: Record<string, StockQuote>
-): ReconstructedAccountResult {
-  interface Acc {
-    ticker: string;
-    name: string;
-    shares: number;
-    bonusShares: number;
-    totalCost: number;
-    lastUnitPrice: number;
-    realizedGain: number;
-    dividends: number;
-  }
-
-  const map = new Map<string, Acc>();
-  const txs: Array<{
-    idx: number;
-    ts: number;
-    ticker: string;
-    name: string;
-    action: string;
-    qty: number;
-    unitPrice: number;
-    fees: number;
-    rawTotal: number | null;
-    divTotal: number;
-  }> = [];
-
-  rows.forEach((r, idx) => {
-    if (isChildFormat) {
-      const sym = String(r['Symbole'] || r['Ticker'] || '').trim();
-      if (!sym || sym.toLowerCase().includes('chargement')) return;
-      const spaceIdx = sym.indexOf(' ');
-      const rawTk = spaceIdx > 0 ? sym.slice(0, spaceIdx).trim() : sym;
-      const label = spaceIdx > 0 ? sym.slice(spaceIdx + 1).trim() : sym;
-      const ticker = normalizeEuronextSymbol(rawTk);
-      if (!ticker) return;
-      const d = parseDateSmart(r['Date de la transaction'] ?? r['Date'] ?? r['DAte']);
-      const qty = Math.abs(parseNum(r['Quantité'] ?? r['Transacted Units']) || 0);
-      const unitPrice = Math.abs(parseNum(r['Cours'] ?? r['Cost per Unit']) || 0);
-      const rawTotal = parseNum(r['Total'] ?? r['Total Cost']);
-      if (qty <= 0 && (!rawTotal || Math.abs(rawTotal) === 0)) return;
-      txs.push({
-        idx,
-        ts: d.timestamp,
-        ticker,
-        name: ticker === 'EPA:FDJU' ? 'FDJ United' : label,
-        action: String(r['Action'] ?? r['Type'] ?? 'Achat').toLowerCase(),
-        qty,
-        unitPrice,
-        fees: 0,
-        rawTotal,
-        divTotal: 0,
-      });
-    } else {
-      const rawTk = String(r['Ticker'] ?? r['Symbole'] ?? '').trim();
-      if (!rawTk || rawTk === '0' || rawTk.includes('0,00') || rawTk.toLowerCase().includes('chargement')) {
-        return;
-      }
-      const ticker = normalizeEuronextSymbol(rawTk);
-      if (!ticker) return;
-      const d = parseDateSmart(r['Date'] ?? r['DAte']);
-      const qty = Math.abs(parseNum(r['Transacted Units'] ?? r['Quantité'] ?? r['Nombre']) || 0);
-      const unitPrice = Math.abs(parseNum(r['Cost per Unit'] ?? r['Cours'] ?? r['Prix']) || 0);
-      const fees = Math.abs(parseNum(r['Fees'] ?? r['Frais']) || 0);
-      const totCost = parseNum(r['Total Cost'] ?? r['Coût Total']);
-      const totTrans = parseNum(r['Total Transacted (+ or -)'] ?? r['Total']);
-      const divTotal = Math.abs(parseNum(r['Total dividende'] ?? r['Dividende']) || 0);
-      if (qty <= 0 && divTotal <= 0 && (!totCost || totCost <= 0)) return;
-      txs.push({
-        idx,
-        ts: d.timestamp,
-        ticker,
-        name: ticker === 'EPA:FDJU' ? 'FDJ United' : String(r['Nom'] ?? r['Nom '] ?? r['Société'] ?? rawTk).trim(),
-        action: String(r['Type'] ?? r['Action'] ?? 'Buy').toLowerCase(),
-        qty,
-        unitPrice,
-        fees,
-        rawTotal: totCost && totCost > 0 ? Math.abs(totCost) : totTrans,
-        divTotal,
-      });
-    }
-  });
-
-  txs.sort((a, b) => a.ts - b.ts || a.idx - b.idx);
-
-  for (const tx of txs) {
-    let acc = map.get(tx.ticker);
-    if (!acc) {
-      acc = {
-        ticker: tx.ticker,
-        name: tx.name,
-        shares: 0,
-        bonusShares: 0,
-        totalCost: 0,
-        lastUnitPrice: tx.unitPrice > 0 ? tx.unitPrice : 0,
-        realizedGain: 0,
-        dividends: 0,
-      };
-      map.set(tx.ticker, acc);
-    }
-    if (tx.unitPrice > 0) acc.lastUnitPrice = tx.unitPrice;
-
-    if (tx.action.includes('div') || (tx.divTotal > 0 && tx.qty === 0)) {
-      const amt = tx.divTotal > 0 ? tx.divTotal : Math.abs(tx.rawTotal || 0);
-      acc.dividends += amt;
-    } else if (tx.action.includes('sell') || tx.action.includes('vente')) {
-      const proceeds =
-        tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
-          ? Math.abs(tx.rawTotal)
-          : Math.max(0, tx.qty * tx.unitPrice - tx.fees);
-      const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
-      const sold = Math.min(tx.qty, acc.shares);
-      acc.realizedGain += proceeds - sold * pruBefore;
-      acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
-      acc.totalCost = Math.max(0, acc.shares * pruBefore);
-    } else {
-      const isBonus =
-        tx.qty > 0 && tx.unitPrice === 0 && (!tx.rawTotal || Math.abs(tx.rawTotal) === 0);
-      const costAdded = isBonus
-        ? 0
-        : tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
-        ? Math.abs(tx.rawTotal)
-        : tx.qty * tx.unitPrice + tx.fees;
-      acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
-      acc.totalCost += costAdded;
-      if (isBonus) acc.bonusShares += tx.qty;
-      if (tx.divTotal > 0) acc.dividends += tx.divTotal;
-    }
-  }
-
-  let stocksTotalEur = 0;
-  let investedTotalEur = 0;
-  let realizedGainEur = 0;
-  let dividendsEur = 0;
-  const positions: ReconstructedAccountResult['positions'] = [];
-
-  for (const acc of map.values()) {
-    realizedGainEur += acc.realizedGain;
-    dividendsEur += acc.dividends;
-    if (acc.shares <= 0.0001) continue;
-
-    const quote = quotesMap[acc.ticker] || quotesMap[tickerRoot(acc.ticker)];
-    const pru = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
-    const price = quote && quote.price > 0 ? quote.price : acc.lastUnitPrice || pru;
-    const val = acc.shares * price;
-    const gain = val - acc.totalCost;
-    const gainPct = acc.totalCost > 0 ? (gain / acc.totalCost) * 100 : 0;
-
-    stocksTotalEur += val;
-    investedTotalEur += acc.totalCost;
-
-    positions.push({
-      ticker: acc.ticker,
-      name: acc.name,
-      shares: round2(acc.shares),
-      bonusShares: round2(acc.bonusShares),
-      pruEur: round2(pru),
-      currentPriceEur: round2(price),
-      investedEur: round2(acc.totalCost),
-      valueEur: round2(val),
-      latentGainEur: round2(gain),
-      latentGainPct: round2(gainPct),
-    });
-  }
-
-  positions.sort((a, b) => b.valueEur - a.valueEur);
-
-  return {
-    positions,
-    stocksTotalEur: round2(stocksTotalEur),
-    investedTotalEur: round2(investedTotalEur),
-    latentGainEur: round2(stocksTotalEur - investedTotalEur),
-    realizedGainEur: round2(realizedGainEur),
-    dividendsEur: round2(dividendsEur),
-  };
-}
-
 async function buildConsolidatedSnapshot(forceRefresh = false): Promise<ConsolidatedSnapshot> {
   const now = Date.now();
   if (!forceRefresh && cachedSnapshot && now - cachedSnapshot.timestamp < SNAPSHOT_TTL_MS) {
     return cachedSnapshot.data;
   }
 
-  const [
-    patrimoineRes,
-    historiqueRes,
-    peaRes,
-    ctoPmeRes,
-    revolutRes,
-    cryptoRes,
-    cfRes,
-    peaDivsRes,
-    ctoDivsRes,
-    peaFranceRes,
-    cassioRes,
-    orpheeRes,
-    marketSummary,
-  ] = await Promise.all([
-    getBackendSheetData('Patrimoine', forceRefresh),
-    getBackendSheetData('Historique', forceRefresh),
-    getBackendSheetData('Travail_PEA', forceRefresh),
-    getBackendSheetData('Travail_CTO_PEAPME', forceRefresh),
-    getBackendSheetData('Revolut_action_data', forceRefresh),
-    getBackendSheetData('Crypto', forceRefresh),
-    getBackendSheetData('Crowdfunding', forceRefresh),
-    getBackendSheetData('Actions PEA', forceRefresh),
-    getBackendSheetData('Actions_CTO_PEA_PME', forceRefresh),
-    getBackendSheetData('PEA_France', forceRefresh),
-    getBackendSheetData('PEA_Cassio', forceRefresh),
-    getBackendSheetData('PEA_Orphee', forceRefresh),
+  const sheetKeys = [
+    'Patrimoine',
+    'Historique',
+    'Travail_PEA',
+    'Travail_CTO_PEAPME',
+    'Revolut_action_data',
+    'Crypto',
+    'Crowdfunding',
+    'Actions PEA',
+    'Actions_CTO_PEA_PME',
+    'PEA_France',
+    'PEA_Cassio',
+    'PEA_Orphee',
+  ];
+
+  const [batchSheets, marketSummary] = await Promise.all([
+    getBackendBatchSheetsData(sheetKeys, forceRefresh),
     getMarketSummary().catch(() => null),
   ]);
 
+  const patrimoineRes = batchSheets['Patrimoine'] || { data: [], source: 'unconfigured' };
+  const historiqueRes = batchSheets['Historique'] || { data: [], source: 'unconfigured' };
+  const peaRes = batchSheets['Travail_PEA'] || { data: [], source: 'unconfigured' };
+  const ctoPmeRes = batchSheets['Travail_CTO_PEAPME'] || { data: [], source: 'unconfigured' };
+  const revolutRes = batchSheets['Revolut_action_data'] || { data: [], source: 'unconfigured' };
+  const cryptoRes = batchSheets['Crypto'] || { data: [], source: 'unconfigured' };
+  const cfRes = batchSheets['Crowdfunding'] || { data: [], source: 'unconfigured' };
+  const peaDivsRes = batchSheets['Actions PEA'] || { data: [], source: 'unconfigured' };
+  const ctoDivsRes = batchSheets['Actions_CTO_PEA_PME'] || { data: [], source: 'unconfigured' };
+  const peaFranceRes = batchSheets['PEA_France'] || { data: [], source: 'unconfigured' };
+  const cassioRes = batchSheets['PEA_Cassio'] || { data: [], source: 'unconfigured' };
+  const orpheeRes = batchSheets['PEA_Orphee'] || { data: [], source: 'unconfigured' };
+
   const eurUsd =
-    marketSummary?.eurUsd && marketSummary.eurUsd > 0.5 ? marketSummary.eurUsd : 1.085;
+    marketSummary?.eurUsd?.rate && marketSummary.eurUsd.rate > 0.5
+      ? marketSummary.eurUsd.rate
+      : 1.085;
 
   // Collect all symbols needing live quotes (PEA_France, Cassio, Orphee, Revolut)
   const quoteSymbols = new Set<string>();
@@ -561,7 +351,7 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
     const rawSym = String(row['Symbole'] ?? row['Ticker'] ?? '').trim();
     if (!rawSym || rawSym === '0' || rawSym.includes('0,00')) continue;
     const token = rawSym.split(/\s+/)[0];
-    const norm = normalizeEuronextSymbol(token);
+    const norm = normalizeFrenchTickerForYahoo(token).quoteSymbol;
     if (norm) quoteSymbols.add(norm);
   }
   for (const row of revolutRes.data) {
@@ -614,80 +404,54 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
   const peaLatentGain = peaTotal - peaInvested;
 
   // 2. Patrimoine master allocation (strict exclusion of children accounts & zero double-count of PEA France)
-  let grossNetWorthEur = 0;
-  let liquidWorthEur = 0;
-  let blockedWorthEur = 0;
+  const patSummary = summarizePatrimoineRows(patrimoineRes.data, {
+    livePeaValue: peaTotal > 0 ? peaTotal : null,
+    excludeChildren: true,
+  });
+
+  const grossNetWorthEur = patSummary.netWorth;
+  const grossAssetsEur = patSummary.grossAssets;
+  const totalDebtsEur = patSummary.totalDebts;
+  const liquidWorthEur = patSummary.availableTotal;
+  const blockedWorthEur = patSummary.blockedTotal;
+
   let reportedPeaFranceTotal = 0;
-
-  const rawPatrimoineItems: Array<{
-    name: string;
-    value: number;
-    type: string;
-    isBlocked: boolean;
-  }> = [];
-
-  for (const r of patrimoineRes.data) {
-    const rawNom = String(r['Nom'] || r['Actif'] || '').trim();
-    const lower = rawNom.toLowerCase();
-    if (!rawNom || lower.includes('cassio') || lower.includes('orphee') || lower.includes('orphée')) {
-      continue;
+  const rawPatrimoineItems = patSummary.items.map((item) => {
+    const lower = item.name.toLowerCase();
+    if ((lower === 'pea france' || lower === 'pea_france') && item.absValue > 0) {
+      reportedPeaFranceTotal = item.absValue;
     }
+    return {
+      name: item.name,
+      value: round2(item.value),
+      type: item.typeRaw,
+      categoryKey: item.categoryKey,
+      isDebt: item.isDebt,
+      isBlocked: item.isBlocked,
+    };
+  });
 
-    let val = parseNum(r['Valeur']);
-    if (lower === 'pea' && peaTotal > 0) {
-      val = peaTotal;
-    }
-    if ((lower === 'pea france' || lower === 'pea_france') && val && val > 0) {
-      reportedPeaFranceTotal = val;
-    }
-    if (val === null || val === 0) continue;
-
-    const rawType = String(r['Type'] || 'Autre').trim();
-    const typeLower = rawType.toLowerCase();
-    const blockedFlag =
-      r['Bloqué'] === true ||
-      String(r['Bloqué']).toUpperCase() === 'TRUE' ||
-      String(r['Bloqué']).toLowerCase() === 'oui';
-
-    const isDebt =
-      typeLower.includes('emprunt') ||
-      typeLower.includes('dette') ||
-      typeLower.includes('passif') ||
-      lower.includes('crédit');
-
-    const signedVal = isDebt ? -Math.abs(val) : val;
-    grossNetWorthEur += signedVal;
-    if (blockedFlag) {
-      blockedWorthEur += signedVal;
-    } else {
-      liquidWorthEur += signedVal;
-    }
-
-    rawPatrimoineItems.push({
-      name: rawNom,
-      value: round2(signedVal),
-      type: rawType,
-      isBlocked: blockedFlag,
-    });
-  }
-
-  // 3. Reconstruct PEA_France & reconcile cash with Patrimoine["PEA France"]
-  const peaFranceRecon = reconstructJournalPortfolio(peaFranceRes.data, false, quotesMap);
-  const peaFranceCash = Math.max(0, round2(reportedPeaFranceTotal - peaFranceRecon.stocksTotalEur));
-  for (const p of peaFranceRecon.positions) {
+  // 3. Reconstruct PEA_France & reconcile cash with Patrimoine["PEA France"] via shared pure reconstructor
+  const peaFrancePortfolio = reconstructPeaFranceFromRows(
+    peaFranceRes.data,
+    reportedPeaFranceTotal,
+    quotesMap as any
+  );
+  const peaFranceCash = round2(peaFrancePortfolio.estimatedCash);
+  for (const p of peaFrancePortfolio.positions) {
     householdPositions.push({
       envelope: 'PEA_France',
       ticker: p.ticker,
       name: p.name,
       assetClass: 'Actions & ETF',
       currency: 'EUR',
-      quantity: p.shares,
-      pruEur: p.pruEur,
-      currentPriceEur: p.currentPriceEur,
-      investedEur: p.investedEur,
-      valueEur: p.valueEur,
-      latentGainEur: p.latentGainEur,
-      latentGainPct: p.latentGainPct,
+      quantity: round2(p.shares),
+      pruEur: round2(p.pru),
+      currentPriceEur: round2(p.currentPrice),
+      investedEur: round2(p.totalInvested),
+      valueEur: round2(p.totalValue),
+      latentGainEur: round2(p.latentGain),
+      latentGainPct: round2(p.latentGainPercent),
       weightInHouseholdPct: 0,
       weightInEnvelopePct: 0,
     });
@@ -737,76 +501,36 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
     });
   }
 
-  // 5. Revolut Positions
+  // 5. Revolut Positions (via unified chronological CMP fiscal engine)
   let revolutTotal = 0;
   let revolutInvested = 0;
-  const revMap = new Map<
-    string,
-    { shares: number; costEur: number; fallbackValEur: number; isEur: boolean }
-  >();
+  const parsedRevolut = parseRevolutPortfolio(revolutRes.data, {
+    fallbackEurUsdRate: eurUsd,
+    liveQuotes: quotesMap,
+  });
 
-  for (const r of revolutRes.data) {
-    const ticker = String(r['Ticker'] || '').trim().toUpperCase();
-    if (!ticker) continue;
-    const type = String(r['Type transaction'] || r['Type'] || '').toUpperCase();
-    const qty = Math.abs(parseNum(r['Quantité'] ?? r['Nombre Actions']) || 0);
-    const rawTot = Math.abs(parseNum(r['Montant Total'] ?? r['Total'] ?? r['Cout total']) || 0);
-    const dev = String(r['Devise'] || '').toUpperCase();
-    const fx = parseNum(r['Taux de change (FX)'] ?? r['FX']) || eurUsd;
-    const isEur = ticker === 'DXSA' || ticker === 'EXSG' || dev.includes('EUR');
-    const amtEur = isEur ? rawTot : fx > 0 ? rawTot / fx : rawTot;
-
-    let entry = revMap.get(ticker);
-    if (!entry) {
-      entry = { shares: 0, costEur: 0, fallbackValEur: 0, isEur };
-      revMap.set(ticker, entry);
-    }
-
-    if (type.includes('ACHAT') || type.includes('BUY')) {
-      entry.shares += qty;
-      entry.costEur += amtEur;
-    } else if (type.includes('VENTE') || type.includes('SELL')) {
-      const pruBefore = entry.shares > 0 ? entry.costEur / entry.shares : 0;
-      entry.shares = Math.max(0, entry.shares - qty);
-      entry.costEur = entry.shares * pruBefore;
-    }
-
-    const sheetValEur = parseNum(
-      r['Valeur actuelle EUR'] ?? r['Valeur Totale EUR'] ?? r['Valeur EUR']
-    );
-    if (sheetValEur && sheetValEur > 0) {
-      entry.fallbackValEur = sheetValEur;
-    }
-  }
-
-  for (const [ticker, pos] of revMap.entries()) {
-    if (pos.shares <= 0.0001) continue;
-    const meta = KNOWN_REVOLUT_NAMES[ticker];
-    const quote = quotesMap[ticker];
-    let liveValEur = pos.fallbackValEur;
-    if (quote && quote.price > 0) {
-      liveValEur = pos.isEur ? pos.shares * quote.price : (pos.shares * quote.price) / eurUsd;
-    }
-    if (!liveValEur || liveValEur <= 0) {
-      liveValEur = pos.costEur;
-    }
-    const gain = liveValEur - pos.costEur;
+  for (const pos of parsedRevolut.activePositions) {
+    const liveValEur =
+      pos.hasLiveQuote || pos.fallbackSheetValEur > 0
+        ? pos.currentValueEur
+        : pos.remainingCostEur;
+    const gain = liveValEur - pos.remainingCostEur;
     revolutTotal += liveValEur;
-    revolutInvested += pos.costEur;
+    revolutInvested += pos.remainingCostEur;
 
     householdPositions.push({
       envelope: 'Revolut',
-      ticker,
-      name: meta?.name || ticker,
+      ticker: pos.ticker,
+      name: pos.name,
       assetClass: 'Actions & ETF',
-      currency: meta?.currency || (pos.isEur ? 'EUR' : 'USD'),
+      currency: pos.currency,
       quantity: round2(pos.shares),
-      pruEur: round2(pos.costEur / pos.shares),
-      currentPriceEur: round2(liveValEur / pos.shares),
-      investedEur: round2(pos.costEur),
+      pruEur: round2(pos.pruEur),
+      currentPriceEur: round2(pos.shares > 0 ? liveValEur / pos.shares : 0),
+      investedEur: round2(pos.remainingCostEur),
       valueEur: round2(liveValEur),
       latentGainEur: round2(gain),
-      latentGainPct: pos.costEur > 0 ? round2((gain / pos.costEur) * 100) : 0,
+      latentGainPct: pos.remainingCostEur > 0 ? round2((gain / pos.remainingCostEur) * 100) : 0,
       weightInHouseholdPct: 0,
       weightInEnvelopePct: 0,
     });
@@ -969,27 +693,16 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
       }
     }
   }
-  for (const r of revolutRes.data) {
-    const t = String(r['Type transaction'] || r['Type'] || '').toUpperCase();
-    if (t.includes('DIV')) {
-      const d = parseDateSmart(r['DAte'] || r['Date']);
-      if (d.year === calendarYear) {
-        const amt = parseNum(r['Montant Total'] ?? r['Total'] ?? r['Cout total']);
-        if (amt && amt > 0) {
-          const tk = String(r['Ticker'] || '').toUpperCase();
-          const dev = String(r['Devise'] || '').toUpperCase();
-          const isEur = tk === 'DXSA' || tk === 'EXSG' || dev.includes('EUR');
-          const fx = parseNum(r['Taux de change (FX)'] ?? r['FX']) || eurUsd;
-          currentYearDividendsEur += isEur ? amt : fx > 0 ? amt / fx : amt;
-        }
-      }
+  for (const tx of parsedRevolut.transactionsChronological) {
+    if (tx.opKind === 'DIVIDEND' && tx.year === calendarYear && tx.amountEur > 0) {
+      currentYearDividendsEur += tx.amountEur;
     }
   }
 
-  // 9. Compute Envelope Weights & Latent Tax Estimates
+  // 9. Compute Envelope Weights & Latent Tax Estimates (with exact 5-year PEA maturity rules)
   const envelopeTotals: Record<string, number> = {
     PEA: peaTotal,
-    PEA_France: peaFranceRecon.stocksTotalEur,
+    PEA_France: peaFrancePortfolio.stocksLiveTotal,
     PEA_PME: peaPmeTotal,
     CTO: ctoTotal,
     Revolut: revolutTotal,
@@ -1035,17 +748,43 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
     }))
     .sort((a, b) => b.combinedValueEur - a.combinedValueEur);
 
-  // Taxes per envelope
-  const peaTax = Math.max(0, peaLatentGain) * PEA_PS_RATE;
-  const peaFranceTax = Math.max(0, peaFranceRecon.latentGainEur) * PEA_PS_RATE;
-  const peaPmeTax = Math.max(0, peaPmeTotal - peaPmeInvested) * PEA_PS_RATE;
-  const ctoTax = Math.max(0, ctoTotal - ctoInvested) * PFU_FLAT_TAX_RATE;
-  const revolutTax = Math.max(0, revolutTotal - revolutInvested) * PFU_FLAT_TAX_RATE;
-  const cryptoTax = Math.max(0, cryptoTotal - cryptoInvested) * PFU_FLAT_TAX_RATE;
-  const cfTax = Math.max(0, crowdfundingEstimatedGain) * PFU_FLAT_TAX_RATE;
+  // Taxes per envelope using exact fiscal maturity dates (5 years)
+  const peaFiscal = computeEnvelopeFiscalProfile('PEA', peaTotal, peaLatentGain);
+  const peaFranceFiscal = computeEnvelopeFiscalProfile(
+    'PEA_FRANCE',
+    reportedPeaFranceTotal || peaFrancePortfolio.accountTotalValue,
+    peaFrancePortfolio.latentGainTotal
+  );
+  const peaPmeFiscal = computeEnvelopeFiscalProfile(
+    'PEA_PME',
+    peaPmeTotal,
+    peaPmeTotal - peaPmeInvested
+  );
+  const ctoFiscal = computeEnvelopeFiscalProfile('CTO', ctoTotal, ctoTotal - ctoInvested);
+  const revolutFiscal = computeEnvelopeFiscalProfile(
+    'REVOLUT',
+    revolutTotal,
+    revolutTotal - revolutInvested
+  );
+  const cryptoFiscal = computeEnvelopeFiscalProfile(
+    'CRYPTO',
+    cryptoTotal,
+    cryptoTotal - cryptoInvested
+  );
+  const cfFiscal = computeEnvelopeFiscalProfile(
+    'CROWDFUNDING',
+    crowdfundingTotal,
+    crowdfundingEstimatedGain
+  );
 
   const estimatedLatentTaxEur = round2(
-    peaTax + peaFranceTax + peaPmeTax + ctoTax + revolutTax + cryptoTax + cfTax
+    peaFiscal.estimatedTaxNow +
+      peaFranceFiscal.estimatedTaxNow +
+      peaPmeFiscal.estimatedTaxNow +
+      ctoFiscal.estimatedTaxNow +
+      revolutFiscal.estimatedTaxNow +
+      cryptoFiscal.estimatedTaxNow +
+      cfFiscal.estimatedTaxNow
   );
   const netOfTaxWorthEur = round2(Math.max(0, grossNetWorthEur - estimatedLatentTaxEur));
 
@@ -1054,50 +793,70 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
     let gain = 0;
     let tax = 0;
     let regime = 'Exonéré / Brut';
+    let isMature5Years: boolean | undefined;
+    let maturityDate: string | undefined;
+    let taxSavingsAtMaturityEur: number | undefined;
+    let netValueAtMaturityEur: number | undefined;
     let notes: string | undefined;
 
     if (low === 'pea') {
       gain = peaLatentGain;
-      tax = peaTax;
-      regime = 'PEA (PS 17,2 %)';
+      tax = peaFiscal.estimatedTaxNow;
+      regime = peaFiscal.currentRegimeLabel;
+      isMature5Years = peaFiscal.isMature5Years;
+      maturityDate = peaFiscal.maturityLabelFr;
     } else if (low === 'pea france' || low === 'pea_france') {
-      gain = peaFranceRecon.latentGainEur;
-      tax = peaFranceTax;
-      regime = 'PEA Conjoint (PS 17,2 %)';
-      notes = `Dont ${round2(peaFranceRecon.stocksTotalEur)} € d'actions cotées et ${peaFranceCash} € de liquidités espèces`;
+      gain = peaFrancePortfolio.latentGainTotal;
+      tax = peaFranceFiscal.estimatedTaxNow;
+      regime = peaFranceFiscal.currentRegimeLabel;
+      isMature5Years = peaFranceFiscal.isMature5Years;
+      maturityDate = peaFranceFiscal.maturityLabelFr;
+      taxSavingsAtMaturityEur = round2(peaFranceFiscal.taxSavingsAtMaturity);
+      netValueAtMaturityEur = round2(item.value - peaFranceFiscal.estimatedTaxAtMaturity);
+      notes = `Dont ${round2(peaFrancePortfolio.stocksLiveTotal)} € d'actions cotées et ${peaFranceCash} € d'espèces. Échéance 5 ans : ${peaFranceFiscal.maturityLabelFr} (économie latente de ${round2(peaFranceFiscal.taxSavingsAtMaturity)} € au passage de 30 % à 17,2 %).`;
     } else if (low.includes('pea-pme') || low.includes('pea pme')) {
       gain = peaPmeTotal - peaPmeInvested;
-      tax = peaPmeTax;
-      regime = 'PEA-PME (PS 17,2 %)';
+      tax = peaPmeFiscal.estimatedTaxNow;
+      regime = peaPmeFiscal.currentRegimeLabel;
+      isMature5Years = peaPmeFiscal.isMature5Years;
+      maturityDate = peaPmeFiscal.maturityLabelFr;
+      taxSavingsAtMaturityEur = round2(peaPmeFiscal.taxSavingsAtMaturity);
+      netValueAtMaturityEur = round2(item.value - peaPmeFiscal.estimatedTaxAtMaturity);
     } else if (low.includes('cto') || low.includes('compte-titres')) {
       gain = ctoTotal - ctoInvested;
-      tax = ctoTax;
-      regime = 'PFU 30 %';
+      tax = ctoFiscal.estimatedTaxNow;
+      regime = ctoFiscal.currentRegimeLabel;
     } else if (low.includes('revolut')) {
       gain = revolutTotal - revolutInvested;
-      tax = revolutTax;
-      regime = 'PFU 30 %';
+      tax = revolutFiscal.estimatedTaxNow;
+      regime = revolutFiscal.currentRegimeLabel;
     } else if (low.includes('crypto')) {
       gain = cryptoTotal - cryptoInvested;
-      tax = cryptoTax;
-      regime = 'PFU 30 %';
+      tax = cryptoFiscal.estimatedTaxNow;
+      regime = cryptoFiscal.currentRegimeLabel;
     } else if (low.includes('crowdfunding')) {
       gain = crowdfundingEstimatedGain;
-      tax = cfTax;
-      regime = 'PFU 30 %';
+      tax = cfFiscal.estimatedTaxNow;
+      regime = cfFiscal.currentRegimeLabel;
     }
 
     return {
       id: low.replace(/[^a-z0-9]+/g, '_'),
       label: item.name,
       type: item.type,
+      categoryKey: item.categoryKey,
+      isDebt: item.isDebt,
       isBlocked: item.isBlocked,
       grossValueEur: round2(item.value),
       netValueEur: round2(item.value - tax),
       latentGainEur: round2(gain),
       estimatedTaxEur: round2(tax),
       taxRegime: regime,
-      weightPct: grossNetWorthEur > 0 ? round2((item.value / grossNetWorthEur) * 100) : 0,
+      isMature5Years,
+      maturityDate,
+      netValueAtMaturityEur,
+      taxSavingsAtMaturityEur,
+      weightPct: grossAssetsEur > 0 && !item.isDebt ? round2((item.value / grossAssetsEur) * 100) : 0,
       notes,
     };
   });
@@ -1122,43 +881,49 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
       ? Math.max(...parsedHistory.map((h) => h.val as number))
       : null;
 
-  // 11. Children's Accounts (Strictly Isolated from Household Net Worth)
-  const cassioRecon = reconstructJournalPortfolio(cassioRes.data, true, quotesMap);
-  const orpheeRecon = reconstructJournalPortfolio(orpheeRes.data, true, quotesMap);
+  // 11. Children's Accounts (Strictly Isolated from Household Net Worth, < 5 years = PFU 30%)
+  const cassioRecon = reconstructChildPeaFromRows(cassioRes.data, 'PEA_Cassio', quotesMap as any);
+  const orpheeRecon = reconstructChildPeaFromRows(orpheeRes.data, 'PEA_Orphee', quotesMap as any);
 
   const formatChildAccount = (
     account: 'PEA_Cassio' | 'PEA_Orphee',
     owner: 'Cassio' | 'Orphée',
-    recon: ReconstructedAccountResult
-  ) => ({
-    account,
-    owner,
-    totalValueEur: recon.stocksTotalEur,
-    totalInvestedEur: recon.investedTotalEur,
-    latentGainEur: recon.latentGainEur,
-    latentGainPct:
-      recon.investedTotalEur > 0
-        ? round2((recon.latentGainEur / recon.investedTotalEur) * 100)
-        : 0,
-    realizedGainEur: recon.realizedGainEur,
-    dividendsReceivedEur: recon.dividendsEur,
-    positions: recon.positions.map((p) => ({
+    recon: ReturnType<typeof reconstructChildPeaFromRows>
+  ) => {
+    const fiscalKey = account === 'PEA_Cassio' ? 'PEA_CASSIO' : 'PEA_ORPHEE';
+    const fiscal = computeEnvelopeFiscalProfile(fiscalKey, recon.stocksLiveTotal, recon.latentGainTotal);
+    return {
       account,
       owner,
-      ticker: p.ticker,
-      name: p.name,
-      shares: p.shares,
-      bonusShares: p.bonusShares,
-      pruEur: p.pruEur,
-      currentPriceEur: p.currentPriceEur,
-      investedEur: p.investedEur,
-      valueEur: p.valueEur,
-      latentGainEur: p.latentGainEur,
-      latentGainPct: p.latentGainPct,
-      weightInAccountPct:
-        recon.stocksTotalEur > 0 ? round2((p.valueEur / recon.stocksTotalEur) * 100) : 0,
-    })),
-  });
+      totalValueEur: round2(recon.stocksLiveTotal),
+      netValueEur: round2(fiscal.netValueNow),
+      estimatedTaxEur: round2(fiscal.estimatedTaxNow),
+      taxRegime: fiscal.currentRegimeLabel,
+      isMature5Years: fiscal.isMature5Years,
+      maturityDate: fiscal.maturityLabelFr,
+      taxSavingsAtMaturityEur: round2(fiscal.taxSavingsAtMaturity),
+      totalInvestedEur: round2(recon.totalInvestedActive),
+      latentGainEur: round2(recon.latentGainTotal),
+      latentGainPct: round2(recon.latentGainPercent),
+      realizedGainEur: round2(recon.realizedGainTotal),
+      dividendsReceivedEur: round2(recon.dividendsTotal),
+      positions: recon.positions.map((p) => ({
+        account,
+        owner,
+        ticker: p.ticker,
+        name: p.name,
+        shares: round2(p.shares),
+        bonusShares: round2(p.bonusShares),
+        pruEur: round2(p.pru),
+        currentPriceEur: round2(p.currentPrice),
+        investedEur: round2(p.totalInvested),
+        valueEur: round2(p.totalValue),
+        latentGainEur: round2(p.latentGain),
+        latentGainPct: round2(p.latentGainPercent),
+        weightInAccountPct: round2(p.weightPercent),
+      })),
+    };
+  };
 
   const upcomingDivs = getUpcomingDividends().map((d) => ({
     ticker: d.ticker,
@@ -1191,14 +956,14 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
     },
     householdSummary: {
       grossNetWorthEur: round2(grossNetWorthEur),
+      grossAssetsEur: round2(grossAssetsEur),
+      totalDebtsEur: round2(totalDebtsEur),
       netOfTaxWorthEur,
       estimatedLatentTaxEur,
       liquidWorthEur: round2(liquidWorthEur),
       blockedWorthEur: round2(blockedWorthEur),
-      liquidSharePct:
-        grossNetWorthEur > 0 ? round2((liquidWorthEur / grossNetWorthEur) * 100) : 0,
-      blockedSharePct:
-        grossNetWorthEur > 0 ? round2((blockedWorthEur / grossNetWorthEur) * 100) : 0,
+      liquidSharePct: patSummary.availableRatioPct,
+      blockedSharePct: patSummary.blockedRatioPct,
       currentYearDividendsEur: round2(currentYearDividendsEur),
       calendarYear,
       historyStats: {
@@ -1212,6 +977,7 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
             : null,
         measurementsCount: parsedHistory.length,
       },
+      envelopesByType: patSummary.typeBreakdown,
       envelopes: envelopesBreakdown,
     },
     positions: {
@@ -1219,7 +985,7 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
       multiBrokerDuplicates,
       childrenExcludedFromHousehold: {
         includedInHouseholdNetWorth: false,
-        combinedValueEur: round2(cassioRecon.stocksTotalEur + orpheeRecon.stocksTotalEur),
+        combinedValueEur: round2(cassioRecon.stocksLiveTotal + orpheeRecon.stocksLiveTotal),
         accounts: [
           formatChildAccount('PEA_Cassio', 'Cassio', cassioRecon),
           formatChildAccount('PEA_Orphee', 'Orphée', orpheeRecon),
@@ -1242,13 +1008,13 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
 export function getAgentApiSchema() {
   return {
     apiName: 'FinDash Local Agent Read-Only API',
-    version: '3.2.0',
+    version: '3.3.0',
     accessMode: 'READ_ONLY_GET',
     networkScope: 'LAN_AND_DOCKER_PRIVATE_ONLY',
     accountingRules: [
       'PEA_France est déjà inclus dans la ligne "PEA France" de Patrimoine : ne jamais l’additionner une seconde fois au patrimoine brut.',
       'Les comptes enfants (PEA_Cassio et PEA_Orphee) sont strictement exclus du patrimoine du foyer et présentés dans une section dédiée.',
-      'Les montants nets déduisent la fiscalité latente estimée : 17,2 % (PS) sur PEA/PEA France/PEA-PME et 30 % (PFU) sur CTO/Revolut/Crypto/Crowdfunding.',
+      'Fiscalité 5 ans PEA exacte : 17,2 % (PS) sur le PEA Principal (> 20 ans d’ancienneté) et PFU 30 % avant l’échéance des 5 ans sur PEA France (ouvert 06/2026 -> 06/2031), PEA-PME (ouvert 02/2023 -> 02/2028), PEA Cassio et PEA Orphée ; 30 % (PFU) sur CTO/Revolut/Crypto/Crowdfunding.',
       'Ajoutez ?anonymize=true sur n’importe quelle route pour masquer tous les montants en euros et ne conserver que les pourcentages (%).',
       'Ajoutez ?refresh=true pour forcer le rafraîchissement immédiat du cache mémoire (60 s).',
     ],
@@ -1298,6 +1064,8 @@ export async function getAgentResumePayload(options: {
     market: snap.market,
     householdSummary: {
       grossNetWorthEur: anon ? null : snap.householdSummary.grossNetWorthEur,
+      grossAssetsEur: anon ? null : snap.householdSummary.grossAssetsEur,
+      totalDebtsEur: anon ? null : snap.householdSummary.totalDebtsEur,
       netOfTaxWorthEur: anon ? null : snap.householdSummary.netOfTaxWorthEur,
       estimatedLatentTaxEur: anon ? null : snap.householdSummary.estimatedLatentTaxEur,
       liquidWorthEur: anon ? null : snap.householdSummary.liquidWorthEur,
@@ -1317,16 +1085,35 @@ export async function getAgentResumePayload(options: {
         totalGainSinceStartPct: snap.householdSummary.historyStats.totalGainSinceStartPct,
         measurementsCount: snap.householdSummary.historyStats.measurementsCount,
       },
+      envelopesByType: snap.householdSummary.envelopesByType.map((tb) => ({
+        type: tb.type,
+        grossValueEur: anon ? null : tb.grossValueEur,
+        availableEur: anon ? null : tb.availableEur,
+        blockedEur: anon ? null : tb.blockedEur,
+        debtEur: anon ? null : tb.debtEur,
+        sharePct: tb.sharePct,
+        count: tb.count,
+      })),
       envelopes: snap.householdSummary.envelopes.map((env) => ({
         id: env.id,
         label: env.label,
         type: env.type,
+        categoryKey: env.categoryKey,
+        isDebt: env.isDebt,
         isBlocked: env.isBlocked,
         grossValueEur: anon ? null : env.grossValueEur,
         netValueEur: anon ? null : env.netValueEur,
         latentGainEur: anon ? null : env.latentGainEur,
         estimatedTaxEur: anon ? null : env.estimatedTaxEur,
         taxRegime: env.taxRegime,
+        isMature5Years: env.isMature5Years,
+        maturityDate: env.maturityDate,
+        netValueAtMaturityEur:
+          anon || env.netValueAtMaturityEur === undefined ? undefined : env.netValueAtMaturityEur,
+        taxSavingsAtMaturityEur:
+          anon || env.taxSavingsAtMaturityEur === undefined
+            ? undefined
+            : env.taxSavingsAtMaturityEur,
         weightPct: env.weightPct,
         notes: anon ? undefined : env.notes,
       })),
@@ -1341,6 +1128,12 @@ export async function getAgentResumePayload(options: {
         owner: c.owner,
         positionsCount: c.positions.length,
         totalValueEur: anon ? null : c.totalValueEur,
+        netValueEur: anon ? null : c.netValueEur,
+        estimatedTaxEur: anon ? null : c.estimatedTaxEur,
+        taxRegime: c.taxRegime,
+        isMature5Years: c.isMature5Years,
+        maturityDate: c.maturityDate,
+        taxSavingsAtMaturityEur: anon ? null : c.taxSavingsAtMaturityEur,
         latentGainPct: c.latentGainPct,
       })),
     },
@@ -1390,6 +1183,12 @@ export async function getAgentPositionsPayload(options: {
         account: acc.account,
         owner: acc.owner,
         totalValueEur: anon ? null : acc.totalValueEur,
+        netValueEur: anon ? null : acc.netValueEur,
+        estimatedTaxEur: anon ? null : acc.estimatedTaxEur,
+        taxRegime: acc.taxRegime,
+        isMature5Years: acc.isMature5Years,
+        maturityDate: acc.maturityDate,
+        taxSavingsAtMaturityEur: anon ? null : acc.taxSavingsAtMaturityEur,
         totalInvestedEur: anon ? null : acc.totalInvestedEur,
         latentGainEur: anon ? null : acc.latentGainEur,
         latentGainPct: acc.latentGainPct,

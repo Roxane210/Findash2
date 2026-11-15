@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile pour FinDash v3.2.0 (Full-stack Node.js 24 LTS + Express + React)
+# Multi-stage Dockerfile pour FinDash v3.3.0 (Full-stack Node.js 24 LTS + Express + React)
 FROM node:24-alpine AS builder
 
 WORKDIR /app
@@ -11,7 +11,7 @@ FROM node:24-alpine AS runner
 WORKDIR /app
 
 LABEL org.opencontainers.image.title="FinDash" \
-      org.opencontainers.image.version="3.2.0"
+      org.opencontainers.image.version="3.3.0"
 
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -21,6 +21,7 @@ RUN npm install --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
+COPY --from=builder /app/src ./src
 COPY --from=builder /app/server.ts ./server.ts
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
 

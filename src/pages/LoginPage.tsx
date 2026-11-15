@@ -61,7 +61,7 @@ export default function LoginPage() {
 
         <div className="relative z-10 flex items-baseline gap-2.5">
           <span className="text-xl font-bold tracking-tight text-zinc-100">FinDash</span>
-          <span className="text-xs font-mono tabular-nums text-zinc-500">v3.2.0</span>
+          <span className="text-xs font-mono tabular-nums text-zinc-500">v3.3.0</span>
         </div>
 
         <div className="relative z-10 max-w-xl space-y-6 my-auto py-12">
@@ -125,7 +125,7 @@ export default function LoginPage() {
           <div className="flex items-baseline justify-between lg:hidden pb-4 border-b border-zinc-800/80">
             <div className="flex items-baseline gap-2">
               <span className="text-lg font-bold tracking-tight text-zinc-100">FinDash</span>
-              <span className="text-xs font-mono tabular-nums text-zinc-500">v3.2.0</span>
+              <span className="text-xs font-mono tabular-nums text-zinc-500">v3.3.0</span>
             </div>
             <span className="text-xs text-zinc-400">Accès protégé</span>
           </div>

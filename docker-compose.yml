@@ -1,7 +1,7 @@
 services:
   findash:
     container_name: findash
-    image: findash:3.2.0
+    image: findash:3.3.0
     build:
       context: .
       dockerfile: Dockerfile
@@ -25,6 +25,9 @@ services:
       - GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL=${GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL:-}
       - GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY=${GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY:-}
       - GOOGLE_APPLICATION_CREDENTIALS=${GOOGLE_APPLICATION_CREDENTIALS:-}
+      - SNAPSHOT_CRON_SCHEDULE=${SNAPSHOT_CRON_SCHEDULE:-}
+      - WEBHOOK_NOTIFY_URL=${WEBHOOK_NOTIFY_URL:-}
+      - WEBHOOK_OVERDUE_ALERT_ENABLED=${WEBHOOK_OVERDUE_ALERT_ENABLED:-false}
     # Optionnel : si vous utilisez un fichier JSON sur le NAS au lieu de GOOGLE_SERVICE_ACCOUNT_KEY :
     # volumes:
     #   - /chemin/sur/nas/service-account.json:/app/service-account.json:ro

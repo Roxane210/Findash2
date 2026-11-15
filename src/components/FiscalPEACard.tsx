@@ -1,22 +1,29 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import {
   ShieldCheck,
   Calendar,
   CheckCircle2,
-  AlertCircle,
-  HelpCircle,
   Info,
   Clock,
   Sparkles,
-  TrendingUp,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 import { usePrivacy } from '../context/PrivacyContext';
+import {
+  computeEnvelopeFiscalProfile,
+  DEFAULT_ENVELOPE_FISCAL_SPECS,
+  EnvelopeFiscalOverridesMap,
+  loadEnvelopeFiscalOverrides,
+  saveEnvelopeFiscalOverrides,
+} from '../services/financeAnalytics';
 
 interface FiscalPEACardProps {
-  accountType?: 'PEA' | 'PEA_PME';
+  accountType?: 'PEA' | 'PEA_FRANCE' | 'PEA_PME';
   totalInvested?: number;
   currentValuation?: number;
+  latentGain?: number;
   customMaxLimit?: number;
 }
 
@@ -29,29 +36,116 @@ function formatEUR(val: number): string {
   }).format(val);
 }
 
+function formatMonthLabelFr(ym: string): string {
+  const m = String(ym || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return ym;
+  const date = new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, 1);
+  return new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }).format(date);
+}
+
 export default function FiscalPEACard({
   accountType = 'PEA',
   totalInvested,
   currentValuation,
+  latentGain,
   customMaxLimit,
 }: FiscalPEACardProps) {
   const { isPrivate } = usePrivacy();
+  const [overrides, setOverrides] = useState<EnvelopeFiscalOverridesMap>(() => loadEnvelopeFiscalOverrides());
+  const [isEditing, setIsEditing] = useState(false);
 
-  const isPeaClassic = accountType === 'PEA';
-  const maxDeposit = customMaxLimit ?? (isPeaClassic ? 150000 : 75000);
+  const spec = DEFAULT_ENVELOPE_FISCAL_SPECS[accountType];
+  const currentOv = overrides[accountType] || {};
 
-  // User explicit data:
-  // PEA: Au max des versements (150 000 €), ouvert il y a plus de 20 ans
-  // PEA PME: Plafond de 75 000 €, ouvert en février 2023.
-  const actualDeposits = isPeaClassic ? 150000 : (totalInvested ?? 6683);
+  const [draftMonth, setDraftMonth] = useState<string>(currentOv.openingMonth || spec.defaultOpeningMonth);
+  const [draftDeposits, setDraftDeposits] = useState<string>(
+    currentOv.manualDepositsEur !== undefined && currentOv.manualDepositsEur !== null
+      ? String(currentOv.manualDepositsEur)
+      : ''
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      const latest = loadEnvelopeFiscalOverrides();
+      setOverrides(latest);
+      const ov = latest[accountType] || {};
+      setDraftMonth(ov.openingMonth || spec.defaultOpeningMonth);
+      setDraftDeposits(
+        ov.manualDepositsEur !== undefined && ov.manualDepositsEur !== null
+          ? String(ov.manualDepositsEur)
+          : ''
+      );
+    };
+    window.addEventListener('findash:fiscal-config-updated', sync);
+    return () => window.removeEventListener('findash:fiscal-config-updated', sync);
+  }, [accountType, spec.defaultOpeningMonth]);
+
+  const maxDeposit = customMaxLimit ?? spec.legalCeilingEur ?? 150000;
+  const autoDeposits =
+    accountType === 'PEA'
+      ? 150000
+      : totalInvested !== undefined && totalInvested > 0
+      ? totalInvested
+      : accountType === 'PEA_PME'
+      ? 6683
+      : 0;
+
+  const actualDeposits =
+    currentOv.manualDepositsEur !== undefined && currentOv.manualDepositsEur !== null
+      ? currentOv.manualDepositsEur
+      : autoDeposits;
+
   const remainingDeposit = Math.max(0, maxDeposit - actualDeposits);
   const depositPct = Math.min(100, Math.max(0, (actualDeposits / maxDeposit) * 100));
 
-  // Age calculation
-  // For PEA PME: Opened Feb 2023 -> 5 years cap is Feb 2028
-  const openingDateStr = isPeaClassic ? 'Il y a plus de 20 ans (> 2004)' : 'Février 2023';
-  const is5YearsReached = isPeaClassic; // PEA classic has > 20 years, so YES, 100% exonerated
-  const maturityDateStr = isPeaClassic ? 'Atteint (Franchise acquise)' : 'Février 2028 (dans ~1 an et demi)';
+  const effectiveValuation = currentValuation ?? actualDeposits;
+  const effectiveLatentGain =
+    latentGain !== undefined ? latentGain : Math.max(0, effectiveValuation - actualDeposits);
+
+  const fiscalProfile = computeEnvelopeFiscalProfile(
+    accountType,
+    effectiveValuation,
+    effectiveLatentGain,
+    overrides
+  );
+
+  const isMature = fiscalProfile.isMature5Years;
+  const titleLabel =
+    accountType === 'PEA'
+      ? 'PEA Principal'
+      : accountType === 'PEA_FRANCE'
+      ? 'PEA France (Conjoint)'
+      : 'PEA-PME';
+
+  const handleSaveOverrides = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedDep = draftDeposits.trim() === '' ? null : Math.max(0, Number(draftDeposits));
+    const next: EnvelopeFiscalOverridesMap = {
+      ...overrides,
+      [accountType]: {
+        openingMonth: /^\d{4}-\d{2}$/.test(draftMonth) ? draftMonth : spec.defaultOpeningMonth,
+        manualDepositsEur: parsedDep !== null && Number.isFinite(parsedDep) ? parsedDep : null,
+      },
+    };
+    setOverrides(next);
+    saveEnvelopeFiscalOverrides(next);
+    setIsEditing(false);
+  };
+
+  const handleResetOverrides = () => {
+    const next: EnvelopeFiscalOverridesMap = { ...overrides };
+    delete next[accountType];
+    setOverrides(next);
+    saveEnvelopeFiscalOverrides(next);
+    setDraftMonth(spec.defaultOpeningMonth);
+    setDraftDeposits('');
+    setIsEditing(false);
+  };
+
+  const openingDisplay =
+    accountType === 'PEA' && !currentOv.openingMonth
+      ? 'Il y a plus de 20 ans (> 2004)'
+      : formatMonthLabelFr(fiscalProfile.openingMonth);
 
   return (
     <Card className="bg-zinc-900/70 border-white/10 overflow-hidden">
@@ -59,28 +153,37 @@ export default function FiscalPEACard({
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <CardTitle className="text-base font-semibold flex items-center gap-2 text-white">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Suivi du Plafond Légal & Fiscalité {isPeaClassic ? 'PEA' : 'PEA-PME'}</span>
+            <span>Suivi du Plafond Légal & Fiscalité {titleLabel}</span>
           </CardTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span
               className={`text-xs px-2.5 py-0.5 rounded-full font-semibold flex items-center gap-1.5 ${
-                is5YearsReached
+                isMature
                   ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                   : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
               }`}
             >
-              {is5YearsReached ? (
+              {isMature ? (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Exonération IR acquise (&gt; 5 ans)</span>
+                  <span>Exonération IR acquise (&gt; 5 ans · PS 17,2 %)</span>
                 </>
               ) : (
                 <>
                   <Clock className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Cap des 5 ans en cours (02/2028)</span>
+                  <span>PFU 30 % avant 5 ans · Échéance {fiscalProfile.maturityLabelFr}</span>
                 </>
               )}
             </span>
+
+            <button
+              type="button"
+              onClick={() => setIsEditing((v) => !v)}
+              className="text-xs px-2.5 py-0.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/10 flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3 h-3 text-emerald-400" />
+              <span>Ajuster dates / versements</span>
+            </button>
           </div>
         </div>
         <CardDescription className="text-xs text-zinc-400">
@@ -89,11 +192,68 @@ export default function FiscalPEACard({
       </CardHeader>
 
       <CardContent className="space-y-4">
+        {/* Inline override form */}
+        {isEditing && (
+          <form
+            onSubmit={handleSaveOverrides}
+            className="p-3.5 rounded-xl bg-zinc-950/90 border border-emerald-500/30 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
+          >
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-zinc-300">
+                Mois d'ouverture fiscale
+              </label>
+              <input
+                type="month"
+                value={draftMonth}
+                onChange={(e) => setDraftMonth(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-zinc-300">
+                Versements cumulés manuels (€)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                placeholder={`Auto (${Math.round(autoDeposits)} €)`}
+                value={draftDeposits}
+                onChange={(e) => setDraftDeposits(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-white/15 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Enregistrer
+              </button>
+              <button
+                type="button"
+                onClick={handleResetOverrides}
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                title="Revenir aux valeurs calculées"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Défaut</span>
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* Progress bar of legal deposit ceiling */}
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="text-zinc-300 font-medium">
-              Versements effectués :{' '}
+              Versements effectués{' '}
+              {currentOv.manualDepositsEur !== undefined && currentOv.manualDepositsEur !== null && (
+                <span className="text-[10px] text-amber-300">(ajusté)</span>
+              )}{' '}
+              :{' '}
               <span className="font-bold text-white font-mono">
                 {isPrivate ? '•••• €' : formatEUR(actualDeposits)}
               </span>
@@ -106,7 +266,6 @@ export default function FiscalPEACard({
             </span>
           </div>
 
-          {/* Graphical Progress Bar */}
           <div className="w-full h-3.5 bg-zinc-950 rounded-full overflow-hidden border border-white/10 p-0.5 relative">
             <div
               className={`h-full rounded-full transition-all duration-500 ${
@@ -139,26 +298,48 @@ export default function FiscalPEACard({
               <span>Ancienneté du plan</span>
               <Calendar className="w-3.5 h-3.5 text-zinc-400" />
             </div>
-            <div className="text-sm font-bold text-white mt-1">
-              {openingDateStr}
-            </div>
-            <div className="text-[11px] text-emerald-400 flex items-center gap-1">
-              <span>Cap 5 ans : {maturityDateStr}</span>
+            <div className="text-sm font-bold text-white mt-1 capitalize">{openingDisplay}</div>
+            <div className={`text-[11px] flex items-center gap-1 ${isMature ? 'text-emerald-400' : 'text-amber-400'}`}>
+              <span>
+                {isMature
+                  ? 'Cap 5 ans atteint (Franchise IR acquise)'
+                  : `Cap 5 ans : ${fiscalProfile.maturityLabelFr} (${fiscalProfile.monthsUntilMaturity} mois)`}
+              </span>
             </div>
           </div>
 
-          {/* Status 2: Fiscalité en vigueur */}
+          {/* Status 2: Fiscalité en vigueur / Projection à 5 ans */}
           <div className="p-3.5 rounded-xl bg-zinc-950/60 border border-white/5 space-y-1">
             <div className="text-[11px] uppercase tracking-wider text-zinc-400 font-medium flex items-center justify-between">
-              <span>Fiscalité des Plus-values</span>
+              <span>{isMature ? 'Fiscalité des Plus-values' : 'Net Actuel vs Échéance 5 ans'}</span>
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
             </div>
-            <div className="text-sm font-bold text-emerald-400 mt-1 flex items-center gap-1">
-              {is5YearsReached ? 'Exonération totale IR (0 %)' : 'En attente des 5 ans (12.8 %)'}
-            </div>
-            <div className="text-[11px] text-zinc-400">
-              Prélèvements sociaux de 17,2 % uniquement lors des retraits
-            </div>
+            {isMature ? (
+              <>
+                <div className="text-sm font-bold text-emerald-400 mt-1">
+                  Exonération totale IR (0 %)
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  Prélèvements sociaux de 17,2 % uniquement lors des retraits
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-sm font-bold text-amber-400 mt-1 font-mono">
+                  Actuel (PFU 30 %) : {isPrivate ? '•••• €' : formatEUR(fiscalProfile.netValueNow)}
+                </div>
+                <div className="text-[11px] text-emerald-400 font-mono">
+                  À 5 ans ({fiscalProfile.maturityLabelFr}, 17,2 %) :{' '}
+                  {isPrivate ? '•••• €' : formatEUR(fiscalProfile.netValueAtMaturity)}
+                  {fiscalProfile.taxSavingsAtMaturity > 0 && (
+                    <span className="text-emerald-300 font-semibold">
+                      {' '}
+                      (+{isPrivate ? '••• €' : formatEUR(fiscalProfile.taxSavingsAtMaturity)})
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Status 3: Retraits & Clôture */}
@@ -168,12 +349,12 @@ export default function FiscalPEACard({
               <Sparkles className="w-3.5 h-3.5 text-blue-400" />
             </div>
             <div className="text-sm font-bold text-white mt-1">
-              {is5YearsReached ? 'Retraits libres sans clôture' : 'Retrait entraîne clôture'}
+              {isMature ? 'Retraits libres sans clôture' : 'Retrait entraîne clôture'}
             </div>
             <div className="text-[11px] text-zinc-400">
-              {is5YearsReached
+              {isMature
                 ? 'Les retraits partiels ne ferment pas le compte'
-                : 'Tout retrait avant 5 ans entraîne la clôture du plan'}
+                : `Tout retrait avant ${fiscalProfile.maturityLabelFr} entraîne la clôture et le PFU 30 %`}
             </div>
           </div>
         </div>
@@ -183,16 +364,24 @@ export default function FiscalPEACard({
           <Info className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <div>
             <strong className="text-zinc-200">
-              {isPeaClassic ? 'Plafond PEA 150 000 € atteint' : 'Règle de cumul PEA + PEA-PME'} :
+              {accountType === 'PEA_PME'
+                ? 'Règle de cumul PEA + PEA-PME (225 000 €)'
+                : accountType === 'PEA_FRANCE'
+                ? 'Plafond PEA Conjoint (150 000 €) & Économie d\'impôt à 5 ans'
+                : 'Plafond PEA 150 000 € atteint'}{' '}
+              :
             </strong>{' '}
-            {isPeaClassic ? (
+            {accountType === 'PEA_PME' ? (
               <span>
-                Le total de vos versements est au maximum légal autorisé (150 000 €). Vos dividendes et plus-values
-                continuent de fructifier et de se réinvestir à l'intérieur de l'enveloppe sans aucune limitation de montant !
+                Le plafond propre du PEA-PME est de 75 000 €, sous réserve du plafond global cumulé PEA + PEA-PME de 225 000 € par titulaire. Après {fiscalProfile.maturityLabelFr}, le taux passe de 30 % (PFU) à 17,2 % (PS).
+              </span>
+            ) : accountType === 'PEA_FRANCE' ? (
+              <span>
+                Ce PEA bénéficie d'un plafond indépendant de 150 000 € (foyer fiscal : jusqu'à 300 000 € sur deux PEA). En mode Net Fiscal avant le {fiscalProfile.maturityLabelFr}, les plus-values sont estimées au PFU 30 % ; l'attente de l'échéance libère {isPrivate ? '•••• €' : formatEUR(fiscalProfile.taxSavingsAtMaturity)} d'économie d'IR (12,8 %).
               </span>
             ) : (
               <span>
-                Le plafond du PEA-PME est de 75 000 €, avec un plafond global cumulé PEA + PEA-PME de 225 000 € par titulaire.
+                Le total de vos versements est au maximum légal autorisé (150 000 €). Vos dividendes et plus-values continuent de fructifier à l'intérieur de l'enveloppe avec 0 % d'IR acquis.
               </span>
             )}
           </div>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   ComposedChart,
   Bar,
@@ -12,18 +12,17 @@ import {
 import { ChartContainer } from './ui/ChartContainer';
 import {
   Calendar,
-  HandCoins,
   ShieldCheck,
   TrendingUp,
   Target,
-  Clock,
   Sparkles,
-  Layers,
-  ChevronRight,
   Info,
+  Coins,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
-import { formatEURGlobal } from '../context/PrivacyContext';
+import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+
+export const RETIREMENT_TARGET_STORAGE_KEY = 'findash_retirement_target_v1';
 
 export interface MonthlyDividendData {
   monthIndex: number;
@@ -43,8 +42,47 @@ interface RetirementDividendForecastCardProps {
   ctoTotal: number;
   peaPmeTotal: number;
   revolutTotal: number;
+  crowdfundingAnnualInterestEur?: number;
   activeAccountFilter?: string;
   currentYear?: number;
+}
+
+interface PersistedRetirementConfig {
+  monthlyRetirementTarget: number;
+  pensionYearTarget: number;
+  annualDividendGrowthRate: number;
+  includeCrowdfunding: boolean;
+}
+
+function loadPersistedRetirementConfig(defaultYear: number): PersistedRetirementConfig {
+  const fallback: PersistedRetirementConfig = {
+    monthlyRetirementTarget: 1000,
+    pensionYearTarget: Math.max(2028, defaultYear),
+    annualDividendGrowthRate: 4.5,
+    includeCrowdfunding: false,
+  };
+  try {
+    const raw = localStorage.getItem(RETIREMENT_TARGET_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return {
+      monthlyRetirementTarget:
+        typeof parsed.monthlyRetirementTarget === 'number' && parsed.monthlyRetirementTarget >= 300
+          ? parsed.monthlyRetirementTarget
+          : fallback.monthlyRetirementTarget,
+      pensionYearTarget:
+        typeof parsed.pensionYearTarget === 'number' && parsed.pensionYearTarget >= defaultYear
+          ? parsed.pensionYearTarget
+          : fallback.pensionYearTarget,
+      annualDividendGrowthRate:
+        typeof parsed.annualDividendGrowthRate === 'number'
+          ? parsed.annualDividendGrowthRate
+          : fallback.annualDividendGrowthRate,
+      includeCrowdfunding: Boolean(parsed.includeCrowdfunding),
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export default function RetirementDividendForecastCard({
@@ -54,22 +92,61 @@ export default function RetirementDividendForecastCard({
   ctoTotal,
   peaPmeTotal,
   revolutTotal,
-  activeAccountFilter = 'all',
+  crowdfundingAnnualInterestEur = 0,
   currentYear = new Date().getFullYear(),
 }: RetirementDividendForecastCardProps) {
-  // Retirement simulation target (monthly target pension complement)
-  const [monthlyRetirementTarget, setMonthlyRetirementTarget] = useState<number>(1000);
-  const [pensionYearTarget, setPensionYearTarget] = useState<number>(2028); // Carac annuity / full maturity horizon
-  const [annualDividendGrowthRate, setAnnualDividendGrowthRate] = useState<number>(4.5); // % annual dividend increase
+  const { taxMode } = usePrivacy();
+  const initialCfg = useMemo(() => loadPersistedRetirementConfig(currentYear), [currentYear]);
+
+  const [monthlyRetirementTarget, setMonthlyRetirementTarget] = useState<number>(
+    initialCfg.monthlyRetirementTarget
+  );
+  const [pensionYearTarget, setPensionYearTarget] = useState<number>(initialCfg.pensionYearTarget);
+  const [annualDividendGrowthRate, setAnnualDividendGrowthRate] = useState<number>(
+    initialCfg.annualDividendGrowthRate
+  );
+  const [includeCrowdfunding, setIncludeCrowdfunding] = useState<boolean>(
+    initialCfg.includeCrowdfunding
+  );
   const [selectedMonthIndex, setSelectedMonthIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        RETIREMENT_TARGET_STORAGE_KEY,
+        JSON.stringify({
+          monthlyRetirementTarget,
+          pensionYearTarget,
+          annualDividendGrowthRate,
+          includeCrowdfunding,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [monthlyRetirementTarget, pensionYearTarget, annualDividendGrowthRate, includeCrowdfunding]);
 
   const formatEUR = (val: number, options?: { compact?: boolean; showSign?: boolean }) => {
     return formatEURGlobal(val, options);
   };
 
+  const hasCrowdfunding = crowdfundingAnnualInterestEur > 0;
+  const cfMonthly = hasCrowdfunding && includeCrowdfunding ? crowdfundingAnnualInterestEur / 12 : 0;
+  const activeCfAnnual = hasCrowdfunding && includeCrowdfunding ? crowdfundingAnnualInterestEur : 0;
+
+  // Estimation nette de fiscalité des flux passifs annuels :
+  // PEA > 5 ans : PS 17,2 % sur retraits ; CTO / Revolut / Crowdfunding : PFU 30 % ; PEA-PME (< 5 ans) : PFU 30 %
+  const netEstimatedAnnualDividends =
+    peaTotal * (1 - 0.172) +
+    (ctoTotal + revolutTotal + peaPmeTotal) * (1 - 0.3) +
+    activeCfAnnual * (1 - 0.3);
+
+  const grossCombinedAnnual = annualTotal + activeCfAnnual;
+  const effectiveAnnualDisplay = taxMode === 'net' ? netEstimatedAnnualDividends : grossCombinedAnnual;
+
   const monthlyAverage = useMemo(() => {
-    return annualTotal > 0 ? annualTotal / 12 : 0;
-  }, [annualTotal]);
+    return effectiveAnnualDisplay > 0 ? effectiveAnnualDisplay / 12 : 0;
+  }, [effectiveAnnualDisplay]);
 
   const targetAnnualDividend = useMemo(() => {
     return monthlyRetirementTarget * 12;
@@ -77,47 +154,54 @@ export default function RetirementDividendForecastCard({
 
   const retirementCoveragePct = useMemo(() => {
     if (targetAnnualDividend <= 0) return 0;
-    return Math.min(250, (annualTotal / targetAnnualDividend) * 100);
-  }, [annualTotal, targetAnnualDividend]);
+    return Math.min(250, (effectiveAnnualDisplay / targetAnnualDividend) * 100);
+  }, [effectiveAnnualDisplay, targetAnnualDividend]);
 
-  // Projected dividend income at pensionYearTarget
+  // Projected dividend income at pensionYearTarget (equity dividends grow at annualDividendGrowthRate, crowdfunding remains flat coupon)
   const yearsUntilTarget = Math.max(0, pensionYearTarget - currentYear);
+  const projectedEquityBase = taxMode === 'net'
+    ? peaTotal * (1 - 0.172) + (ctoTotal + revolutTotal + peaPmeTotal) * (1 - 0.172) // PEA-PME > 5 ans en 2028
+    : annualTotal;
+
   const projectedRetirementDividendAnnual = useMemo(() => {
-    return annualTotal * Math.pow(1 + annualDividendGrowthRate / 100, yearsUntilTarget);
-  }, [annualTotal, annualDividendGrowthRate, yearsUntilTarget]);
+    const eqProjected = projectedEquityBase * Math.pow(1 + annualDividendGrowthRate / 100, yearsUntilTarget);
+    const cfPart = taxMode === 'net' ? activeCfAnnual * (1 - 0.3) : activeCfAnnual;
+    return eqProjected + cfPart;
+  }, [projectedEquityBase, annualDividendGrowthRate, yearsUntilTarget, activeCfAnnual, taxMode]);
 
   const projectedMonthlyDividend = projectedRetirementDividendAnnual / 12;
-  const projectedCoveragePct = targetAnnualDividend > 0
-    ? (projectedRetirementDividendAnnual / targetAnnualDividend) * 100
-    : 0;
+  const projectedCoveragePct =
+    targetAnnualDividend > 0 ? (projectedRetirementDividendAnnual / targetAnnualDividend) * 100 : 0;
 
-  // Enhance monthly data with cumulative run-rate and retirement target reference
+  // Enhance monthly data with optional crowdfunding coupon & cumulative run-rate
   const chartData = useMemo(() => {
     let runningCumulative = 0;
     return monthlyData.map((m) => {
-      runningCumulative += m.total;
+      const cfMonthRounded = Math.round(cfMonthly * 100) / 100;
+      const monthTotal = m.total + cfMonthRounded;
+      runningCumulative += monthTotal;
       return {
         ...m,
+        Crowdfunding: cfMonthRounded,
+        totalWithCf: Math.round(monthTotal * 100) / 100,
         cumulative: Math.round(runningCumulative * 100) / 100,
         targetMonthly: monthlyRetirementTarget,
       };
     });
-  }, [monthlyData, monthlyRetirementTarget]);
+  }, [monthlyData, monthlyRetirementTarget, cfMonthly]);
 
-  // Highest payment month
   const peakMonth = useMemo(() => {
-    return [...monthlyData].sort((a, b) => b.total - a.total)[0] || null;
-  }, [monthlyData]);
+    return [...chartData].sort((a, b) => b.totalWithCf - a.totalWithCf)[0] || null;
+  }, [chartData]);
 
-  // Selected month detail
-  const activeMonthData = selectedMonthIndex !== null ? monthlyData[selectedMonthIndex] : null;
+  const activeMonthData = selectedMonthIndex !== null ? chartData[selectedMonthIndex] : null;
 
   return (
     <Card className="bg-zinc-900/70 border-emerald-500/20 overflow-hidden shadow-xl">
       <CardHeader className="pb-3 border-b border-zinc-800/80">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 <ShieldCheck className="w-4 h-4" />
               </span>
@@ -125,19 +209,39 @@ export default function RetirementDividendForecastCard({
                 Revenus de Rente Attendus & Planification Retraite ({currentYear})
               </CardTitle>
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                Objectif Rente
+                {taxMode === 'net' ? 'Vue Net Fiscal' : 'Objectif Rente Brut'}
               </span>
             </div>
             <CardDescription className="text-xs text-zinc-400">
-              Simulation du flux de dividendes réels attendus sur les 12 mois de l'année ({formatEUR(annualTotal)}/an soit ~{formatEUR(monthlyAverage)}/mois)
-              et adéquation avec votre objectif de retraite.
+              Simulation des dividendes réels ({formatEUR(grossCombinedAnnual)}/an brut · ~
+              {formatEUR(netEstimatedAnnualDividends)}/an net fiscal estimé) et couverture de votre cible retraite.
             </CardDescription>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {hasCrowdfunding && (
+              <button
+                type="button"
+                onClick={() => setIncludeCrowdfunding((v) => !v)}
+                className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  includeCrowdfunding
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  Inclure intérêts Crowdfunding (+{formatEUR(crowdfundingAnnualInterestEur, { compact: true })}/an)
+                </span>
+              </button>
+            )}
             <div className="px-3 py-1.5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex items-center gap-2">
-              <span className="text-[11px] text-zinc-400">Rente Annuelle Actuelle :</span>
-              <span className="text-xs font-bold text-emerald-400">{formatEUR(annualTotal)}</span>
+              <span className="text-[11px] text-zinc-400">
+                Rente {taxMode === 'net' ? 'Nette' : 'Brute'} :
+              </span>
+              <span className="text-xs font-bold text-emerald-400">
+                {formatEUR(effectiveAnnualDisplay)}
+              </span>
             </div>
             <div className="px-3 py-1.5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex items-center gap-2">
               <span className="text-[11px] text-zinc-400">Moyenne / mois :</span>
@@ -148,7 +252,7 @@ export default function RetirementDividendForecastCard({
       </CardHeader>
 
       <CardContent className="pt-5 space-y-6">
-        {/* Top Interactive Retirement Planning Controls */}
+        {/* Interactive Retirement Planning Controls (Persisted) */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-zinc-950/60 border border-zinc-800/80">
           <div className="space-y-1.5">
             <div className="flex justify-between text-xs">
@@ -223,7 +327,7 @@ export default function RetirementDividendForecastCard({
             />
             <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
               <span>0% (stable)</span>
-              <span>4.5% (historique aristocrats)</span>
+              <span>4.5% (aristocrats)</span>
               <span>8% (réinvesti)</span>
             </div>
           </div>
@@ -234,7 +338,9 @@ export default function RetirementDividendForecastCard({
           <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
             <div className="text-[11px] font-medium text-zinc-400 flex items-center justify-between">
               <span>Couverture Actuelle Cible</span>
-              <span className="font-mono text-emerald-400 font-semibold">{retirementCoveragePct.toFixed(1)}%</span>
+              <span className="font-mono text-emerald-400 font-semibold">
+                {retirementCoveragePct.toFixed(1)}%
+              </span>
             </div>
             <div className="mt-2 h-2 w-full bg-zinc-800 rounded-full overflow-hidden">
               <div
@@ -265,7 +371,8 @@ export default function RetirementDividendForecastCard({
               {formatEUR(projectedMonthlyDividend)} / mois
             </div>
             <div className="text-[11px] text-zinc-400 mt-1">
-              Soit <strong className="text-zinc-200">{formatEUR(projectedRetirementDividendAnnual)} / an</strong> ({projectedCoveragePct.toFixed(0)}% de la cible)
+              Soit <strong className="text-zinc-200">{formatEUR(projectedRetirementDividendAnnual)} / an</strong> (
+              {projectedCoveragePct.toFixed(0)}% de la cible)
             </div>
           </div>
 
@@ -278,31 +385,31 @@ export default function RetirementDividendForecastCard({
               {peakMonth?.monthName || 'Mai'}
             </div>
             <div className="text-[11px] text-zinc-400 mt-1">
-              Attendu : <strong className="text-zinc-200">{formatEUR(peakMonth?.total || 0)}</strong> sur ce seul mois
+              Attendu : <strong className="text-zinc-200">{formatEUR(peakMonth?.totalWithCf || 0)}</strong> sur ce seul mois
             </div>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
             <div className="text-[11px] font-medium text-zinc-400 flex items-center justify-between">
-              <span>Enveloppe Fiscale Retraite</span>
+              <span>Flux Brut vs Net Fiscal</span>
               <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
             </div>
-            <div className="text-sm font-bold text-white mt-1 flex items-center gap-1.5">
+            <div className="text-sm font-bold text-white mt-1 flex items-center gap-1.5 font-mono">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              PEA : {((peaTotal / (annualTotal || 1)) * 100).toFixed(0)}% du flux
+              Net estimé : {formatEUR(netEstimatedAnnualDividends)}/an
             </div>
             <div className="text-[11px] text-zinc-400 mt-1">
-              Rente 100% exonérée d'impôt sur le revenu (PS 17.2%)
+              PEA ({((peaTotal / (annualTotal || 1)) * 100).toFixed(0)}% actions) taxé à 17,2 % · PFU 30 % hors PEA
             </div>
           </div>
         </div>
 
-        {/* Main Recharts Composed Chart: Stacked Accounts Bar + Cumulative Line + Retirement Target Reference */}
+        {/* Main Recharts Composed Chart */}
         <div className="space-y-2">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
             <div className="font-semibold text-zinc-200 flex items-center gap-2">
               <Calendar className="w-4 h-4 text-emerald-400" />
-              <span>Calendrier Mensuel Prévisionnel des Dividendes ({currentYear})</span>
+              <span>Calendrier Mensuel Prévisionnel ({currentYear})</span>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[11px]">
               <span className="flex items-center gap-1.5 text-zinc-300">
@@ -317,6 +424,11 @@ export default function RetirementDividendForecastCard({
               <span className="flex items-center gap-1.5 text-zinc-300">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#f59e0b]" /> Revolut
               </span>
+              {includeCrowdfunding && hasCrowdfunding && (
+                <span className="flex items-center gap-1.5 text-zinc-300">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[#ec4899]" /> Crowdfunding
+                </span>
+              )}
               <span className="flex items-center gap-1.5 text-amber-300">
                 <span className="w-3 h-0.5 bg-amber-400" /> Cible Retraite ({formatEUR(monthlyRetirementTarget)}/m)
               </span>
@@ -358,14 +470,22 @@ export default function RetirementDividendForecastCard({
                   tickFormatter={(v) => `${(v / 1000).toFixed(0)}k€`}
                 />
                 <Tooltip
-                  content={({ active, payload, label }) => {
+                  content={({ active, payload }) => {
                     if (active && payload && payload.length) {
-                      const data = payload[0].payload as MonthlyDividendData & { cumulative: number };
+                      const data = payload[0].payload as MonthlyDividendData & {
+                        Crowdfunding: number;
+                        totalWithCf: number;
+                        cumulative: number;
+                      };
                       return (
-                        <div className="p-3.5 bg-zinc-950/95 border border-zinc-700 rounded-xl shadow-2xl text-xs space-y-2 backdrop-blur-md min-w-[200px]">
+                        <div className="p-3.5 bg-zinc-950/95 border border-zinc-700 rounded-xl shadow-2xl text-xs space-y-2 backdrop-blur-md min-w-[210px]">
                           <div className="font-bold text-white pb-1.5 border-b border-zinc-800 flex items-center justify-between">
-                            <span>{data.monthName} {currentYear}</span>
-                            <span className="font-mono text-emerald-400 text-sm">{formatEUR(data.total)}</span>
+                            <span>
+                              {data.monthName} {currentYear}
+                            </span>
+                            <span className="font-mono text-emerald-400 text-sm">
+                              {formatEUR(data.totalWithCf)}
+                            </span>
                           </div>
                           <div className="space-y-1 text-zinc-300 font-mono text-[11px]">
                             <div className="flex justify-between items-center">
@@ -392,10 +512,20 @@ export default function RetirementDividendForecastCard({
                               </span>
                               <span className="text-white">{formatEUR(data.Revolut)}</span>
                             </div>
+                            {includeCrowdfunding && hasCrowdfunding && (
+                              <div className="flex justify-between items-center">
+                                <span className="flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full bg-pink-500" /> Crowdfunding :
+                                </span>
+                                <span className="text-white">{formatEUR(data.Crowdfunding)}</span>
+                              </div>
+                            )}
                           </div>
                           <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between text-[11px]">
                             <span className="text-zinc-400">Cumul annuel à fin {data.monthShort} :</span>
-                            <span className="font-bold text-sky-400 font-mono">{formatEUR(data.cumulative)}</span>
+                            <span className="font-bold text-sky-400 font-mono">
+                              {formatEUR(data.cumulative)}
+                            </span>
                           </div>
                         </div>
                       );
@@ -404,13 +534,28 @@ export default function RetirementDividendForecastCard({
                   }}
                 />
 
-                {/* Stacked Account Bars */}
                 <Bar yAxisId="left" dataKey="PEA" stackId="divs" fill="#10b981" radius={[0, 0, 0, 0]} name="PEA" />
                 <Bar yAxisId="left" dataKey="CTO" stackId="divs" fill="#8b5cf6" radius={[0, 0, 0, 0]} name="CTO" />
                 <Bar yAxisId="left" dataKey="PEA PME" stackId="divs" fill="#3b82f6" radius={[0, 0, 0, 0]} name="PEA PME" />
-                <Bar yAxisId="left" dataKey="Revolut" stackId="divs" fill="#f59e0b" radius={[3, 3, 0, 0]} name="Revolut" />
+                <Bar
+                  yAxisId="left"
+                  dataKey="Revolut"
+                  stackId="divs"
+                  fill="#f59e0b"
+                  radius={includeCrowdfunding && hasCrowdfunding ? [0, 0, 0, 0] : [3, 3, 0, 0]}
+                  name="Revolut"
+                />
+                {includeCrowdfunding && hasCrowdfunding && (
+                  <Bar
+                    yAxisId="left"
+                    dataKey="Crowdfunding"
+                    stackId="divs"
+                    fill="#ec4899"
+                    radius={[3, 3, 0, 0]}
+                    name="Crowdfunding"
+                  />
+                )}
 
-                {/* Cumulative Progression Line */}
                 <Line
                   yAxisId="right"
                   type="monotone"
@@ -421,7 +566,6 @@ export default function RetirementDividendForecastCard({
                   name="Cumul annuel (€)"
                 />
 
-                {/* Monthly Retirement Target Line */}
                 <ReferenceLine
                   yAxisId="left"
                   y={monthlyRetirementTarget}
@@ -436,7 +580,6 @@ export default function RetirementDividendForecastCard({
                   }}
                 />
 
-                {/* Average line */}
                 <ReferenceLine
                   yAxisId="left"
                   y={monthlyAverage}
@@ -455,7 +598,7 @@ export default function RetirementDividendForecastCard({
           </div>
         </div>
 
-        {/* Selected Month Deep-Dive or Account Distribution Strip */}
+        {/* Selected Month Deep-Dive */}
         <div className="p-3.5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
           {activeMonthData ? (
             <div className="flex items-center gap-3">
@@ -464,10 +607,12 @@ export default function RetirementDividendForecastCard({
               </span>
               <div>
                 <div className="font-semibold text-white">
-                  Total attendu : <span className="text-emerald-400">{formatEUR(activeMonthData.total)}</span>
+                  Total attendu : <span className="text-emerald-400">{formatEUR(activeMonthData.totalWithCf)}</span>
                 </div>
                 <div className="text-zinc-400 text-[11px] mt-0.5">
-                  PEA : {formatEUR(activeMonthData.PEA)} • CTO : {formatEUR(activeMonthData.CTO)} • PEA PME : {formatEUR(activeMonthData['PEA PME'])} • Revolut : {formatEUR(activeMonthData.Revolut)}
+                  PEA : {formatEUR(activeMonthData.PEA)} • CTO : {formatEUR(activeMonthData.CTO)} • PEA PME :{' '}
+                  {formatEUR(activeMonthData['PEA PME'])} • Revolut : {formatEUR(activeMonthData.Revolut)}
+                  {includeCrowdfunding && hasCrowdfunding ? ` • Crowdfunding : ${formatEUR(activeMonthData.Crowdfunding)}` : ''}
                 </div>
               </div>
             </div>
@@ -475,7 +620,7 @@ export default function RetirementDividendForecastCard({
             <div className="flex items-center gap-2 text-zinc-400">
               <Info className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>
-                Cliquez sur n'importe quel mois du graphique ci-dessus pour inspecter le détail des versements par compte.
+                Cliquez sur n'importe quel mois du graphique ci-dessus pour inspecter le détail des versements (réglages sauvegardés automatiquement).
               </span>
             </div>
           )}
@@ -491,7 +636,7 @@ export default function RetirementDividendForecastCard({
               </button>
             )}
             <div className="text-[11px] text-zinc-500 font-mono">
-              Année {currentYear} • 4 comptes consolidés
+              Année {currentYear} • {includeCrowdfunding && hasCrowdfunding ? '5 sources consolidées' : '4 comptes consolidés'}
             </div>
           </div>
         </div>

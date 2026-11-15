@@ -52,6 +52,7 @@ import {
   BarChart3,
   RotateCcw,
 } from 'lucide-react';
+import { parseRevolutPortfolio } from '../services/revolutParser';
 import CompoundDividendSimulator from '../components/CompoundDividendSimulator';
 import RetirementDividendForecastCard from '../components/RetirementDividendForecastCard';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
@@ -92,6 +93,8 @@ interface StockDividendSummary {
   firstPaymentDate: string;
   lastPaymentDate: string;
   sharePct: number;
+  investedCost?: number;
+  yieldOnCostPct?: number;
 }
 
 interface MonthlyDistribution {
@@ -178,7 +181,7 @@ function parseDateComponents(dateVal: any, secondaryDateVal?: any) {
 export default function DividendsPEA() {
   const navigate = useNavigate();
   const { isPrivate } = usePrivacy();
-  const { syncVersion } = usePortfolioTotals();
+  const { syncVersion, crowdfundingAnnualInterestEur } = usePortfolioTotals();
   const [actionsPeaRaw, setActionsPeaRaw] = useState<any[]>([]);
   const [actionsCtoPmeRaw, setActionsCtoPmeRaw] = useState<any[]>([]);
   const [travailCtoPmeRaw, setTravailCtoPmeRaw] = useState<any[]>([]);
@@ -525,9 +528,57 @@ export default function DividendsPEA() {
     });
   }, [rawDividendTransactions]);
 
-  // 3. Stock-level aggregation
+  // 3. Stock-level aggregation (including cost basis for Yield on Cost)
   const stockSummaries: StockDividendSummary[] = useMemo(() => {
     if (rawDividendTransactions.length === 0) return [];
+
+    // Build cost basis lookup across PEA, CTO/PEA-PME, and Revolut
+    const costByKey = new Map<string, number>();
+    const stripEx = (t: string) => t.replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '').trim().toUpperCase();
+
+    travailPeaRaw.forEach((row) => {
+      const shares = Number(parseNumericString(row['Nombre Actions'] ?? row['Nbre actions'] ?? row['Nombre'] ?? row['Quantité']) || 0);
+      const pru = Number(parseNumericString(row['PRU'] ?? row['Prix Revient']) || 0);
+      const totalCost = Number(
+        parseNumericString(row['SUM de Total cost of Transaction'] ?? row['Cout Achat'] ?? row['Prix Achat']) || 0
+      );
+      const cost = totalCost > 0 ? totalCost : shares > 0 && pru > 0 ? shares * pru : 0;
+      if (cost <= 0) return;
+      const ticker = stripEx(String(row['Ticker'] || ''));
+      const name = String(row['Nom'] || row['Société'] || '').trim().toLowerCase();
+      if (ticker) costByKey.set(`PEA-${ticker}`, cost);
+      if (name) costByKey.set(`PEA-name-${name}`, cost);
+    });
+
+    travailCtoPmeRaw.forEach((row) => {
+      const shares = Number(parseNumericString(row["Nombre d'actions"] ?? row['Nombre Actions'] ?? row['Quantité']) || 0);
+      const pru = Number(parseNumericString(row['PRU'] ?? row['Prix Revient']) || 0);
+      const totalCost = Number(
+        parseNumericString(row['SUM de Total cost of Transaction'] ?? row['Cout Achat'] ?? row['Montant Investi']) || 0
+      );
+      const cost = totalCost > 0 ? totalCost : shares > 0 && pru > 0 ? shares * pru : 0;
+      if (cost <= 0) return;
+      const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
+      const env = rawCompte.includes('pme') ? 'PEA PME' : 'CTO';
+      const ticker = stripEx(String(row['Ticker'] || ''));
+      const name = String(row['Nom'] || row['Nom '] || '').trim().toLowerCase();
+      if (ticker) costByKey.set(`${env}-${ticker}`, cost);
+      if (name) costByKey.set(`${env}-name-${name}`, cost);
+    });
+
+    if (revolutActionRaw.length > 0) {
+      const parsedRev = parseRevolutPortfolio(revolutActionRaw);
+      parsedRev.activePositions.forEach((p) => {
+        if (p.initialCostEur > 0) {
+          costByKey.set(`Revolut-${p.ticker.toUpperCase()}`, p.initialCostEur);
+          if (p.name) costByKey.set(`Revolut-name-${p.name.toLowerCase()}`, p.initialCostEur);
+        }
+      });
+    }
+
+    // Also inspect trailing-12M payout per stock as annualized yield reference
+    const nowTs = Date.now();
+    const oneYearAgoTs = nowTs - 365.25 * 24 * 3600 * 1000;
 
     const map = new Map<
       string,
@@ -536,6 +587,7 @@ export default function DividendsPEA() {
         name: string;
         compte: string;
         total: number;
+        t12mTotal: number;
         count: number;
         dates: { date: string; timestamp: number }[];
       }
@@ -548,11 +600,15 @@ export default function DividendsPEA() {
         name: tx.name,
         compte: tx.compte,
         total: 0,
+        t12mTotal: 0,
         count: 0,
         dates: [],
       };
 
       current.total += tx.amount;
+      if (tx.timestamp >= oneYearAgoTs) {
+        current.t12mTotal += tx.amount;
+      }
       current.count += 1;
       if (tx.date) current.dates.push({ date: tx.date, timestamp: tx.timestamp });
       map.set(key, current);
@@ -564,6 +620,14 @@ export default function DividendsPEA() {
       s.dates.sort((a, b) => a.timestamp - b.timestamp);
       const firstDate = s.dates[0]?.date || '—';
       const lastDate = s.dates[s.dates.length - 1]?.date || '—';
+      const cleanT = stripEx(s.ticker);
+      const investedCost =
+        costByKey.get(`${s.compte}-${cleanT}`) ??
+        costByKey.get(`${s.compte}-name-${s.name.toLowerCase()}`);
+      const yieldOnCostPct =
+        investedCost && investedCost > 0 && s.t12mTotal > 0
+          ? Math.round((s.t12mTotal / investedCost) * 1000) / 10
+          : undefined;
       return {
         ticker: s.ticker,
         name: s.name,
@@ -573,11 +637,13 @@ export default function DividendsPEA() {
         firstPaymentDate: firstDate,
         lastPaymentDate: lastDate,
         sharePct: totalAll > 0 ? (s.total / totalAll) * 100 : 0,
+        investedCost,
+        yieldOnCostPct,
       };
     });
 
     return list.sort((a, b) => b.totalDividends - a.totalDividends);
-  }, [rawDividendTransactions]);
+  }, [rawDividendTransactions, travailPeaRaw, travailCtoPmeRaw, revolutActionRaw]);
 
   // 4. Monthly Seasonality
   const monthlySeasonality: MonthlyDistribution[] = useMemo(() => {
@@ -2257,6 +2323,7 @@ export default function DividendsPEA() {
             ctoTotal={consolidatedForecast.ctoAnnual}
             peaPmeTotal={consolidatedForecast.peaPmeAnnual}
             revolutTotal={consolidatedForecast.revolutAnnual}
+            crowdfundingAnnualInterestEur={crowdfundingAnnualInterestEur}
             activeAccountFilter={forecastAccountFilter}
             currentYear={consolidatedForecast.currentYear}
           />
@@ -2669,6 +2736,7 @@ export default function DividendsPEA() {
                         <th className="py-2.5 px-2 font-medium text-right">Versements</th>
                         <th className="py-2.5 px-3 font-medium text-right">1er Versement</th>
                         <th className="py-2.5 px-3 font-medium text-right">Dernier Versement</th>
+                        <th className="py-2.5 px-3 font-medium text-right" title="Rendement sur coût d'achat (dividendes 12 mois glissants / PRU investi)">YoC 12m</th>
                         <th className="py-2.5 px-3 font-medium text-right">Total Dividendes</th>
                         <th className="py-2.5 px-3 font-medium text-right">Part (%)</th>
                       </tr>
@@ -2702,6 +2770,15 @@ export default function DividendsPEA() {
                           <td className="py-2.5 px-2 text-right font-mono text-zinc-300">{s.paymentCount}</td>
                           <td className="py-2.5 px-3 text-right text-zinc-400">{s.firstPaymentDate}</td>
                           <td className="py-2.5 px-3 text-right text-zinc-400">{s.lastPaymentDate}</td>
+                          <td className="py-2.5 px-3 text-right font-mono">
+                            {s.yieldOnCostPct !== undefined ? (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 text-[11px] font-semibold">
+                                {s.yieldOnCostPct.toFixed(1)}%
+                              </span>
+                            ) : (
+                              <span className="text-zinc-600">—</span>
+                            )}
+                          </td>
                           <td className="py-2.5 px-3 text-right font-semibold text-emerald-400">
                             {formatEUR(s.totalDividends)}
                           </td>

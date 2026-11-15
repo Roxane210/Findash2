@@ -12,7 +12,7 @@ import {
   GoogleDriveSpreadsheet,
   GoogleSpreadsheetDetails,
 } from '../services/googleWorkspaceSheets';
-import { checkServiceAccountStatus } from '../services/googleSheets';
+import { checkServiceAccountStatus, BackendAutomationStatus, apiFetch } from '../services/googleSheets';
 import { ServiceAccountSharingGuide } from '../components/ServiceAccountSharingGuide';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
@@ -34,6 +34,9 @@ import {
   ShieldCheck,
   FolderOpen,
   FileText,
+  Clock,
+  Bell,
+  Play,
 } from 'lucide-react';
 
 export default function GoogleSheetsWorkspace() {
@@ -60,12 +63,13 @@ export default function GoogleSheetsWorkspace() {
   const [exportError, setExportError] = useState<string | null>(null);
 
   // Service Account Status state
-  const [saStatus, setSaStatus] = useState<{
-    isConfigured: boolean;
-    clientEmail: string | null;
-    spreadsheetId: string | null;
-  } | null>(null);
+  const [saStatus, setSaStatus] = useState<BackendAutomationStatus | null>(null);
   const [loadingSa, setLoadingSa] = useState(false);
+
+  // Server Automation (Cron & Webhook) state
+  const [runningCron, setRunningCron] = useState(false);
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [automationFeedback, setAutomationFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Audit documents download state
   const [downloadingAudit, setDownloadingAudit] = useState<'pdf' | 'md' | null>(null);
@@ -109,6 +113,57 @@ export default function GoogleSheetsWorkspace() {
       setSaStatus(status);
     } finally {
       setLoadingSa(false);
+    }
+  };
+
+  const handleRunServerSnapshot = async () => {
+    setRunningCron(true);
+    setAutomationFeedback(null);
+    try {
+      const res = await apiFetch('/api/sheets/snapshot-cron-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowDuplicate: true }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+      setAutomationFeedback({
+        ok: true,
+        message: json.message || 'Arrêté serveur déclenché et synchronisé dans Historique.',
+      });
+      await fetchSaStatus();
+    } catch (err: any) {
+      setAutomationFeedback({
+        ok: false,
+        message: err?.message || "Erreur lors du déclenchement de l'arrêté serveur.",
+      });
+    } finally {
+      setRunningCron(false);
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    setTestingWebhook(true);
+    setAutomationFeedback(null);
+    try {
+      const res = await apiFetch('/api/notifications/test', {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json?.reason || json?.error || `HTTP ${res.status}`);
+      }
+      setAutomationFeedback({
+        ok: true,
+        message: 'Notification Webhook envoyée avec succès vers votre NAS.',
+      });
+    } catch (err: any) {
+      setAutomationFeedback({
+        ok: false,
+        message: err?.message || 'Webhook non configuré ou injoignable.',
+      });
+    } finally {
+      setTestingWebhook(false);
     }
   };
 
@@ -326,14 +381,119 @@ export default function GoogleSheetsWorkspace() {
         isLoading={loadingSa}
       />
 
-      {/* 16 Connected Sheets Inventory Card (FinDash v3.0) */}
+      {/* Server Automation: Cron Snapshots & NAS Webhooks (v3.3.0) */}
+      <Card className="bg-zinc-900/60 border-zinc-800">
+        <CardContent className="p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
+                <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Automatisation Serveur (Arrêtés Cron &amp; Webhooks NAS)</span>
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700">
+                  v3.3.0
+                </span>
+              </div>
+              <p className="text-xs text-zinc-400 max-w-3xl leading-relaxed">
+                Planifiez des arrêtés automatiques (<code className="text-zinc-200 font-mono">SNAPSHOT_CRON_SCHEDULE</code>) et des alertes Webhook vers n8n / Home Assistant / Discord / Gotify (<code className="text-zinc-200 font-mono">WEBHOOK_NOTIFY_URL</code>) depuis les variables d'environnement Docker.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleRunServerSnapshot}
+                disabled={runningCron || !saStatus?.isConfigured}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {runningCron ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                <span>Lancer arrêté serveur</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleTestWebhook}
+                disabled={testingWebhook || !saStatus?.webhook?.configured}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {testingWebhook ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bell className="w-3.5 h-3.5 text-amber-400" />}
+                <span>Tester Webhook</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-zinc-200">Planificateur Cron Historique</span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                    saStatus?.cron?.enabled
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                  }`}
+                >
+                  {saStatus?.cron?.enabled ? 'Actif' : 'Manuel / Désactivé'}
+                </span>
+              </div>
+              <div className="font-mono text-[11px] text-zinc-400">
+                Expression : <span className="text-zinc-200">{saStatus?.cron?.schedule || 'Non définie'}</span>
+              </div>
+              {saStatus?.cron?.lastRunAt && (
+                <div className="text-[11px] text-zinc-500">
+                  Dernier arrêt : {new Date(saStatus.cron.lastRunAt).toLocaleString('fr-FR')}
+                  {saStatus.cron.lastResult ? ` · ${saStatus.cron.lastResult}` : ''}
+                </div>
+              )}
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-zinc-200">Webhooks &amp; Alertes Retards</span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                    saStatus?.webhook?.configured
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                  }`}
+                >
+                  {saStatus?.webhook?.configured ? 'Connecté' : 'Non configuré'}
+                </span>
+              </div>
+              <div className="font-mono text-[11px] text-zinc-400">
+                Cible : <span className="text-zinc-200">{saStatus?.webhook?.targetHost || '—'}</span>
+              </div>
+              <div className="text-[11px] text-zinc-500">
+                Alerte retard Crowdfunding : {saStatus?.webhook?.overdueAlertEnabled ? 'Activée' : 'Désactivée'}
+              </div>
+            </div>
+          </div>
+
+          {automationFeedback && (
+            <div
+              className={`px-3.5 py-2 rounded-xl border text-xs flex items-center gap-2 ${
+                automationFeedback.ok
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/25 text-red-300'
+              }`}
+            >
+              {automationFeedback.ok ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{automationFeedback.message}</span>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 16 Connected Sheets Inventory Card (FinDash v3.3.0) */}
       <Card className="bg-zinc-900/60 border-zinc-800">
         <CardHeader className="pb-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
               <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
                 <Layers className="w-4 h-4 text-emerald-400" />
-                Architecture des 16 Onglets Google Sheets Connectés (FinDash v3.2)
+                Architecture des 16 Onglets Google Sheets Connectés (FinDash v3.3.0)
               </CardTitle>
               <CardDescription className="text-xs text-zinc-400 mt-0.5">
                 Lecture en direct et écriture sécurisée (« Figer le patrimoine ») via le rôle Éditeur du Compte de Service IAM

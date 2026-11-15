@@ -16,6 +16,7 @@ import {
 } from './marketService';
 import {
   getBackendSheetData,
+  getBackendBatchSheetsData,
   getServiceAccountStatus,
   clearSheetsCache,
   appendBackendSheetRows,
@@ -38,6 +39,8 @@ import {
 import { agentRouter } from './agentRouter';
 import { clearAgentPortfolioCache } from './agentPortfolioService';
 import { isAgentApiEnabled } from './agentAuthMiddleware';
+import { getSnapshotCronStatus, triggerAutoSnapshotNow } from './snapshotCronService';
+import { getWebhookStatus, sendWebhookNotification } from './notificationService';
 
 export const apiRouter = Router();
 
@@ -227,14 +230,80 @@ apiRouter.post('/sheets/snapshot', async (req: Request, res: Response) => {
   }
 });
 
-// --- Private Google Sheets Endpoints (Service Account & AI Access) ---
+// --- Private Google Sheets & Automation Endpoints ---
 
 apiRouter.get('/sheets-status', (_req: Request, res: Response) => {
   try {
     const status = getServiceAccountStatus();
-    res.json({ success: true, status, agentApiEnabled: isAgentApiEnabled() });
+    res.json({
+      success: true,
+      status,
+      agentApiEnabled: isAgentApiEnabled(),
+      cron: getSnapshotCronStatus(),
+      webhook: getWebhookStatus(),
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error?.message || 'Erreur lors de la vérification du statut.' });
+  }
+});
+
+apiRouter.post('/sheets/snapshot-cron-run', async (req: Request, res: Response) => {
+  try {
+    const allowDuplicate = req.body?.allowDuplicate === true || req.query.force === 'true';
+    const result = await triggerAutoSnapshotNow({
+      allowSameDayDuplicate: allowDuplicate,
+      reason: 'manual',
+    });
+    res.json({ success: result.executed || result.skippedDuplicate, ...result });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error?.message || "Erreur lors de l'arrêté serveur." });
+  }
+});
+
+apiRouter.post('/notifications/test', async (_req: Request, res: Response) => {
+  try {
+    const status = getWebhookStatus();
+    if (!status.configured) {
+      return res.status(400).json({
+        success: false,
+        error: 'WEBHOOK_NOTIFY_URL n’est pas configuré dans l’environnement serveur (.env).',
+      });
+    }
+    const result = await sendWebhookNotification({
+      title: '🔔 FinDash v3.3.0 — Test Webhook',
+      message: 'La connexion de notification sortante est opérationnelle.',
+      level: 'info',
+      tags: ['bell', 'white_check_mark'],
+    });
+    res.json({ success: result.sent, ...result });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error?.message || 'Erreur test webhook.' });
+  }
+});
+
+apiRouter.get('/sheets-batch', async (req: Request, res: Response) => {
+  try {
+    const namesRaw = String(req.query.names || '');
+    const names = namesRaw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      return res.status(400).json({ success: false, error: 'Paramètre names requis (liste séparée par des virgules).' });
+    }
+    const forceRefresh = req.query.refresh === 'true';
+    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+    const sheets = await getBackendBatchSheetsData(names, forceRefresh, googleOAuthToken);
+    res.json({
+      success: true,
+      count: Object.keys(sheets).length,
+      sheets,
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Erreur lors de la récupération groupée des feuilles Google Sheets.',
+    });
   }
 });
 

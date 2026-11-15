@@ -5,6 +5,7 @@ import { apiRouter } from './server/apiRouter';
 import { getServiceAccountStatus } from './server/googleSheetsService';
 import { isAppAuthEnabled } from './server/authService';
 import { isAgentApiEnabled } from './server/agentAuthMiddleware';
+import { startSnapshotCronScheduler, stopSnapshotCronScheduler } from './server/snapshotCronService';
 
 dotenv.config({ quiet: true });
 
@@ -47,12 +48,14 @@ const server = app.listen(Number(PORT), '0.0.0.0', () => {
   const authMode = isAppAuthEnabled() ? 'password-protected' : 'open';
   const agentMode = isAgentApiEnabled() ? 'enabled(lan-only)' : 'disabled';
   console.log(
-    `[FinDash v3.2.0] Server running on http://0.0.0.0:${PORT} | env=${process.env.NODE_ENV || 'development'} | auth=${authMode} | agent-api=${agentMode} | sheets=${saStatus.isConfigured ? 'service-account' : 'csv-fallback'}`
+    `[FinDash v3.3.0] Server running on http://0.0.0.0:${PORT} | env=${process.env.NODE_ENV || 'development'} | auth=${authMode} | agent-api=${agentMode} | sheets=${saStatus.isConfigured ? 'service-account' : 'csv-fallback'}`
   );
+  startSnapshotCronScheduler();
 });
 
 const shutdown = (signal: string) => {
   console.log(`[FinDash] ${signal} received, closing HTTP server...`);
+  stopSnapshotCronScheduler();
   server.close(() => {
     process.exit(0);
   });

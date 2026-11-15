@@ -1,6 +1,6 @@
-# 📘 Guide d'Utilisation & d'Administration — FinDash v3.2 (Appli-Patrimoine)
+# 📘 Guide d'Utilisation & d'Administration — FinDash v3.3.0 (Appli-Patrimoine)
 
-Bienvenue dans le guide complet de **FinDash v3.2**, votre plateforme de pilotage patrimonial privée de style « Banque Privée » permettant d'analyser, consolider, simuler et archiver l'ensemble de vos investissements en temps réel à partir d'un classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
+Bienvenue dans le guide complet de **FinDash v3.3.0**, votre plateforme de pilotage patrimonial privée de style « Banque Privée » permettant d'analyser, consolider, simuler et archiver l'ensemble de vos investissements en temps réel à partir d'un classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
 
 ---
 
@@ -26,7 +26,7 @@ FinDash v3.0 prend en charge **trois mécanismes complémentaires** pour lire et
 | **2. Google Workspace OAuth 2.0** | Exploration interactive de votre Google Drive et export d'un bilan complet vers un nouveau fichier Google Sheets | **Privé** (jeton navigateur temporaire de 60 min) | Export à la demande durant la session active |
 | **3. Flux CSV Publié** *(Secours / Legacy)* | Mode de repli automatique en lecture seule uniquement si aucun Compte de Service n'est configuré | Public par lien d'export CSV (`Publier sur le web`) | Lecture seule uniquement |
 
-> **Priorité automatique :** Dès que le Compte de Service est actif côté serveur, FinDash interroge prioritairement `/api/sheets/:sheetName` via l'API Google Sheets v4 (cache mémoire de 60 secondes purgeable en 1 clic via le bouton **Synchroniser**).
+> **Priorité automatique & Batch v3.3.0 :** Dès que le Compte de Service est actif côté serveur, FinDash interroge prioritairement `/api/sheets/batch` (`spreadsheets.values.batchGet`) et `/api/sheets/:sheetName` via l'API Google Sheets v4 (cache mémoire de 60 secondes purgeable en 1 clic via le bouton **Synchroniser**). Un bandeau ambre signale automatiquement tout basculement temporaire sur le cache hors-ligne local.
 
 ---
 
@@ -51,27 +51,27 @@ FinDash v3.0 applique deux garde-fous comptables stricts afin de garantir l'exac
 
 ---
 
-## 4. Tour d'horizon des 15 modules de FinDash v3.0
+## 4. Tour d'horizon des 15 modules de FinDash v3.3.0
 
 ### Section 1 — Synthèse & Pilotage
-1. **Vue d'ensemble (`/`)** : Patrimoine global (Brut ou Net de fiscalité latente), liquidité disponible vs bloquée, bouton **« Figer le patrimoine »**, répartition par classe d'actifs et courbe historique.
-2. **Toutes mes Actions & ETF (`/actions-globales`)** : Consolidation transversale multi-courtiers (PEA, PEA-PME, CTO, Revolut + bascule optionnelle *Foyer incluant PEA France*), exposition par secteur, zone géographique, devise (`EUR`/`USD`), **Top 10 convictions** et détection automatique des **doublons inter-enveloppes**.
+1. **Vue d'ensemble (`/`)** : Patrimoine global (Brut ou Net de fiscalité latente), liquidité disponible vs bloquée, filtres dynamiques par `Type` et disponibilité synchronisés dans l'URL (`?cat=&type=&dispo=`), bouton **« Figer le patrimoine »**, répartition par classe d'actifs et courbe historique.
+2. **Toutes mes Actions & ETF (`/actions-globales`)** : Consolidation transversale multi-courtiers (PEA, PEA-PME, CTO, Revolut + bascule optionnelle *Foyer incluant PEA France*), exposition **Devises Look-Through** réelle sur sous-jacents ETF, détecteur **Tax-Loss Harvesting**, **Top 10 convictions**, détection automatique des **doublons inter-enveloppes** et tiroir interactif `AssetDetailDrawer` avec **Audit Retraite Gemini en 1 clic**.
 3. **Échéancier & Retards (`/echeancier`)** : Calendrier unifié sur 12 mois combinant les prochains dividendes d'actions et les remboursements attendus en Crowdfunding, complété par le **Radar des projets en retard**.
-4. **Historique & Benchmarks (`/history`)** : Courbe patrimoniale multi-horizons (*1M à Max*), comparatif **Benchmark Multi-Indices (%)** avec calcul d'Alpha, bouton **« Figer le patrimoine »** et onglet **Archives Détaillées (`Historique_Tableau`)**.
+4. **Historique & Benchmarks (`/history`)** : Courbe patrimoniale multi-horizons (*1M à Max*), sous-vues empilées (*Courbe Globale*, *Par Type*, *Disponible vs Bloqué*), comparatif **Benchmark Multi-Indices (%)** avec calcul d'Alpha, bouton **« Figer le patrimoine »** et **Comparateur d'Arrêtés (Date A vs Date B)** dans `Historique_Tableau`.
 
 ### Section 2 — Enveloppes d'Investissement
-5. **PEA Principal (`/pea`)** : Positions actives, valorisation Brute/Nette (PS 17,2 %), **TRI réel annualisé (XIRR)**, jauge fiscale 150 000 €, Heatmap Finviz et Benchmark CAC 40 GR.
-6. **PEA France — Épouse (`/pea-france`)** : Portefeuille d'actions issu du journal `PEA_France`, réconciliation automatique des liquidités avec `Patrimoine`, fiscalité PS 17,2 %, XIRR et journal des ordres.
-7. **PEA-PME (`/pea-pme`)** : Valeurs moyennes et ETI (`Compte = "PEA-PME"`), plafond légal de 75 000 €, cap fiscal des 5 ans, mode Net PS 17,2 % et XIRR.
-8. **Compte-Titres Ordinaire — CTO (`/cto`)** : Positions internationales hors PEA (`Compte = "Ordinaire"`), mode Net PFU 30 %, XIRR, Heatmap et Benchmark S&P 500 / MSCI World.
-9. **Revolut Actions (`/revolut`)** : Actions US (`$`) et ETF européens (`€`) reconstitués depuis `Revolut_action_data`, mode Net PFU 30 %, XIRR, dividendes et historique complet.
-10. **Dividendes & Rente (`/dividendes`)** : Historique depuis 2013, distribution mensuelle sur 12 mois glissants par compte, prévisionnel retraite et **Simulateur d'Intérêts Composés** (5 à 20 ans).
+5. **PEA Principal (`/pea`)** : Positions actives, valorisation Brute/Nette (**PS 17,2 % acquis > 5 ans**), **TRI réel annualisé (XIRR)**, jauge fiscale 150 000 € avec ajustement manuel persistant, Heatmap Finviz, Benchmark CAC 40 GR et tiroir `AssetDetailDrawer`.
+6. **PEA France — Épouse (`/pea-france`)** : Portefeuille d'actions issu du journal `PEA_France`, réconciliation automatique des liquidités avec `Patrimoine`, fiscalité réelle **PFU 30 % avant 5 ans** (jusqu'en 06/2031) avec prévisualisation de l'économie d'impôt à 5 ans (**PS 17,2 %**), XIRR et journal des ordres.
+7. **PEA-PME (`/pea-pme`)** : Valeurs moyennes et ETI (`Compte = "PEA-PME"`), plafond légal de 75 000 €, cap fiscal des 5 ans (**PFU 30 % avant 02/2028** + projection PS 17,2 %), et XIRR.
+8. **Compte-Titres Ordinaire — CTO (`/cto`)** : Positions internationales hors PEA (`Compte = "Ordinaire"`), mode Net PFU 30 %, détecteur **Tax-Loss Harvesting**, XIRR, Heatmap, Benchmark S&P 500 / MSCI World et tiroir `AssetDetailDrawer`.
+9. **Revolut Actions (`/revolut`)** : Actions US (`$`) et ETF européens (`€`) reconstitués depuis `Revolut_action_data` (CMP chronologique), mode Net PFU 30 %, détecteur **Tax-Loss Harvesting**, XIRR, dividendes et tiroir `AssetDetailDrawer`.
+10. **Dividendes & Rente (`/dividendes`)** : Historique depuis 2013, **Yield on Cost (YoC 12m)** par société, distribution mensuelle sur 12 mois glissants par compte, prévisionnel retraite avec inclusion optionnelle du **Crowdfunding immobilier** et **Simulateur d'Intérêts Composés** (5 à 20 ans).
 11. **Cryptomonnaies (`/crypto`)** : Valorisation temps réel EUR & USD (`BTC`, `ETH`, `SOL`...) et estimation nette après PFU 30 %.
 12. **Crowdfunding Immobilier (`/crowdfunding`)** : Suivi des opérations actives, **alerte automatique sur les retards** (`Date de fin` dépassée et statut non `Remboursé`), filtre *En retard* et mode Net PFU 30 %.
 
 ### Section 3 — Famille, Sources & IA
-13. **PEA Enfants — Cassio & Orphée (`/pea-enfants`)** : Suivi individuel ou comparé hors patrimoine personnel, gestion des actions gratuites (`0 €`), plus-values réalisées/latentes et XIRR.
-14. **Sources Google Sheets (`/sheets`)** : Statut des **16 onglets**, guide de partage Compte de Service IAM, explorateur Google Drive OAuth et export complet vers Google Sheets.
+13. **PEA Enfants — Cassio & Orphée (`/pea-enfants`)** : Suivi individuel ou comparé hors patrimoine personnel, gestion des actions gratuites (`0 €`), badge fiscal < 5 ans (PFU 30 % vs projection 5 ans PS 17,2 %), plus-values réalisées/latentes et XIRR.
+14. **Sources Google Sheets (`/sheets`)** : Statut des **16 onglets**, automatisation serveur **Cron & Webhooks NAS** (déclenchement et test manuel), guide de partage Compte de Service IAM, explorateur Google Drive OAuth et export complet vers Google Sheets.
 15. **Analyse IA Patrimoniale (`/ai-analysis`)** : Diagnostic multi-poches, audit retraite par action et assistant contextuel autonome 24/7.
 
 ---
@@ -79,7 +79,7 @@ FinDash v3.0 applique deux garde-fous comptables stricts afin de garantir l'exac
 ## 5. Barre d'outils globale : Recherche ⌘K, Brut/Net Fiscal, Mode Discret & Synchronisation
 
 - **🔎 Recherche instantanée (`⌘K` / `Ctrl+K`)** : Tapez quelques lettres du nom d'une société (*Air Liquide, TotalEnergies, Microsoft*), d'un ticker, d'une crypto ou d'un projet Crowdfunding pour naviguer immédiatement vers sa vue dédiée.
-- **⚖️ Interrupteur « Brut / Net »** : Basculez en 1 clic l'ensemble de l'application entre la valorisation **Brute** et la valorisation **Nette de fiscalité latente estimée** (**17,2 %** de prélèvements sociaux sur les plus-values PEA / PEA France / PEA-PME ; **30 % PFU** sur CTO / Revolut / Crypto / Crowdfunding).
+- **⚖️ Interrupteur « Brut / Net »** : Basculez en 1 clic l'ensemble de l'application entre la valorisation **Brute** et la valorisation **Nette de fiscalité latente estimée** (**17,2 %** de prélèvements sociaux sur les PEA > 5 ans ; **30 % PFU** sur les PEA de moins de 5 ans comme `PEA France` jusqu'en 06/2031, `PEA-PME` jusqu'en 02/2028, `PEA Cassio` et `PEA Orphée`, ainsi que sur CTO / Revolut / Crypto / Crowdfunding).
 - **👁️ Mode Discret 100 % Intégral** : Masque simultanément tous les montants en **EUR (`•••• €`)** et en **USD (`•••• $`)**, les quantités sensibles et les ordonnées des graphiques sur 100 % des écrans.
 - **🔄 Bouton « Synchroniser » & Horodatage (`Lu à HH:mm:ss`)** : Vide instantanément le cache mémoire serveur (60 s) et rafraîchit en parallèle les 16 feuilles Google Sheets et les cotations de marché.
 - **📸 « Figer le patrimoine »** : Depuis la *Vue d'ensemble* ou *Historique*, ouvre une fenêtre de confirmation récapitulant la date du jour et le montant exact avant d'ajouter une nouvelle ligne au bas de l'onglet `Historique`.
@@ -122,6 +122,9 @@ GEMINI_API_KEY="VOTRE_CLE_GEMINI"
 GOOGLE_SHEET_ID="VOTRE_ID_GOOGLE_SHEET"
 GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL="votre-compte@...iam.gserviceaccount.com"
 GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+SNAPSHOT_CRON_SCHEDULE=""
+WEBHOOK_NOTIFY_URL=""
+WEBHOOK_OVERDUE_ALERT_ENABLED="false"
 ```
 
 ### Procédure complète pour NAS / Portainer & Exposition Reverse Proxy
@@ -142,13 +145,13 @@ GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END P
 3. **Mettre à jour la Stack Git** :
    - Cliquez sur **Save settings**, puis sur **Pull and redeploy**.
    - Vérifiez dans **Containers > findash > Logs** :
-     `[FinDash v3.2.0] Server running on http://0.0.0.0:3000 | env=production | auth=password-protected | agent-api=enabled(lan-only) | sheets=service-account`
+     `[FinDash v3.3.0] Server running on http://0.0.0.0:3000 | env=production | auth=password-protected | agent-api=enabled(lan-only) | sheets=service-account`
 
 ---
 
 ## 8. API REST Lecture Seule pour Agent IA Local sur NAS (`/api/agent/*`)
 
-FinDash v3.2 intègre nativement une API REST JSON en **lecture seule** sur le même serveur Express (`:8085` sur le NAS, `:3000` en interne Docker) afin de permettre à un agent IA hébergé sur votre NAS (OpenWebUI, n8n, Home Assistant, LangChain, script Python, etc.) d'interroger votre patrimoine consolidé sans ouvrir de port supplémentaire ni connaître votre mot de passe humain `APP_PASSWORD`.
+FinDash v3.3.0 intègre nativement une API REST JSON en **lecture seule** sur le même serveur Express (`:8085` sur le NAS, `:3000` en interne Docker) afin de permettre à un agent IA hébergé sur votre NAS (OpenWebUI, n8n, Home Assistant, LangChain, script Python, etc.) d'interroger votre patrimoine consolidé sans ouvrir de port supplémentaire ni connaître votre mot de passe humain `APP_PASSWORD`.
 
 ### Garde-fous de sécurité actifs par défaut
 - **Fail-Closed (`HTTP 503`)** : Tant que `AGENT_API_KEY` (16 caractères min.) n'est pas définie dans Portainer, l'API est totalement désactivée.
@@ -158,7 +161,7 @@ FinDash v3.2 intègre nativement une API REST JSON en **lecture seule** sur le m
 
 ### Endpoints disponibles (`Authorization: Bearer <AGENT_API_KEY>`)
 - `GET /api/agent/schema` : Auto-découverte des routes et des règles comptables FinDash (zéro double comptage `PEA France`, exclusion des comptes enfants `PEA_Cassio` / `PEA_Orphee`).
-- `GET /api/agent/resume` *(alias `/api/agent/summary`)* : Synthèse globale consolidée (Brut, Net fiscal 17,2 % / 30 %, Liquidité disponible vs bloquée, poids par enveloppe, plus-haut historique, contexte marché CAC 40 / EUR-USD / BTC).
+- `GET /api/agent/resume` *(alias `/api/agent/summary`)* : Synthèse globale consolidée (Brut, Net fiscal 17,2 % / 30 %, Liquidité disponible vs bloquée, ventilation par enveloppe et par `Type` via `envelopesByType`, plus-haut historique, contexte marché CAC 40 / EUR-USD / BTC).
 - `GET /api/agent/positions` *(paramètre optionnel `?envelope=PEA|PEA_France|PEA_PME|CTO|Revolut|Crypto|Crowdfunding`)* : Lignes détaillées valorisées en direct, doublons inter-courtiers et comptes enfants isolés.
 - `GET /api/agent/echeancier` : Radar des projets Crowdfunding en retard (`J+...`), prochaines échéances contractuelles et calendrier des dividendes.
 
