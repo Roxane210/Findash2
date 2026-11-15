@@ -24,6 +24,7 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { checkServiceAccountStatus } from '../services/googleSheets';
+import { NativeDialog } from './ui/NativeDialog';
 
 interface GuideModalProps {
   isOpen: boolean;
@@ -461,8 +462,6 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
   const handleCopy = () => {
     navigator.clipboard.writeText(GUIDE_RAW_TEXT);
     setCopied(true);
@@ -499,14 +498,14 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
-      onClick={onClose}
+    <NativeDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      variant="modal"
+      ariaLabel="Guide d'Utilisation FinDash & Sources Google Sheets"
+      className="w-full max-w-5xl"
     >
-      <div
-        className="relative flex flex-col w-full max-w-5xl h-[90vh] bg-zinc-950 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="relative flex flex-col w-full h-[88vh] bg-zinc-950 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800 bg-zinc-900/60">
           <div className="flex items-center gap-3">
@@ -1245,6 +1244,6 @@ GOOGLE_SHEET_ID="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"`}
           </div>
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 };

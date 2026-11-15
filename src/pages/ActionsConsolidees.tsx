@@ -823,7 +823,7 @@ export default function ActionsConsolidees() {
       )}
 
       {/* Full Consolidated Equity Ledger */}
-      <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl overflow-hidden">
+      <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl overflow-hidden cv-auto">
         <div className="px-5 py-4 border-b border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 rounded-lg bg-zinc-950 border border-zinc-800 w-fit">
             {(['ALL', 'Action', 'ETF', 'USD'] as const).map((tab) => (

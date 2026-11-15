@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "generate:audit-pdf": "tsx scripts/generateAuditPdf.ts"
+    "generate:audit-pdf": "tsx scripts/generateAuditPdf.ts",
+    "web-guidance:scan": "DISABLE_TELEMETRY=1 npx -y modern-web-guidance@latest legacy-scan src --json"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

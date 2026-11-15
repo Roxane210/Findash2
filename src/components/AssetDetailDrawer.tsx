@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { usePrivacy } from '../context/PrivacyContext';
 import { fetchAllPortfolioData, requestStockRetirementAudit } from '../services/geminiClient';
+import { NativeDialog } from './ui/NativeDialog';
 
 export interface AssetEnvelopeSplit {
   envelope: string;
@@ -137,18 +138,6 @@ export default function AssetDetailDrawer({
     setAuditLoading(false);
   }, [asset?.ticker, asset?.name, isOpen]);
 
-  // ESC key handler
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
   if (!isOpen || !asset) return null;
 
   const isPositive = asset.latentGainEur >= 0;
@@ -197,17 +186,14 @@ export default function AssetDetailDrawer({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm animate-in fade-in duration-150"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Détail de la position ${asset.name}`}
-      onClick={onClose}
+    <NativeDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      variant="drawer"
+      ariaLabel={`Détail de la position ${asset.name}`}
+      className="w-full max-w-2xl"
     >
-      <div
-        className="relative w-full max-w-2xl h-full bg-zinc-950 border-l border-white/10 shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="relative w-full h-full bg-zinc-950 border-l border-white/10 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-6 py-5 border-b border-white/10 bg-zinc-900/60 flex items-start justify-between gap-4 shrink-0">
           <div className="space-y-1.5 min-w-0">
@@ -491,6 +477,6 @@ export default function AssetDetailDrawer({
           </div>
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 }

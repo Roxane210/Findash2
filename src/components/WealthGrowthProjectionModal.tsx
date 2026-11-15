@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { NativeDialog } from './ui/NativeDialog';
 import {
   X,
   Sparkles,
@@ -152,28 +152,15 @@ export default function WealthGrowthProjectionModal({
     return [initialPoint, ...forecast.monthlyProjections];
   }, [forecast, currentNetWorth]);
 
-  if (!isOpen) return null;
-
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 md:p-6 overflow-y-auto">
-        {/* Backdrop */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={onClose}
-          className="fixed inset-0 bg-black/80 backdrop-blur-md"
-        />
-
-        {/* Modal Container */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 15 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 15 }}
-          transition={{ duration: 0.25, ease: 'easeOut' }}
-          className="relative w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl bg-zinc-950 border border-white/10 shadow-2xl overflow-hidden z-10"
-        >
+    <NativeDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      variant="modal"
+      ariaLabel="Projection de Croissance du Patrimoine sur 12 Mois"
+      className="w-full max-w-4xl"
+    >
+      <div className="relative w-full max-h-[90vh] flex flex-col rounded-2xl bg-zinc-950 border border-white/10 shadow-2xl overflow-hidden">
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-4 border-b border-white/10 bg-zinc-900/70">
             <div className="flex items-center gap-3">
@@ -620,8 +607,7 @@ export default function WealthGrowthProjectionModal({
               Fermer
             </button>
           </div>
-        </motion.div>
       </div>
-    </AnimatePresence>
+    </NativeDialog>
   );
 }

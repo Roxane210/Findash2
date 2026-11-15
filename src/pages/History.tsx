@@ -1251,7 +1251,7 @@ export default function History() {
       </motion.div>
 
       {/* 4. Detailed History Table / Log of Snapshots */}
-      <motion.div variants={itemVariants}>
+      <motion.div variants={itemVariants} className="cv-auto">
         <Card className="bg-zinc-900/60 border-white/10">
           <CardHeader>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

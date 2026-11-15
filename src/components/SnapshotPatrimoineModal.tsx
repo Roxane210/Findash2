@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Save, CheckCircle2, AlertTriangle, RefreshCw, Database } from 'lucide-react';
 import { appendPatrimoineSnapshot, SnapshotPatrimoineItem } from '../services/googleSheets';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+import { NativeDialog } from './ui/NativeDialog';
 
 interface SnapshotPatrimoineModalProps {
   isOpen: boolean;
@@ -27,8 +28,6 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
     netWorth: number;
     tableRowsAdded: number;
   } | null>(null);
-
-  if (!isOpen) return null;
 
   const previewDate = new Intl.DateTimeFormat('fr-FR', {
     dateStyle: 'short',
@@ -60,17 +59,15 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
-      onClick={handleResetAndClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Figer le patrimoine dans Google Sheets"
+    <NativeDialog
+      isOpen={isOpen}
+      onClose={handleResetAndClose}
+      variant="modal"
+      lightDismiss={!saving}
+      ariaLabel="Figer le patrimoine dans Google Sheets"
+      className="w-full max-w-lg"
     >
-      <div
-        className="w-full max-w-lg bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800">
           <div className="flex items-center gap-2.5">
             <Database className="w-4 h-4 text-emerald-400" />
@@ -212,6 +209,6 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
           )}
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 };

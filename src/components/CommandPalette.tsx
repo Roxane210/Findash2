@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Search, X, ArrowRight, LineChart, Bitcoin, Building2, Compass, Users } from 'lucide-react';
 import { usePortfolioTotals, GlobalSearchItem } from '../context/PortfolioTotalsContext';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+import { NativeDialog } from './ui/NativeDialog';
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -65,8 +66,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, filteredItems, activeIndex]);
 
-  if (!isOpen) return null;
-
   const handleSelect = (item: GlobalSearchItem) => {
     onClose();
     navigate(item.path);
@@ -88,17 +87,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-black/70 backdrop-blur-sm"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Recherche rapide"
+    <NativeDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      variant="top"
+      ariaLabel="Recherche rapide"
+      className="w-full max-w-xl"
     >
-      <div
-        className="w-full max-w-xl bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-zinc-800">
           <Search className="w-4 h-4 text-zinc-400 shrink-0" />
           <input
@@ -185,6 +181,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
           <span>Foyer + Suivi Enfants indexés</span>
         </div>
       </div>
-    </div>
+    </NativeDialog>
   );
 };

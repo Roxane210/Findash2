@@ -4,6 +4,7 @@ import { useGoogleAuth } from '../context/GoogleAuthContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { formatEURGlobal } from '../context/PrivacyContext';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { NativeDialog } from '../components/ui/NativeDialog';
 import {
   listUserSpreadsheets,
   getSpreadsheetDetails,
@@ -932,16 +933,18 @@ export default function GoogleSheetsWorkspace() {
         </div>
       )}
 
-      {/* Explicit User Confirmation Modal for Destructive/Mutating Operations (MANDATORY per skill) */}
-      <AnimatePresence>
-        {showExportModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md p-6 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl space-y-4"
-            >
+      {/* Explicit User Confirmation Modal for Destructive/Mutating Operations (Native <dialog> Top-Layer) */}
+      <NativeDialog
+        isOpen={showExportModal}
+        onClose={() => {
+          if (!isExporting) setShowExportModal(false);
+        }}
+        variant="modal"
+        lightDismiss={!isExporting}
+        ariaLabel="Confirmer l'export Google Sheets"
+        className="w-full max-w-md"
+      >
+        <div className="w-full p-6 rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl space-y-4">
               <div className="flex items-center gap-3">
                 <div className="p-3 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                   <FileSpreadsheet className="w-6 h-6" />
@@ -1003,10 +1006,8 @@ export default function GoogleSheetsWorkspace() {
                   )}
                 </button>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+        </div>
+      </NativeDialog>
     </div>
   );
 }

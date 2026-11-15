@@ -141,6 +141,13 @@ export default function Layout() {
 
   return (
     <div className="flex h-screen bg-zinc-950 text-zinc-50 overflow-hidden selection:bg-emerald-500/30">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-3.5 focus:py-2 focus:rounded-lg focus:bg-emerald-500 focus:text-zinc-950 focus:font-semibold focus:text-xs focus:shadow-lg"
+      >
+        Aller au contenu principal
+      </a>
+
       {/* Mobile Drawer Backdrop */}
       {isSidebarOpen && (
         <div
@@ -151,6 +158,8 @@ export default function Layout() {
 
       {/* Sidebar (264px on desktop, slide-over drawer on mobile) */}
       <aside
+        id="navigation-sidebar"
+        aria-label="Menu latéral des enveloppes"
         className={`fixed inset-y-0 left-0 z-50 w-[264px] bg-zinc-950 border-r border-zinc-800/80 transform transition-transform duration-200 ease-out md:translate-x-0 md:static md:flex-shrink-0 ${
           isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -310,7 +319,7 @@ export default function Layout() {
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto bg-zinc-950">
+        <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto bg-zinc-950 focus:outline-none">
           <div className="p-4 sm:p-6 md:p-8 lg:p-10 pb-24 md:pb-12 max-w-7xl mx-auto">
             <Outlet />
           </div>
@@ -370,6 +379,8 @@ export default function Layout() {
         <button
           type="button"
           onClick={() => setIsSidebarOpen((prev) => !prev)}
+          aria-expanded={isSidebarOpen}
+          aria-controls="navigation-sidebar"
           className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
             isSidebarOpen ||
             (location.pathname !== '/' &&
