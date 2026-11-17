@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString } from '../services/googleSheets';
+import { fetchSheetData, parseNumericString, parseNumberOrZero } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   PieChart,
@@ -154,6 +154,7 @@ export default function Overview() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc' | 'alpha'>('desc');
   const [activePieIndex, setActivePieIndex] = useState<number | null>(null);
+  const [overviewTab, setOverviewTab] = useState<'synthese' | 'inventaire' | 'tout'>('synthese');
 
   useEffect(() => {
     const urlCat = searchParams.get('cat') || 'all';
@@ -223,13 +224,13 @@ export default function Overview() {
       if (peaData && peaData.length > 0) {
         peaData.forEach((item: any) => {
           const rawShares = item['Nombre Actions'] ?? item['Nbre actions'] ?? item['Nombre'] ?? item['Quantité'];
-          const shares = typeof rawShares === 'number' ? rawShares : parseNumericString(rawShares) || 0;
+          const shares = parseNumberOrZero(rawShares);
           if (shares > 0) {
             const rawValTotale = item['Valeur Totale'] ?? item['Valeur'] ?? item['Montant'];
-            let currentValue = typeof rawValTotale === 'number' ? rawValTotale : parseNumericString(rawValTotale) || 0;
+            let currentValue = parseNumberOrZero(rawValTotale);
             if (currentValue === 0) {
               const rawUnitPrice = item['Prx Individuel'] ?? item['Prix'] ?? item['Cours'];
-              const unitPrice = typeof rawUnitPrice === 'number' ? rawUnitPrice : parseNumericString(rawUnitPrice) || 0;
+              const unitPrice = parseNumberOrZero(rawUnitPrice);
               currentValue = shares * unitPrice;
             }
             if (currentValue > 0) {
@@ -585,16 +586,6 @@ export default function Overview() {
         </div>
       </motion.div>
 
-      {/* 2bis. Recharts Historical Net Worth Evolution Component */}
-      {historyRaw && historyRaw.length > 0 && (
-        <motion.div variants={itemVariants}>
-          <OverviewHistoryChart
-            historyRaw={historyRaw}
-            currentNetWorth={metrics.netWorth}
-          />
-        </motion.div>
-      )}
-
       {/* 3. Category KPI Cards Grid */}
       <motion.div variants={itemVariants} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
         {[
@@ -608,21 +599,28 @@ export default function Overview() {
           const catData = metrics.categoryMap[key] || { total: 0, count: 0 };
           const Icon = config.icon;
           const share = metrics.grossAssets > 0 ? (catData.total / metrics.grossAssets) * 100 : 0;
+          const isSelected = selectedCategoryFilter === key;
 
           return (
-            <motion.div
+            <motion.button
+              type="button"
               key={key}
               whileHover={{ y: -2 }}
               whileTap={{ scale: 0.98 }}
+              aria-pressed={!route ? isSelected : undefined}
               onClick={() => {
-                if (route) navigate(route);
-                else setSelectedCategoryFilter(key);
+                if (route) {
+                  navigate(route);
+                } else {
+                  setSelectedCategoryFilter(isSelected ? 'all' : key);
+                  if (overviewTab === 'synthese') setOverviewTab('inventaire');
+                }
               }}
-              className={`p-4 rounded-xl bg-zinc-900/60 border border-white/5 hover:border-white/15 transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
-                selectedCategoryFilter === key ? 'ring-1 ring-emerald-500/50 bg-zinc-800/40' : ''
+              className={`w-full text-left p-4 rounded-xl bg-zinc-900/60 border border-white/5 hover:border-white/15 transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
+                isSelected ? 'ring-1 ring-emerald-500/50 bg-zinc-800/40' : ''
               }`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between w-full">
                 <div className={`p-2 rounded-lg ${config.bg} ${config.text} border ${config.border}`}>
                   <Icon className="w-4 h-4" />
                 </div>
@@ -633,7 +631,7 @@ export default function Overview() {
                 )}
               </div>
 
-              <div className="mt-3">
+              <div className="mt-3 w-full">
                 <div className="text-xs font-medium text-zinc-400 truncate">{config.label}</div>
                 <div className="text-base sm:text-lg font-bold text-zinc-100 mt-0.5">
                   {formatEUR(catData.total)}
@@ -642,10 +640,68 @@ export default function Overview() {
                   <span className="font-semibold text-zinc-300">{share.toFixed(1)}%</span> du total
                 </div>
               </div>
-            </motion.div>
+            </motion.button>
           );
         })}
       </motion.div>
+
+      {/* Progressive Disclosure View Tabs */}
+      <motion.div
+        variants={itemVariants}
+        className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3"
+      >
+        <div
+          role="tablist"
+          aria-label="Sections de la vue d'ensemble"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto max-w-full scrollbar-none"
+        >
+          {[
+            { id: 'synthese' as const, label: 'Synthèse & Répartition' },
+            { id: 'inventaire' as const, label: `Inventaire (${parsedItems.length})` },
+            { id: 'tout' as const, label: 'Vue complète' },
+          ].map((tab) => {
+            const active = overviewTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setOverviewTab(tab.id)}
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                    : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {(selectedCategoryFilter !== 'all' || selectedTypeFilter !== 'all' || selectedLiquidityFilter !== 'all') && (
+          <button
+            type="button"
+            onClick={() => setOverviewTab('inventaire')}
+            className="text-xs font-medium text-emerald-400 hover:underline cursor-pointer"
+          >
+            Filtre actif · {displayItems.length} résultat{displayItems.length > 1 ? 's' : ''} →
+          </button>
+        )}
+      </motion.div>
+
+      {(overviewTab === 'synthese' || overviewTab === 'tout') && (
+        <>
+      {/* 2bis. Recharts Historical Net Worth Evolution Component */}
+      {historyRaw && historyRaw.length > 0 && (
+        <motion.div variants={itemVariants}>
+          <OverviewHistoryChart
+            historyRaw={historyRaw}
+            currentNetWorth={metrics.netWorth}
+          />
+        </motion.div>
+      )}
 
       {/* 4. Visual Allocation Donut & Highlights */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -731,13 +787,18 @@ export default function Overview() {
               {/* Legend with progress bars */}
               <div className="md:col-span-5 space-y-2.5">
                 {metrics.chartData.map((cat, idx) => (
-                  <motion.div
-                    key={idx}
+                  <motion.button
+                    type="button"
+                    key={cat.key}
                     whileHover={{ x: 2 }}
-                    onClick={() => setSelectedCategoryFilter(cat.key)}
+                    aria-pressed={selectedCategoryFilter === cat.key}
+                    onClick={() => {
+                      setSelectedCategoryFilter(cat.key);
+                      if (overviewTab === 'synthese') setOverviewTab('inventaire');
+                    }}
                     onMouseEnter={() => setActivePieIndex(idx)}
                     onMouseLeave={() => setActivePieIndex(null)}
-                    className={`p-2 rounded-lg cursor-pointer transition-all border ${
+                    className={`w-full text-left p-2 rounded-lg cursor-pointer transition-all border ${
                       selectedCategoryFilter === cat.key
                         ? 'bg-zinc-800/80 border-emerald-500/40'
                         : 'bg-zinc-900/40 border-transparent hover:bg-zinc-800/40'
@@ -759,7 +820,7 @@ export default function Overview() {
                         style={{ backgroundColor: cat.color }}
                       />
                     </div>
-                  </motion.div>
+                  </motion.button>
                 ))}
               </div>
             </div>
@@ -839,7 +900,7 @@ export default function Overview() {
                 </div>
                 <div>
                   <div className="text-xs font-semibold text-zinc-100">Besoin d'un arbitrage sur vos actifs ?</div>
-                  <div className="text-[11px] text-zinc-400">Gemini 3.6 Flash audite vos positions en temps réel</div>
+                  <div className="text-[11px] text-zinc-400">Gemini IA audite vos positions en temps réel</div>
                 </div>
               </div>
               <button
@@ -891,7 +952,10 @@ export default function Overview() {
                     <button
                       key={tb.type}
                       type="button"
-                      onClick={() => setSelectedTypeFilter(isActive ? 'all' : tb.type)}
+                      onClick={() => {
+                        setSelectedTypeFilter(isActive ? 'all' : tb.type);
+                        if (!isActive && overviewTab === 'synthese') setOverviewTab('inventaire');
+                      }}
                       className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
                         isActive
                           ? 'bg-zinc-800/70 border-emerald-500/40'
@@ -941,8 +1005,10 @@ export default function Overview() {
           </Card>
         </motion.div>
       )}
+        </>
+      )}
 
-      {/* 5. Interactive Explorer & Asset List Table */}
+      {(overviewTab === 'inventaire' || overviewTab === 'tout') && (
       <motion.div variants={itemVariants}>
         <Card className="bg-zinc-900/60 border-white/10">
           <CardHeader>
@@ -1261,6 +1327,7 @@ export default function Overview() {
           </CardContent>
         </Card>
       </motion.div>
+      )}
 
       <SnapshotPatrimoineModal
         isOpen={isSnapshotOpen}

@@ -167,6 +167,96 @@ export function saveEnvelopeFiscalOverrides(next: EnvelopeFiscalOverridesMap): v
   }
 }
 
+/**
+ * Hydrate le cache local des surcharges fiscales depuis la configuration serveur
+ * et notifie les vues abonnées via `findash:fiscal-config-updated`.
+ */
+export function hydrateEnvelopeFiscalOverridesFromCache(overrides: EnvelopeFiscalOverridesMap): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return;
+  }
+  if (!overrides || typeof overrides !== 'object') {
+    return;
+  }
+  try {
+    localStorage.setItem(ENVELOPE_FISCAL_CONFIG_KEY, JSON.stringify(overrides));
+    window.dispatchEvent(new CustomEvent('findash:fiscal-config-updated'));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+// --- Préférences d'Alertes Configurables ---
+
+export interface AlertPreferences {
+  peaMaturityAlertMonths: number;
+  crowdfundingOverdueDaysThreshold: number;
+  dailyDropAlertPct: number;
+  webhookOverdueAlertEnabled: boolean;
+}
+
+export const DEFAULT_ALERT_PREFERENCES: AlertPreferences = {
+  peaMaturityAlertMonths: 6,
+  crowdfundingOverdueDaysThreshold: 1,
+  dailyDropAlertPct: 3,
+  webhookOverdueAlertEnabled: false,
+};
+
+export const ALERT_PREFERENCES_CONFIG_KEY = 'findash_alert_preferences_v1';
+
+export function loadAlertPreferences(): AlertPreferences {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return { ...DEFAULT_ALERT_PREFERENCES };
+  }
+  try {
+    const raw = localStorage.getItem(ALERT_PREFERENCES_CONFIG_KEY);
+    if (!raw) return { ...DEFAULT_ALERT_PREFERENCES };
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_ALERT_PREFERENCES };
+    }
+    const candidate = parsed as Partial<Record<keyof AlertPreferences, unknown>>;
+    return {
+      peaMaturityAlertMonths:
+        typeof candidate.peaMaturityAlertMonths === 'number' &&
+        Number.isFinite(candidate.peaMaturityAlertMonths) &&
+        candidate.peaMaturityAlertMonths >= 0
+          ? candidate.peaMaturityAlertMonths
+          : DEFAULT_ALERT_PREFERENCES.peaMaturityAlertMonths,
+      crowdfundingOverdueDaysThreshold:
+        typeof candidate.crowdfundingOverdueDaysThreshold === 'number' &&
+        Number.isFinite(candidate.crowdfundingOverdueDaysThreshold) &&
+        candidate.crowdfundingOverdueDaysThreshold >= 0
+          ? candidate.crowdfundingOverdueDaysThreshold
+          : DEFAULT_ALERT_PREFERENCES.crowdfundingOverdueDaysThreshold,
+      dailyDropAlertPct:
+        typeof candidate.dailyDropAlertPct === 'number' &&
+        Number.isFinite(candidate.dailyDropAlertPct) &&
+        candidate.dailyDropAlertPct >= 0
+          ? candidate.dailyDropAlertPct
+          : DEFAULT_ALERT_PREFERENCES.dailyDropAlertPct,
+      webhookOverdueAlertEnabled:
+        typeof candidate.webhookOverdueAlertEnabled === 'boolean'
+          ? candidate.webhookOverdueAlertEnabled
+          : DEFAULT_ALERT_PREFERENCES.webhookOverdueAlertEnabled,
+    };
+  } catch {
+    return { ...DEFAULT_ALERT_PREFERENCES };
+  }
+}
+
+export function saveAlertPreferences(next: AlertPreferences): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    localStorage.setItem(ALERT_PREFERENCES_CONFIG_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('findash:alert-preferences-updated'));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export interface EnvelopeFiscalProfile {
   key: EnvelopeFiscalKey;
   label: string;

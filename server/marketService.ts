@@ -274,57 +274,62 @@ export async function getStockQuotes(symbols: string[]): Promise<Record<string, 
     return sym;
   };
 
-  await Promise.all(
-    validSymbols.map(async (sym) => {
-      const cacheKey = `stock_quote_${sym}`;
-      const now = Date.now();
-      if (cache[cacheKey] && now - cache[cacheKey].timestamp < CACHE_TTL_MS) {
-        result[sym] = cache[cacheKey].data;
-        return;
+  const CONCURRENCY_LIMIT = 6;
+
+  const fetchSingleQuote = async (sym: string): Promise<void> => {
+    const cacheKey = `stock_quote_${sym}`;
+    const now = Date.now();
+    if (cache[cacheKey] && now - cache[cacheKey].timestamp < CACHE_TTL_MS) {
+      result[sym] = cache[cacheKey].data;
+      return;
+    }
+
+    try {
+      const yahooTicker = mapTicker(sym);
+      const encoded = encodeURIComponent(yahooTicker);
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`;
+      const json: any = await fetchJson(url);
+      const meta = json?.chart?.result?.[0]?.meta;
+
+      if (meta && typeof meta.regularMarketPrice === 'number') {
+        const price = meta.regularMarketPrice;
+        const prev = meta.previousClose || meta.regularMarketPreviousClose || meta.chartPreviousClose || price;
+        const change = typeof meta.fulldayChange === 'number'
+          ? meta.fulldayChange
+          : (typeof meta.regularMarketChange === 'number' ? meta.regularMarketChange : price - prev);
+        const changePercent = typeof meta.regularMarketChangePercent === 'number'
+          ? meta.regularMarketChangePercent
+          : (typeof meta.fulldayChangePercent === 'number'
+            ? meta.fulldayChangePercent
+            : (prev > 0 ? (change / prev) * 100 : 0));
+
+        const quote: StockQuote = {
+          ticker: sym, // Return original ticker
+          name: meta.shortName || meta.longName || sym,
+          price: Math.round(price * 100) / 100,
+          change: Math.round(change * 100) / 100,
+          changePercent: Math.round(changePercent * 100) / 100,
+          currency: meta.currency || 'EUR',
+          dayHigh: meta.regularMarketDayHigh || price,
+          dayLow: meta.regularMarketDayLow || price,
+          volume: meta.regularMarketVolume,
+          previousClose: prev,
+          timestamp: (meta.regularMarketTime ? meta.regularMarketTime * 1000 : now),
+        };
+
+        cache[cacheKey] = { data: quote, timestamp: now };
+        result[sym] = quote;
       }
+    } catch (e: any) {
+      console.warn(`Failed to fetch ${sym}:`, e.message);
+      // Silently skip failed individual tickers
+    }
+  };
 
-      try {
-        const yahooTicker = mapTicker(sym);
-        const encoded = encodeURIComponent(yahooTicker);
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`;
-        const json: any = await fetchJson(url);
-        const meta = json?.chart?.result?.[0]?.meta;
-
-        if (meta && typeof meta.regularMarketPrice === 'number') {
-          const price = meta.regularMarketPrice;
-          const prev = meta.previousClose || meta.regularMarketPreviousClose || meta.chartPreviousClose || price;
-          const change = typeof meta.fulldayChange === 'number'
-            ? meta.fulldayChange
-            : (typeof meta.regularMarketChange === 'number' ? meta.regularMarketChange : price - prev);
-          const changePercent = typeof meta.regularMarketChangePercent === 'number'
-            ? meta.regularMarketChangePercent
-            : (typeof meta.fulldayChangePercent === 'number'
-              ? meta.fulldayChangePercent
-              : (prev > 0 ? (change / prev) * 100 : 0));
-
-          const quote: StockQuote = {
-            ticker: sym, // Return original ticker
-            name: meta.shortName || meta.longName || sym,
-            price: Math.round(price * 100) / 100,
-            change: Math.round(change * 100) / 100,
-            changePercent: Math.round(changePercent * 100) / 100,
-            currency: meta.currency || 'EUR',
-            dayHigh: meta.regularMarketDayHigh || price,
-            dayLow: meta.regularMarketDayLow || price,
-            volume: meta.regularMarketVolume,
-            previousClose: prev,
-            timestamp: (meta.regularMarketTime ? meta.regularMarketTime * 1000 : now),
-          };
-
-          cache[cacheKey] = { data: quote, timestamp: now };
-          result[sym] = quote;
-        }
-      } catch (e: any) {
-        console.warn(`Failed to fetch ${sym}:`, e.message);
-        // Silently skip failed individual tickers
-      }
-    })
-  );
+  for (let i = 0; i < validSymbols.length; i += CONCURRENCY_LIMIT) {
+    const batch = validSymbols.slice(i, i + CONCURRENCY_LIMIT);
+    await Promise.all(batch.map(fetchSingleQuote));
+  }
 
   return result;
 }

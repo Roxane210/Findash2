@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString, parseFinancialDate } from '../services/googleSheets';
+import { fetchSheetData, parseNumericString, parseNumberOrZero, parseFinancialDate } from '../services/googleSheets';
 import { fetchUpcomingDividends, UpcomingDividend } from '../services/marketApi';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
@@ -862,11 +862,11 @@ export default function DividendsPEA() {
     if (travailPeaRaw && travailPeaRaw.length > 0) {
       travailPeaRaw.forEach((row, idx) => {
         const rawShares = row['Nombre Actions'] ?? row['Nbre actions'] ?? row['Nombre'] ?? row['Quantité'];
-        const shares = typeof rawShares === 'number' ? rawShares : parseNumericString(rawShares);
-        if (shares && shares > 0.001) {
+        const shares = parseNumberOrZero(rawShares);
+        if (shares > 0.001) {
           const ticker = String(row['Ticker'] || '').trim().toUpperCase();
           const name = String(row['Nom'] || row['Société'] || row['Entreprise'] || ticker || 'Action PEA').trim();
-          const unitPrice = parseNumericString(row['Prx Individuel'] ?? row['Prix'] ?? row['Cours']) || 0;
+          const unitPrice = parseNumberOrZero(row['Prx Individuel'] ?? row['Prix'] ?? row['Cours']);
 
           // Exclude capitalising ETFs that do not pay dividends
           const isCapitalising = ticker.includes('CW8') || ticker.includes('PSP5') || ticker.includes('C50') || ticker.includes('CEMU');
@@ -1023,14 +1023,14 @@ export default function DividendsPEA() {
     if (travailCtoPmeRaw && travailCtoPmeRaw.length > 0) {
       travailCtoPmeRaw.forEach((row, idx) => {
         const rawShares = row["Nombre d'actions"] ?? row['Nombre Actions'] ?? row['Nbre actions'] ?? row['Nombre'] ?? row['Quantité'];
-        const shares = typeof rawShares === 'number' ? rawShares : parseNumericString(rawShares);
-        if (shares && shares > 0.001) {
+        const shares = parseNumberOrZero(rawShares);
+        if (shares > 0.001) {
           const ticker = String(row['Ticker'] || '').trim().toUpperCase();
           const name = String(row['Nom '] || row['Nom'] || ticker || 'Titre CTO/PME').trim();
           const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
           const isPme = rawCompte.includes('pme');
           const compteType: 'PEA PME' | 'CTO' = isPme ? 'PEA PME' : 'CTO';
-          const unitPrice = parseNumericString(row['Cours action jour'] ?? row['Prx Individuel'] ?? row['Prix']) || 0;
+          const unitPrice = parseNumberOrZero(row['Cours action jour'] ?? row['Prx Individuel'] ?? row['Prix']);
 
           const paidInfo = getPaidDivs(compteType, ticker, name);
           let alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
@@ -1156,7 +1156,7 @@ export default function DividendsPEA() {
         const ticker = String(row['Ticker'] || '').trim().toUpperCase();
         if (!ticker) return;
         const type = String(row['Type transaction'] || row['Type'] || '').toUpperCase();
-        const rawShares = parseNumericString(row['Quantité'] ?? row['Nombre Actions'] ?? 0) || 0;
+        const rawShares = parseNumberOrZero(row['Quantité'] ?? row['Nombre Actions'] ?? 0);
         const name = String(row['Nom Action'] || row['Nom Action_1'] || row['Nom'] || ticker).trim();
 
         if (!revolutHoldingMap[ticker]) {
@@ -2286,10 +2286,12 @@ export default function DividendsPEA() {
           {/* Account Breakdown Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {consolidatedForecast.accountBreakdown.map((acc) => (
-              <div
+              <button
+                type="button"
                 key={acc.key}
+                aria-pressed={forecastAccountFilter === acc.key}
                 onClick={() => setForecastAccountFilter(acc.key as any)}
-                className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
                   forecastAccountFilter === acc.key
                     ? 'bg-zinc-800/90 border-emerald-500/80 shadow-lg'
                     : 'bg-zinc-900/40 border-zinc-800/80 hover:bg-zinc-800/40 hover:border-zinc-700'
@@ -2311,7 +2313,7 @@ export default function DividendsPEA() {
                   <span>~{formatEUR(acc.amount / 12)} / mois</span>
                   <span>{acc.count} positions</span>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
 

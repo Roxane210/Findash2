@@ -1,7 +1,12 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString } from '../services/googleSheets';
+import { fetchMultipleSheetsData, fetchSheetData, parseNumericString } from '../services/googleSheets';
+import type { SheetRow } from '../services/financialParsers';
+import {
+  computeHistoryContributionsSeries,
+  extractEquityContributionCashflows,
+} from '../services/historyContributions';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   AreaChart,
@@ -37,13 +42,18 @@ import {
   Scale,
   Save,
   Database,
+  PiggyBank,
 } from 'lucide-react';
 import BenchmarkComparisonCard from '../components/BenchmarkComparisonCard';
 import WealthGrowthProjectionModal from '../components/WealthGrowthProjectionModal';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
-import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+
+const ContributionsVsPerformanceChart = lazy(
+  () => import('../components/ContributionsVsPerformanceChart')
+);
 
 interface HistoryPoint {
   rawDate: string;
@@ -119,8 +129,12 @@ export default function History() {
   const [error, setError] = useState<string | null>(null);
 
   // Filters & display options
-  const [historyViewMode, setHistoryViewMode] = useState<'patrimoine' | 'benchmark' | 'archives'>('patrimoine');
+  const [historyViewMode, setHistoryViewMode] = useState<'patrimoine' | 'contributions' | 'benchmark' | 'archives'>('patrimoine');
   const [historyChartBreakdown, setHistoryChartBreakdown] = useState<'curve' | 'type' | 'liquidity'>('curve');
+  const [journalSheets, setJournalSheets] = useState<Record<string, SheetRow[]>>({});
+  const [loadingJournals, setLoadingJournals] = useState(false);
+  const [journalsSyncVersion, setJournalsSyncVersion] = useState<number | null>(null);
+  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [timeRange, setTimeRange] = useState<'1W' | '1M' | '3M' | 'ALL'>('ALL');
   const [curveType, setCurveType] = useState<'monotone' | 'linear'>('monotone');
   const [searchQuery, setSearchQuery] = useState('');
@@ -136,6 +150,7 @@ export default function History() {
   const loadData = async () => {
     setLoading(true);
     setError(null);
+    setJournalsSyncVersion(null);
     try {
       const [sheetData, tableauData] = await Promise.all([
         fetchSheetData('Historique'),
@@ -153,6 +168,39 @@ export default function History() {
   useEffect(() => {
     loadData();
   }, [syncVersion]);
+
+  useEffect(() => {
+    if (historyViewMode !== 'contributions' || journalsSyncVersion === syncVersion) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingJournals(true);
+    fetchMultipleSheetsData([
+      'Actions PEA',
+      'Actions_CTO_PEA_PME',
+      'Revolut_action_data',
+      'PEA_France',
+    ])
+      .then((sheets) => {
+        if (cancelled) return;
+        setJournalSheets(sheets as Record<string, SheetRow[]>);
+        setJournalsSyncVersion(syncVersion);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setJournalsSyncVersion(syncVersion);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingJournals(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [historyViewMode, journalsSyncVersion, syncVersion]);
 
   // Process & clean historical points
   const historyPoints: HistoryPoint[] = useMemo(() => {
@@ -206,6 +254,19 @@ export default function History() {
       };
     });
   }, [rawData]);
+
+  const { cashflowsCount, contributionsSummary } = useMemo(() => {
+    const extracted = extractEquityContributionCashflows({
+      actionsPeaRows: journalSheets['Actions PEA'],
+      actionsCtoPeaPmeRows: journalSheets['Actions_CTO_PEA_PME'],
+      revolutRows: journalSheets['Revolut_action_data'],
+      peaFranceRows: journalSheets['PEA_France'],
+    });
+    return {
+      cashflowsCount: extracted.length,
+      contributionsSummary: computeHistoryContributionsSeries(historyPoints, extracted),
+    };
+  }, [historyPoints, journalSheets]);
 
   // Filtered dataset according to time range
   const filteredPoints = useMemo(() => {
@@ -703,38 +764,106 @@ export default function History() {
       <motion.div variants={itemVariants} className="space-y-4">
         {/* Toggle Mode */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-1.5 rounded-2xl bg-zinc-900/60 border border-white/10">
-          <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-zinc-800">
+          <div
+            role="tablist"
+            aria-label="Modes d'affichage de l'historique"
+            className="flex items-center gap-1.5 p-1 rounded-xl bg-zinc-950/80 border border-zinc-800 overflow-x-auto scrollbar-none"
+            onKeyDown={(e) => {
+              const modes: Array<'patrimoine' | 'contributions' | 'benchmark' | 'archives'> = [
+                'patrimoine',
+                'contributions',
+                'benchmark',
+                'archives',
+              ];
+              const idx = modes.indexOf(historyViewMode);
+              let nextIdx: number | null = null;
+              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % modes.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + modes.length) % modes.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = modes.length - 1;
+              if (nextIdx !== null) {
+                e.preventDefault();
+                setHistoryViewMode(modes[nextIdx]);
+                const targetBtn = tabButtonRefs.current[nextIdx];
+                targetBtn?.focus();
+                targetBtn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+              }
+            }}
+          >
             <button
+              ref={(el) => {
+                tabButtonRefs.current[0] = el;
+              }}
+              id="history-tab-patrimoine"
+              type="button"
+              role="tab"
+              aria-selected={historyViewMode === 'patrimoine'}
+              tabIndex={historyViewMode === 'patrimoine' ? 0 : -1}
               onClick={() => setHistoryViewMode('patrimoine')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+              className={`relative shrink-0 flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap border-b-2 ${
                 historyViewMode === 'patrimoine'
-                  ? 'bg-zinc-800 text-white shadow-sm border border-zinc-700'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-zinc-800 text-white border-emerald-400'
+                  : 'text-zinc-400 hover:text-zinc-200 border-transparent'
               }`}
             >
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+              <TrendingUp className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>Valeur Nette (€)</span>
             </button>
             <button
-              onClick={() => setHistoryViewMode('benchmark')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                historyViewMode === 'benchmark'
-                  ? 'bg-zinc-800 text-emerald-400 shadow-sm border border-zinc-700'
-                  : 'text-zinc-400 hover:text-zinc-200'
+              ref={(el) => {
+                tabButtonRefs.current[1] = el;
+              }}
+              id="history-tab-contributions"
+              type="button"
+              role="tab"
+              aria-selected={historyViewMode === 'contributions'}
+              tabIndex={historyViewMode === 'contributions' ? 0 : -1}
+              onClick={() => setHistoryViewMode('contributions')}
+              className={`relative shrink-0 flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap border-b-2 ${
+                historyViewMode === 'contributions'
+                  ? 'bg-zinc-800 text-white border-emerald-400'
+                  : 'text-zinc-400 hover:text-zinc-200 border-transparent'
               }`}
             >
-              <Scale className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Benchmark & Indices (%)</span>
+              <PiggyBank className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+              <span>Épargne vs Perf.</span>
             </button>
             <button
-              onClick={() => setHistoryViewMode('archives')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                historyViewMode === 'archives'
-                  ? 'bg-zinc-800 text-sky-300 shadow-sm border border-zinc-700'
-                  : 'text-zinc-400 hover:text-zinc-200'
+              ref={(el) => {
+                tabButtonRefs.current[2] = el;
+              }}
+              id="history-tab-benchmark"
+              type="button"
+              role="tab"
+              aria-selected={historyViewMode === 'benchmark'}
+              tabIndex={historyViewMode === 'benchmark' ? 0 : -1}
+              onClick={() => setHistoryViewMode('benchmark')}
+              className={`relative shrink-0 flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap border-b-2 ${
+                historyViewMode === 'benchmark'
+                  ? 'bg-zinc-800 text-emerald-400 border-emerald-400'
+                  : 'text-zinc-400 hover:text-zinc-200 border-transparent'
               }`}
             >
-              <Database className="w-3.5 h-3.5 text-sky-400" />
+              <Scale className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Benchmark &amp; Indices (%)</span>
+            </button>
+            <button
+              ref={(el) => {
+                tabButtonRefs.current[3] = el;
+              }}
+              id="history-tab-archives"
+              type="button"
+              role="tab"
+              aria-selected={historyViewMode === 'archives'}
+              tabIndex={historyViewMode === 'archives' ? 0 : -1}
+              onClick={() => setHistoryViewMode('archives')}
+              className={`relative shrink-0 flex items-center gap-2 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap border-b-2 ${
+                historyViewMode === 'archives'
+                  ? 'bg-zinc-800 text-sky-300 border-emerald-400'
+                  : 'text-zinc-400 hover:text-zinc-200 border-transparent'
+              }`}
+            >
+              <Database className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
               <span>Archives Détaillées ({archiveSnapshots.length})</span>
             </button>
           </div>
@@ -742,12 +871,18 @@ export default function History() {
           <span className="text-xs text-zinc-400 px-2 hidden md:inline">
             {historyViewMode === 'patrimoine'
               ? 'Trajectoire historique en montant net consolidé (€)'
+              : historyViewMode === 'contributions'
+              ? 'Décomposition apports cumulés vs performance boursière'
               : historyViewMode === 'benchmark'
               ? 'Comparaison directe de la performance relative du patrimoine vs indices boursiers'
               : 'Exploration ligne par ligne des arrêtés enregistrés dans Historique_Tableau'}
           </span>
         </div>
 
+        <div
+          role="tabpanel"
+          aria-labelledby={`history-tab-${historyViewMode}`}
+        >
         {historyViewMode === 'archives' ? (
           <Card className="bg-zinc-900/60 border-white/10">
             <CardHeader className="pb-4">
@@ -940,6 +1075,26 @@ export default function History() {
               )}
             </CardContent>
           </Card>
+        ) : historyViewMode === 'contributions' ? (
+          <Suspense
+            fallback={
+              <div className="p-6 rounded-2xl bg-zinc-900/60 border border-white/10 space-y-4">
+                <SkeletonBlock className="h-5 w-72" />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <SkeletonBlock className="h-24 w-full rounded-xl" />
+                  <SkeletonBlock className="h-24 w-full rounded-xl" />
+                  <SkeletonBlock className="h-24 w-full rounded-xl" />
+                </div>
+                <SkeletonBlock className="h-[340px] w-full rounded-xl" />
+              </div>
+            }
+          >
+            <ContributionsVsPerformanceChart
+              summary={contributionsSummary}
+              isLoading={loadingJournals && journalsSyncVersion !== syncVersion}
+              hasCashflowData={cashflowsCount > 0}
+            />
+          </Suspense>
         ) : historyViewMode === 'benchmark' ? (
           <BenchmarkComparisonCard
             accountName="Patrimoine Global"
@@ -1248,6 +1403,7 @@ export default function History() {
           </CardContent>
         </Card>
         )}
+        </div>
       </motion.div>
 
       {/* 4. Detailed History Table / Log of Snapshots */}

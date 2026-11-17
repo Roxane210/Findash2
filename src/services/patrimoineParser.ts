@@ -1,3 +1,5 @@
+import type { SheetRow } from './financialParsers';
+
 export type PatrimoineCategoryKey =
   | 'bourse'
   | 'immobilier'
@@ -17,7 +19,7 @@ export interface ParsedPatrimoineRow {
   absValue: number;
   originalValue: number;
   isLiveSynced: boolean;
-  raw: any;
+  raw: SheetRow;
 }
 
 export interface PatrimoineTypeBreakdownItem {
@@ -81,10 +83,11 @@ function parseNum(val: unknown): number | null {
  * Parses the Google Sheet `Bloqué` checkbox column robustly across locales and export formats.
  * Handles true, 1, 'TRUE', 'VRAI', 'Oui', 'Yes', '1', 'X', '✓', 'Bloqué', etc.
  */
-export function parsePatrimoineBlocked(rowOrVal: any): boolean {
+export function parsePatrimoineBlocked(rowOrVal: unknown): boolean {
   let raw: unknown = rowOrVal;
   if (rowOrVal && typeof rowOrVal === 'object' && !Array.isArray(rowOrVal)) {
-    const key = Object.keys(rowOrVal).find((k) => {
+    const record = rowOrVal as SheetRow;
+    const key = Object.keys(record).find((k) => {
       const kl = k.trim().toLowerCase();
       return (
         kl === 'bloqué' ||
@@ -94,8 +97,8 @@ export function parsePatrimoineBlocked(rowOrVal: any): boolean {
       );
     });
     raw = key
-      ? rowOrVal[key]
-      : rowOrVal['Bloqué'] ?? rowOrVal['Bloque'] ?? rowOrVal['bloqué'] ?? rowOrVal['bloque'] ?? rowOrVal['isBlocked'];
+      ? record[key]
+      : record['Bloqué'] ?? record['Bloque'] ?? record['bloqué'] ?? record['bloque'] ?? record['isBlocked'];
   }
 
   if (raw === true || raw === 1) return true;
@@ -120,13 +123,14 @@ export function parsePatrimoineBlocked(rowOrVal: any): boolean {
 /**
  * Extracts the exact support Type from a Patrimoine row (e.g. "Actions", "Cash", "Assurance vie").
  */
-export function resolvePatrimoineType(row: any): string {
-  if (!row || typeof row !== 'object') return 'Autre';
+export function resolvePatrimoineType(row: unknown): string {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return 'Autre';
+  const record = row as SheetRow;
   const raw =
-    row['Type'] ??
-    row['type'] ??
-    row['Catégorie'] ??
-    row['categorie'] ??
+    record['Type'] ??
+    record['type'] ??
+    record['Catégorie'] ??
+    record['categorie'] ??
     '';
   const cleaned = String(raw ?? '').trim();
   return cleaned || 'Autre';
@@ -285,7 +289,7 @@ export function detectPatrimoineCategory(
  * with exact `Type`, normalized `Bloqué`, liquidity split, and per-Type breakdown.
  */
 export function summarizePatrimoineRows(
-  rows: any[],
+  rows: SheetRow[],
   options?: {
     livePeaValue?: number | null;
     excludeChildren?: boolean;

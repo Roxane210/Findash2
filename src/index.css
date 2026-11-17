@@ -1,23 +1,54 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 /* ============================================================================
-   Google Chrome Modern Web Guidance — System Dark UI, Scrollbars & Typography
+   Google Chrome Modern Web Guidance — Adaptive Color Scheme, Density & A11y
    ============================================================================ */
 :root {
-  color-scheme: dark;
-  accent-color: #10b981;
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --accent-light: #059669;
+  --accent-dark: #10b981;
+  --accent-color: var(--accent-dark);
   --scrollbar-thumb: #52525b;
   --scrollbar-track: #18181b;
+  --bg-canvas: #09090b;
+  --text-primary: #fafafa;
+  --selection-bg: rgb(16 185 129 / 0.28);
+  --selection-text: #ecfdf5;
+  --backdrop-bg: rgb(0 0 0 / 0.76);
+
+  @supports (color: light-dark(white, black)) {
+    --accent-color: light-dark(var(--accent-light), var(--accent-dark));
+    --scrollbar-thumb: light-dark(#94a3b8, #52525b);
+    --scrollbar-track: light-dark(#f1f5f9, #18181b);
+    --bg-canvas: light-dark(#f8fafc, #09090b);
+    --text-primary: light-dark(#0f172a, #fafafa);
+    --selection-bg: light-dark(rgb(16 185 129 / 0.2), rgb(16 185 129 / 0.28));
+    --selection-text: light-dark(#064e3b, #ecfdf5);
+    --backdrop-bg: light-dark(rgb(15 23 42 / 0.45), rgb(0 0 0 / 0.76));
+  }
+
+  accent-color: var(--accent-color);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 @layer base {
   body {
-    @apply bg-zinc-950 text-zinc-50 antialiased tracking-[0.005em];
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    @apply antialiased tracking-[0.005em];
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -29,10 +60,10 @@
     text-wrap: balance;
   }
 
-  /* Sélection de texte émeraude adaptée au thème sombre (modern-web-guidance: browser-ui-theming) */
+  /* Sélection de texte émeraude adaptée au thème actif */
   ::selection {
-    background-color: rgb(16 185 129 / 0.28);
-    color: #ecfdf5;
+    background-color: var(--selection-bg);
+    color: var(--selection-text);
   }
 
   .font-mono,
@@ -44,6 +75,167 @@
   th {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Indicateur de focus clavier haute visibilité (WCAG 2.4.7 / modern-web-guidance: accessibility) */
+  :where(a[href], button, [role="button"], summary, input, select, textarea, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: 2px;
+  }
+}
+
+/* ============================================================================
+   Adaptation Thème Clair / Sombre (via light-dark() synchronisé sur color-scheme)
+   ============================================================================ */
+@supports (color: light-dark(white, black)) {
+  .bg-zinc-950 {
+    background-color: light-dark(#f8fafc, #09090b);
+  }
+  .bg-zinc-950\/95 {
+    background-color: light-dark(rgb(255 255 255 / 0.96), rgb(9 9 11 / 0.95));
+  }
+  .bg-zinc-950\/90 {
+    background-color: light-dark(rgb(255 255 255 / 0.92), rgb(9 9 11 / 0.9));
+  }
+  .bg-zinc-950\/70 {
+    background-color: light-dark(rgb(241 245 249 / 0.92), rgb(9 9 11 / 0.7));
+  }
+  .bg-zinc-950\/60 {
+    background-color: light-dark(rgb(241 245 249 / 0.88), rgb(9 9 11 / 0.6));
+  }
+  .bg-zinc-950\/50 {
+    background-color: light-dark(rgb(241 245 249 / 0.78), rgb(9 9 11 / 0.5));
+  }
+  .bg-zinc-950\/40 {
+    background-color: light-dark(rgb(241 245 249 / 0.7), rgb(9 9 11 / 0.4));
+  }
+
+  .bg-zinc-900 {
+    background-color: light-dark(#ffffff, #18181b);
+  }
+  .bg-zinc-900\/90 {
+    background-color: light-dark(rgb(255 255 255 / 0.95), rgb(24 24 27 / 0.9));
+  }
+  .bg-zinc-900\/80 {
+    background-color: light-dark(rgb(255 255 255 / 0.92), rgb(24 24 27 / 0.8));
+  }
+  .bg-zinc-900\/70 {
+    background-color: light-dark(rgb(255 255 255 / 0.95), rgb(24 24 27 / 0.7));
+  }
+  .bg-zinc-900\/60 {
+    background-color: light-dark(#ffffff, rgb(24 24 27 / 0.6));
+  }
+  .bg-zinc-900\/50 {
+    background-color: light-dark(#ffffff, rgb(24 24 27 / 0.5));
+  }
+  .bg-zinc-900\/40 {
+    background-color: light-dark(rgb(248 250 252 / 0.95), rgb(24 24 27 / 0.4));
+  }
+  .bg-zinc-900\/25 {
+    background-color: light-dark(#f1f5f9, rgb(24 24 27 / 0.25));
+  }
+
+  .bg-zinc-800 {
+    background-color: light-dark(#e2e8f0, #27272a);
+  }
+  .bg-zinc-800\/80 {
+    background-color: light-dark(rgb(226 232 240 / 0.85), rgb(39 39 42 / 0.8));
+  }
+  .bg-zinc-800\/70 {
+    background-color: light-dark(rgb(226 232 240 / 0.75), rgb(39 39 42 / 0.7));
+  }
+  .bg-zinc-800\/60 {
+    background-color: light-dark(rgb(226 232 240 / 0.65), rgb(39 39 42 / 0.6));
+  }
+  .bg-zinc-800\/40 {
+    background-color: light-dark(rgb(241 245 249 / 0.9), rgb(39 39 42 / 0.4));
+  }
+
+  .hover\:bg-zinc-800:hover,
+  .hover\:bg-zinc-800\/80:hover,
+  .hover\:bg-zinc-800\/60:hover,
+  .hover\:bg-zinc-800\/40:hover {
+    background-color: light-dark(#e2e8f0, rgb(39 39 42 / 0.8));
+  }
+
+  .bg-gradient-to-br.from-zinc-900.via-zinc-900\/90.to-zinc-950 {
+    background-image: light-dark(
+      linear-gradient(135deg, #ffffff 0%, #f8fafc 60%, #ecfdf5 100%),
+      linear-gradient(135deg, #18181b 0%, rgb(24 24 27 / 0.9) 50%, #09090b 100%)
+    );
+  }
+
+  .border-zinc-800,
+  .border-zinc-800\/90,
+  .border-zinc-800\/80,
+  .border-zinc-700,
+  .border-white\/10,
+  .border-white\/5 {
+    border-color: light-dark(rgb(15 23 42 / 0.12), rgb(255 255 255 / 0.1));
+  }
+
+  .divide-white\/5 > :not(:last-child),
+  .divide-zinc-800\/50 > :not(:last-child) {
+    border-color: light-dark(rgb(15 23 42 / 0.08), rgb(255 255 255 / 0.06));
+  }
+
+  .text-white:not(.bg-emerald-600, .bg-emerald-700, .bg-rose-600, .bg-rose-700, .bg-red-600, .bg-blue-600, .bg-indigo-600, .bg-emerald-600 *, .bg-rose-600 *, .bg-red-600 *),
+  .text-zinc-50:not(.bg-emerald-600 *, .bg-rose-600 *),
+  .text-zinc-100:not(.bg-emerald-600 *, .bg-rose-600 *),
+  .text-zinc-200:not(.bg-emerald-600 *, .bg-rose-600 *) {
+    color: light-dark(#0f172a, #f4f4f5);
+  }
+
+  .text-zinc-300 {
+    color: light-dark(#334155, #d4d4d8);
+  }
+  .text-zinc-400 {
+    color: light-dark(#475569, #a1a1aa);
+  }
+  .text-zinc-500 {
+    color: light-dark(#64748b, #71717a);
+  }
+
+  .text-emerald-400:not(.bg-emerald-600 *),
+  .text-emerald-300:not(.bg-emerald-600 *) {
+    color: light-dark(#047857, #34d399);
+  }
+  .text-blue-400,
+  .text-blue-300 {
+    color: light-dark(#1d4ed8, #60a5fa);
+  }
+  .text-amber-400,
+  .text-amber-300 {
+    color: light-dark(#b45309, #fbbf24);
+  }
+  .text-rose-400:not(.bg-rose-700 *, .bg-red-600 *),
+  .text-red-400:not(.bg-rose-700 *, .bg-red-600 *),
+  .text-red-300:not(.bg-rose-700 *, .bg-red-600 *) {
+    color: light-dark(#be123c, #fb7185);
+  }
+
+  .recharts-cartesian-grid line {
+    stroke: light-dark(rgb(15 23 42 / 0.08), rgb(255 255 255 / 0.08));
+  }
+  .recharts-text {
+    fill: light-dark(#475569, #a1a1aa);
+  }
+}
+
+/* ============================================================================
+   Densité d'affichage (Confort / Compact)
+   ============================================================================ */
+:root[data-density="compact"] main table th,
+:root[data-density="compact"] main table td {
+  padding-top: 0.45rem;
+  padding-bottom: 0.45rem;
+}
+
+:root[data-density="compact"] main .p-6 {
+  padding: 1rem;
+}
+
+:root[data-density="compact"] main .p-8 {
+  padding: 1.25rem;
 }
 
 .pretty-text {
@@ -180,7 +372,7 @@ dialog.mwg-drawer::backdrop {
 
 dialog.mwg-dialog[open]::backdrop,
 dialog.mwg-drawer[open]::backdrop {
-  background-color: rgb(0 0 0 / 0.76);
+  background-color: var(--backdrop-bg);
   backdrop-filter: blur(4px);
 }
 

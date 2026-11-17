@@ -359,7 +359,16 @@ export default function PEAFrance() {
                       className="hover:bg-zinc-800/40 transition-colors cursor-pointer group"
                     >
                       <td className="py-3.5 px-5">
-                        <div className="font-medium text-zinc-100 group-hover:text-emerald-400 transition-colors">{pos.name}</div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedPosition(pos);
+                          }}
+                          className="text-left font-medium text-zinc-100 group-hover:text-emerald-400 transition-colors cursor-pointer"
+                        >
+                          {pos.name}
+                        </button>
                         <div className="text-xs text-zinc-500 mt-0.5">
                           <span className="font-mono">{pos.ticker}</span> · {pos.sector}
                         </div>

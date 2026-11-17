@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   fetchMultipleSheetsData,
   parseNumericString,
+  parseNumberOrZero,
   parseFinancialDate,
   forceGlobalSync,
   getLastGlobalSyncTime,
@@ -246,15 +247,15 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       let peaInvested = 0;
       if (peaData.length > 0) {
         peaData.forEach((r: any, idx: number) => {
-          const shares = typeof r['Nombre Actions'] === 'number' ? r['Nombre Actions'] : parseNumericString(r['Nombre Actions']);
-          if (shares && shares > 0) {
+          const shares = parseNumberOrZero(r['Nombre Actions']);
+          if (shares > 0) {
             const val = typeof r['Valeur Totale'] === 'number' ? r['Valeur Totale'] : parseNumericString(r['Valeur Totale']);
-            const pru = typeof r['PRU'] === 'number' ? r['PRU'] : parseNumericString(r['PRU'] ?? r['Prix Revient']);
+            const pru = parseNumberOrZero(r['PRU'] ?? r['Prix Revient']);
             const nom = String(r['Nom'] || r['Société'] || r['Ticker'] || '').trim();
             const ticker = String(r['Ticker'] || r['Symbole'] || '').trim();
             if (typeof val === 'number' && !isNaN(val)) {
               peaTotal += val;
-              if (typeof pru === 'number' && !isNaN(pru) && pru > 0) {
+              if (pru > 0) {
                 peaInvested += shares * pru;
               } else {
                 const gainCol = parseNumericString(r['Gain/Perte'] ?? r['Plus-Value']);
@@ -388,16 +389,16 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       let peaPmeInvested = 0;
       if (ctoPmeData.length > 0) {
         ctoPmeData.forEach((r: any, idx: number) => {
-          const shares = typeof r['Nombre Actions'] === 'number' ? r['Nombre Actions'] : parseNumericString(r['Nombre Actions']);
-          if (shares && shares > 0) {
+          const shares = parseNumberOrZero(r['Nombre Actions']);
+          if (shares > 0) {
             const val = typeof r['Valeur Totale'] === 'number' ? r['Valeur Totale'] : parseNumericString(r['Valeur Totale']);
-            const pru = typeof r['PRU'] === 'number' ? r['PRU'] : parseNumericString(r['PRU'] ?? r['Prix Revient']);
+            const pru = parseNumberOrZero(r['PRU'] ?? r['Prix Revient']);
             const compte = String(r['Compte'] || '').toLowerCase();
             const nom = String(r['Nom'] || r['Société'] || r['Ticker'] || '').trim();
             const ticker = String(r['Ticker'] || r['Symbole'] || '').trim();
 
             if (typeof val === 'number' && !isNaN(val)) {
-              const cost = typeof pru === 'number' && !isNaN(pru) && pru > 0 ? shares * pru : val;
+              const cost = pru > 0 ? shares * pru : val;
               const isPme = compte.includes('pme') || compte.includes('pea pme');
               if (isPme) {
                 peaPmeTotal += val;
@@ -451,8 +452,8 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             String(r['Nom'] || '').toLowerCase().includes('revolut')
           );
           if (revRow) {
-            const v = parseNumericString(revRow['Valeur']);
-            if (v && v > 0) {
+            const v = parseNumberOrZero(revRow['Valeur']);
+            if (v > 0) {
               revolutTotal = v;
               revolutInvested = v * 0.88;
             }
@@ -538,8 +539,8 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             r['Valeur encore investie'] !== null &&
             String(r['Valeur encore investie']).trim() !== '';
           const valEncore = parseNumericString(r['Valeur encore investie'] ?? r['En cours'] ?? r['Montant investi']);
-          const gainsReels = parseNumericString(r['Gains réels'] ?? r['Intérêts perçus'] ?? 0) || 0;
-          const gainsEst = parseNumericString(r['Gains estimés'] ?? 0) || 0;
+          const gainsReels = parseNumberOrZero(r['Gains réels'] ?? r['Intérêts perçus'] ?? 0);
+          const gainsEst = parseNumberOrZero(r['Gains estimés'] ?? 0);
           const ratePct = parseNumericString(r['Pourcentage annuel'] ?? r['Rendement'] ?? r['Taux'] ?? r['TRI'] ?? 0);
           const plateforme = String(r['Compte'] ?? r['Plateforme'] ?? 'Crowdfunding').trim();
 
@@ -759,16 +760,21 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     };
   }, [calculateTotals]);
 
+  const refresh = useCallback(() => calculateTotals(false), [calculateTotals]);
+
+  const contextValue = useMemo<PortfolioTotals>(
+    () => ({
+      ...totals,
+      isSyncing,
+      syncVersion,
+      refresh,
+      forceSyncAll,
+    }),
+    [totals, isSyncing, syncVersion, refresh, forceSyncAll]
+  );
+
   return (
-    <PortfolioTotalsContext.Provider
-      value={{
-        ...totals,
-        isSyncing,
-        syncVersion,
-        refresh: () => calculateTotals(false),
-        forceSyncAll,
-      }}
-    >
+    <PortfolioTotalsContext.Provider value={contextValue}>
       {children}
     </PortfolioTotalsContext.Provider>
   );

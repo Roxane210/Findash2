@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { User } from 'firebase/auth';
 import { initAuth, googleSignIn, logout, getAccessToken, WORKSPACE_SCOPES } from '../services/googleAuth';
+import { forceGlobalSync } from '../services/googleSheets';
 
 interface GoogleAuthContextType {
   user: User | null;
@@ -61,7 +62,6 @@ export const GoogleAuthProviderContext: React.FC<{ children: ReactNode }> = ({ c
       if (res) {
         setUser(res.user);
         setAccessToken(res.accessToken);
-        const { forceGlobalSync } = await import('../services/googleSheets');
         await forceGlobalSync();
       }
     } catch (err: unknown) {

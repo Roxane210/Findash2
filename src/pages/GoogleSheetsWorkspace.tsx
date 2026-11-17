@@ -1,10 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGoogleAuth } from '../context/GoogleAuthContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { formatEURGlobal } from '../context/PrivacyContext';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { NativeDialog } from '../components/ui/NativeDialog';
+import { SkeletonBlock } from '../components/ui/Skeleton';
+
+const SettingsAlertsPanel = lazy(() => import('../components/SettingsAlertsPanel'));
 import {
   listUserSpreadsheets,
   getSpreadsheetDetails,
@@ -16,6 +19,7 @@ import {
 import { checkServiceAccountStatus, BackendAutomationStatus, apiFetch } from '../services/googleSheets';
 import { ServiceAccountSharingGuide } from '../components/ServiceAccountSharingGuide';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { APP_VERSION } from '../config/appVersion';
 import {
   FileSpreadsheet,
   RefreshCw,
@@ -382,7 +386,7 @@ export default function GoogleSheetsWorkspace() {
         isLoading={loadingSa}
       />
 
-      {/* Server Automation: Cron Snapshots & NAS Webhooks (v3.3.0) */}
+      {/* Server Automation: Cron Snapshots & NAS Webhooks */}
       <Card className="bg-zinc-900/60 border-zinc-800">
         <CardContent className="p-5 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -391,7 +395,7 @@ export default function GoogleSheetsWorkspace() {
                 <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>Automatisation Serveur (Arrêtés Cron &amp; Webhooks NAS)</span>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700">
-                  v3.3.0
+                  v{APP_VERSION}
                 </span>
               </div>
               <p className="text-xs text-zinc-400 max-w-3xl leading-relaxed">
@@ -487,14 +491,30 @@ export default function GoogleSheetsWorkspace() {
         </CardContent>
       </Card>
 
-      {/* 16 Connected Sheets Inventory Card (FinDash v3.3.0) */}
+      {/* Configurable Alerts & Multi-Device Server Sync */}
+      <Suspense
+        fallback={
+          <div className="p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-4">
+            <SkeletonBlock className="h-5 w-72" />
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <SkeletonBlock className="h-24 w-full rounded-xl" />
+              <SkeletonBlock className="h-24 w-full rounded-xl" />
+              <SkeletonBlock className="h-24 w-full rounded-xl" />
+            </div>
+          </div>
+        }
+      >
+        <SettingsAlertsPanel />
+      </Suspense>
+
+      {/* 16 Connected Sheets Inventory Card */}
       <Card className="bg-zinc-900/60 border-zinc-800">
         <CardHeader className="pb-3">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
               <CardTitle className="text-sm font-semibold text-white flex items-center gap-2">
                 <Layers className="w-4 h-4 text-emerald-400" />
-                Architecture des 16 Onglets Google Sheets Connectés (FinDash v3.3.0)
+                Architecture des 16 Onglets Google Sheets Connectés (FinDash v{APP_VERSION})
               </CardTitle>
               <CardDescription className="text-xs text-zinc-400 mt-0.5">
                 Lecture en direct et écriture sécurisée (« Figer le patrimoine ») via le rôle Éditeur du Compte de Service IAM

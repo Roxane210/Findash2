@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
+import { APP_VERSION } from '../src/config/appVersion';
 
 const ROOT_DIR = process.cwd();
 const MASTER_MD_PATH = path.resolve(ROOT_DIR, 'docs', 'AUDIT_GOOGLE_SHEETS_FINDASH.md');
@@ -8,10 +9,45 @@ const PUBLIC_MD_PATH = path.resolve(ROOT_DIR, 'public', 'AUDIT_GOOGLE_SHEETS_FIN
 const DOCS_PDF_PATH = path.resolve(ROOT_DIR, 'docs', 'AUDIT_GOOGLE_SHEETS_FINDASH.pdf');
 const PUBLIC_PDF_PATH = path.resolve(ROOT_DIR, 'public', 'AUDIT_GOOGLE_SHEETS_FINDASH.pdf');
 
-const FONT_REGULAR = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
-const FONT_BOLD = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
-const FONT_MONO = '/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf';
-const FONT_MONO_BOLD = '/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Bold.ttf';
+function resolveFont(candidates: string[], fallback: string): string {
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return fallback;
+}
+
+const FONT_REGULAR = resolveFont(
+  [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    'C:\\Windows\\Fonts\\arial.ttf',
+    'C:\\Windows\\Fonts\\segoeui.ttf',
+  ],
+  'Helvetica'
+);
+const FONT_BOLD = resolveFont(
+  [
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    'C:\\Windows\\Fonts\\arialbd.ttf',
+    'C:\\Windows\\Fonts\\segoeuib.ttf',
+  ],
+  'Helvetica-Bold'
+);
+const FONT_MONO = resolveFont(
+  [
+    '/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf',
+    'C:\\Windows\\Fonts\\consola.ttf',
+  ],
+  'Courier'
+);
+const FONT_MONO_BOLD = resolveFont(
+  [
+    '/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Bold.ttf',
+    'C:\\Windows\\Fonts\\consolab.ttf',
+  ],
+  'Courier-Bold'
+);
 
 // A4 dimensions in pt
 const PAGE_WIDTH = 595.28;
@@ -185,7 +221,7 @@ function drawCoverPage(doc: PDFKit.PDFDocument): void {
     .font(FONT_MONO_BOLD)
     .fontSize(9.5)
     .fillColor('#34D399')
-    .text('FINDASH · APPLI-PATRIMOINE · VERSION 3.3.0', MARGIN_X, 56);
+    .text(`FINDASH · APPLI-PATRIMOINE · VERSION ${APP_VERSION}`, MARGIN_X, 56);
 
   doc
     .font(FONT_BOLD)
@@ -269,7 +305,7 @@ function drawCoverPage(doc: PDFKit.PDFDocument): void {
     .fontSize(8.5)
     .fillColor(COLORS.muted)
     .text(
-      'Note d’audit : toutes les règles décrites dans ce dossier sont vérifiées directement sur le code source serveur et client de FinDash v3.3.0.',
+      `Note d’audit : toutes les règles décrites dans ce dossier sont vérifiées directement sur le code source serveur et client de FinDash v${APP_VERSION}.`,
       MARGIN_X,
       748,
       { width: CONTENT_WIDTH, lineBreak: false }
@@ -426,7 +462,7 @@ function buildAuditPdf(): Promise<void> {
     },
     bufferPages: true,
     info: {
-      Title: "Dossier d'Audit Google Sheets — FinDash v3.3.0",
+      Title: `Dossier d'Audit Google Sheets — FinDash v${APP_VERSION}`,
       Author: 'FinDash / Appli-Patrimoine',
       Subject: 'Audit comptable et technique des 16 onglets Google Sheets',
     },
@@ -592,7 +628,7 @@ function buildAuditPdf(): Promise<void> {
       .font(FONT_REGULAR)
       .fontSize(7.8)
       .fillColor(COLORS.muted)
-      .text("FinDash v3.3.0 — Dossier d'Audit Comptable & Technique (Google Sheets)", MARGIN_X, 24, {
+      .text(`FinDash v${APP_VERSION} — Dossier d'Audit Comptable & Technique (Google Sheets)`, MARGIN_X, 24, {
         width: CONTENT_WIDTH - 130,
         lineBreak: false,
       });

@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString, parseFinancialDate } from '../services/googleSheets';
+import { fetchSheetData, parseNumericString, parseNumberOrZero, parseFinancialDate } from '../services/googleSheets';
 import { fetchStockQuotes } from '../services/marketApi';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
@@ -254,19 +254,19 @@ export default function PortfolioPage({
 
           // Quantity
           const rawShares = item['Nombre d\'actions'] ?? item['Nombre Actions'] ?? item['Nbre actions'] ?? item['Quantité'] ?? item['Nombre'];
-          const shares = typeof rawShares === 'number' ? rawShares : parseNumericString(rawShares) || 0;
+          const shares = parseNumberOrZero(rawShares);
 
           // Unit Price - prioritize live quote
           const liveQuote = liveQuotes[ticker] || liveQuotes[cleanTicker];
           let unitPrice = liveQuote ? liveQuote.price : 0;
           if (unitPrice === 0) {
             const rawUnitPrice = item['Cours action jour'] ?? item['Prx Individuel'] ?? item['Prix'] ?? item['Cours'] ?? item['Prix unitaire'];
-            unitPrice = typeof rawUnitPrice === 'number' ? rawUnitPrice : parseNumericString(rawUnitPrice) || 0;
+            unitPrice = parseNumberOrZero(rawUnitPrice);
           }
 
           // Valuation - recalculate based on live quote
           const rawValTotale = item['Valeur Totale du jour'] ?? item['Valeur Totale'] ?? item['Valeur'] ?? item['Montant'];
-          let currentValue = liveQuote && shares > 0 ? shares * liveQuote.price : (typeof rawValTotale === 'number' ? rawValTotale : parseNumericString(rawValTotale) || 0);
+          let currentValue = liveQuote && shares > 0 ? shares * liveQuote.price : parseNumberOrZero(rawValTotale);
           
           if (currentValue === 0 && shares > 0 && unitPrice > 0) {
             currentValue = shares * unitPrice;
@@ -277,23 +277,23 @@ export default function PortfolioPage({
 
           // Initial cost
           const rawPrixAchat = item['SUM de Total cost of Transaction'] ?? item['Prix Achat'] ?? item['Cout Achat'] ?? item['Total cost of Transaction'] ?? item['Montant Investi'];
-          let initialCost = typeof rawPrixAchat === 'number' ? rawPrixAchat : parseNumericString(rawPrixAchat) || 0;
+          let initialCost = parseNumberOrZero(rawPrixAchat);
 
           // Average cost PRU
           const pru = shares > 0 && initialCost > 0 ? initialCost / shares : unitPrice;
 
           // Dividends: take from sheet column or fallback to transaction aggregation
           const rawDividends = item['Dividendes Totaux'] ?? item['Somme de Dividendes'] ?? item['Total dividende'] ?? item['Dividendes'];
-          const sheetDiv = typeof rawDividends === 'number' ? rawDividends : parseNumericString(rawDividends) || 0;
+          const sheetDiv = parseNumberOrZero(rawDividends);
           const txnDiv = dividendsByTicker[ticker.toUpperCase()] || dividendsByTicker[cleanTicker] || dividendsByName[name.toLowerCase()] || 0;
           const dividends = sheetDiv > 0 ? sheetDiv : txnDiv;
 
           // Day change
           const rawChgtDay = item['Changement total jour'] ?? item['Chgt_day'] ?? item['Variation Jour'];
-          const changeDayEur = typeof rawChgtDay === 'number' ? rawChgtDay : parseNumericString(rawChgtDay) || 0;
+          const changeDayEur = parseNumberOrZero(rawChgtDay);
 
           const rawChgtPct = item['pourcentage Changement Day'] ?? item['Chgt_pct'] ?? item['Variation %'];
-          const changeDayPct = typeof rawChgtPct === 'number' ? rawChgtPct : parseNumericString(rawChgtPct) || 0;
+          const changeDayPct = parseNumberOrZero(rawChgtPct);
 
           // Gains
           const capitalGain = currentValue - initialCost;
@@ -406,11 +406,10 @@ export default function PortfolioPage({
       const parsed = parseFinancialDate(String(rawDate));
       if (parsed.year < 2010 || parsed.year > 2035) return;
       const type = String(r['Type'] ?? r['Opération'] ?? '').toLowerCase();
-      const div = parseNumericString(r['Total dividende'] ?? r['Dividende'] ?? 0) || 0;
-      const cost =
-        parseNumericString(
-          r['Total cost of Transaction'] ?? r['Cout Achat'] ?? r['Cost per Unit'] ?? r['Prix'] ?? 0
-        ) || 0;
+      const div = parseNumberOrZero(r['Total dividende'] ?? r['Dividende'] ?? 0);
+      const cost = parseNumberOrZero(
+        r['Total cost of Transaction'] ?? r['Cout Achat'] ?? r['Cost per Unit'] ?? r['Prix'] ?? 0
+      );
       if (type.includes('div') || div > 0) {
         const amt = div > 0 ? div : cost;
         if (amt > 0) cashflows.push({ date: parsed.timestamp, amount: Math.abs(amt) });
@@ -918,10 +917,11 @@ export default function PortfolioPage({
                 </div>
                 <div className="space-y-1.5 max-h-[260px] overflow-y-auto pr-2 custom-scrollbar">
                   {chartPositions.map((pos, idx) => (
-                    <div
+                    <button
+                      type="button"
                       key={pos.ticker || idx}
                       onClick={() => setSelectedStock(pos)}
-                      className="flex items-center justify-between p-2 rounded-lg bg-zinc-950/50 hover:bg-zinc-800/60 border border-zinc-800/50 transition-colors cursor-pointer text-xs"
+                      className="w-full text-left flex items-center justify-between p-2 rounded-lg bg-zinc-950/50 hover:bg-zinc-800/60 border border-zinc-800/50 transition-colors cursor-pointer text-xs"
                     >
                       <div className="flex items-center gap-2 truncate pr-2">
                         <span
@@ -934,7 +934,7 @@ export default function PortfolioPage({
                         <div className="font-semibold text-white">{formatPct(pos.weightPct)}</div>
                         <div className="text-[10px] text-zinc-400">{formatEUR(pos.currentValue, { compact: true })}</div>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -1120,9 +1120,16 @@ export default function PortfolioPage({
                     >
                       {/* Name & Ticker */}
                       <td className="px-4 py-3.5">
-                        <div className="font-medium text-white group-hover:text-sky-300 transition-colors">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedStock(pos);
+                          }}
+                          className="text-left font-medium text-white group-hover:text-sky-300 transition-colors cursor-pointer"
+                        >
                           {pos.name}
-                        </div>
+                        </button>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="text-[10px] font-mono text-zinc-400">{pos.ticker}</span>
                           <span className="text-[10px] text-zinc-500">• {formatPct(pos.weightPct)}</span>

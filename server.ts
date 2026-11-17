@@ -6,6 +6,7 @@ import { getServiceAccountStatus } from './server/googleSheetsService';
 import { isAppAuthEnabled } from './server/authService';
 import { isAgentApiEnabled } from './server/agentAuthMiddleware';
 import { startSnapshotCronScheduler, stopSnapshotCronScheduler } from './server/snapshotCronService';
+import { APP_VERSION } from './src/config/appVersion';
 
 dotenv.config({ quiet: true });
 
@@ -22,7 +23,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
 app.use('/api', apiRouter);
 
 // Serve static assets in production
@@ -48,7 +49,7 @@ const server = app.listen(Number(PORT), '0.0.0.0', () => {
   const authMode = isAppAuthEnabled() ? 'password-protected' : 'open';
   const agentMode = isAgentApiEnabled() ? 'enabled(lan-only)' : 'disabled';
   console.log(
-    `[FinDash v3.3.0] Server running on http://0.0.0.0:${PORT} | env=${process.env.NODE_ENV || 'development'} | auth=${authMode} | agent-api=${agentMode} | sheets=${saStatus.isConfigured ? 'service-account' : 'csv-fallback'}`
+    `[FinDash v${APP_VERSION}] Server running on http://0.0.0.0:${PORT} | env=${process.env.NODE_ENV || 'development'} | auth=${authMode} | agent-api=${agentMode} | sheets=${saStatus.isConfigured ? 'service-account' : 'csv-fallback'}`
   );
   startSnapshotCronScheduler();
 });

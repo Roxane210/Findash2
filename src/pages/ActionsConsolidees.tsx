@@ -880,7 +880,16 @@ export default function ActionsConsolidees() {
                   className="hover:bg-zinc-800/40 transition-colors cursor-pointer group"
                 >
                   <td className="py-3.5 px-5">
-                    <div className="font-medium text-zinc-100 group-hover:text-emerald-300 transition-colors">{h.name}</div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedHolding(h);
+                      }}
+                      className="text-left font-medium text-zinc-100 group-hover:text-emerald-300 transition-colors cursor-pointer"
+                    >
+                      {h.name}
+                    </button>
                     <div className="text-xs text-zinc-500 mt-0.5">
                       <span className="font-mono">{h.ticker}</span> · {h.sector} · {h.region} · {h.currency}
                     </div>

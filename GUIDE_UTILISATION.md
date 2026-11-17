@@ -26,7 +26,7 @@ FinDash v3.0 prend en charge **trois mécanismes complémentaires** pour lire et
 | **2. Google Workspace OAuth 2.0** | Exploration interactive de votre Google Drive et export d'un bilan complet vers un nouveau fichier Google Sheets | **Privé** (jeton navigateur temporaire de 60 min) | Export à la demande durant la session active |
 | **3. Flux CSV Publié** *(Secours / Legacy)* | Mode de repli automatique en lecture seule uniquement si aucun Compte de Service n'est configuré | Public par lien d'export CSV (`Publier sur le web`) | Lecture seule uniquement |
 
-> **Priorité automatique & Batch v3.3.0 :** Dès que le Compte de Service est actif côté serveur, FinDash interroge prioritairement `/api/sheets/batch` (`spreadsheets.values.batchGet`) et `/api/sheets/:sheetName` via l'API Google Sheets v4 (cache mémoire de 60 secondes purgeable en 1 clic via le bouton **Synchroniser**). Un bandeau ambre signale automatiquement tout basculement temporaire sur le cache hors-ligne local.
+> **Priorité automatique & Batch v3.3.1 :** Dès que le Compte de Service est actif côté serveur, FinDash interroge prioritairement `POST /api/sheets/batch` (ainsi que `GET /api/sheets-batch`, adossés à `spreadsheets.values.batchGet`) et `/api/sheets/:sheetName` via l'API Google Sheets v4 (cache mémoire de 60 secondes purgeable en 1 clic via le bouton **Synchroniser**). Un bandeau ambre signale automatiquement tout basculement temporaire sur le cache hors-ligne local.
 
 ---
 
@@ -100,13 +100,13 @@ FinDash v3.0 applique deux garde-fous comptables stricts afin de garantir l'exac
 | 7 | `Crowdfunding` | `809040591` | Projets immobiliers (suivi des échéances, remboursements et retards) |
 | 8 | `Crypto` | `1482184136` | Quantités détenues par actif crypto (`BTC`, `ETH`, `SOL`...) |
 | 9 | `Patrimoine` | `202478253` | Consolidation globale par enveloppe (inclut la ligne `"PEA France"`) |
-| 10 | `Patrimoine_Détail` | `524707751` | Inventaire détaillé ligne à ligne avec indicateur `Bloqué` (`TRUE`/`FALSE`) |
+| 10 | `Patrimoine_Détail` | `524707751` | Alias de rétrocompatibilité vers `Historique_Tableau` (inventaire détaillé avec indicateur `Bloqué`) |
 | 11 | `Historique` | `826876759` | Relevés chronologiques de la valeur globale (lecture + écriture *Figer le patrimoine*) |
 | 12 | `Dividendes_Annuel` | `1609636632` | Archivage annuel des dividendes perçus |
 | 13 | `PEA_France` | `1065869327` | Journal des ordres du PEA Épouse (réconcilié sans doublon avec `Patrimoine`) |
 | 14 | `PEA_Cassio` | `108274019` | Portefeuille actions enfant Cassio (`Symbole = Ticker + Nom`, hors patrimoine) |
 | 15 | `PEA_Orphee` | `480993108` | Portefeuille actions enfant Orphée (`Symbole = Ticker + Nom`, hors patrimoine) |
-| 16 | `Historique_Tableau` | `1626661139` | Matrice d'archives historiques détaillées poste par poste |
+| 16 | `Historique_Tableau` | `524707751` | Matrice d'archives historiques détaillées poste par poste (lecture + écriture *Figer le patrimoine*) |
 
 ---
 

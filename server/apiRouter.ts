@@ -37,10 +37,85 @@ import {
   requireAppAuth,
 } from './authService';
 import { agentRouter } from './agentRouter';
-import { clearAgentPortfolioCache } from './agentPortfolioService';
+import {
+  clearAgentPortfolioCache,
+  getAgentEcheancierPayload,
+} from './agentPortfolioService';
 import { isAgentApiEnabled } from './agentAuthMiddleware';
 import { getSnapshotCronStatus, triggerAutoSnapshotNow } from './snapshotCronService';
 import { getWebhookStatus, sendWebhookNotification } from './notificationService';
+import {
+  ENVELOPE_FISCAL_KEYS,
+  getAppSettings,
+  updateAppSettings,
+  type AppSettingsData,
+} from './settingsStore';
+import {
+  computeEnvelopeFiscalProfile,
+  DEFAULT_ENVELOPE_FISCAL_SPECS,
+  type AlertPreferences,
+} from '../src/services/financeAnalytics';
+import { APP_VERSION } from '../src/config/appVersion';
+import { z } from 'zod';
+import {
+  parseRequestSchema,
+  type SchemaValidationError,
+  loginBodySchema,
+  snapshotBodySchema,
+  snapshotCronRunBodySchema,
+  snapshotCronRunQuerySchema,
+  sheetsBatchQuerySchema,
+  sheetsBatchBodySchema,
+  sheetNameParamsSchema,
+  sheetSingleQuerySchema,
+  marketQuotesQuerySchema,
+  marketBenchmarksQuerySchema,
+  analyzePortfolioBodySchema,
+  askGeminiBodySchema,
+  evaluateStockRetirementBodySchema,
+  projectWealthBodySchema,
+  updateSettingsBodySchema,
+} from './schemas';
+
+function sendValidationError(
+  res: Response,
+  validation: SchemaValidationError
+) {
+  return res.status(400).json({
+    success: false,
+    code: 'VALIDATION_ERROR',
+    error: validation.error,
+    details: validation.details,
+  });
+}
+
+function validateOrRespond<T>(
+  res: Response,
+  schema: z.ZodType<T>,
+  input: unknown
+): T | null {
+  const parsed = parseRequestSchema(schema, input);
+  if (!parsed.ok) {
+    sendValidationError(res, parsed as SchemaValidationError);
+    return null;
+  }
+  return parsed.data;
+}
+
+async function handleSheetsBatch(
+  req: Request,
+  res: Response,
+  names: string[],
+  forceRefresh: boolean
+): Promise<void> {
+  const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+  const sheets = await getBackendBatchSheetsData(names, forceRefresh, googleOAuthToken);
+  res.json({
+    success: true,
+    count: Object.keys(sheets).length,
+    sheets,
+  });
+}
 
 export const apiRouter = Router();
 
@@ -93,8 +168,10 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
       });
     }
 
-    const { username = 'admin', password = '', rememberMe = true } = req.body || {};
-    const isValid = verifyCredentials(String(username), String(password));
+    const bodyData = validateOrRespond(res, loginBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const { username, password, rememberMe } = bodyData;
+    const isValid = verifyCredentials(username, password);
 
     if (!isValid) {
       // Constant delay to slow down automated credential stuffing
@@ -145,6 +222,249 @@ apiRouter.use('/agent', agentRouter);
 // Enforce authentication on ALL routes registered below when APP_PASSWORD is set
 apiRouter.use(requireAppAuth);
 
+// --- Server-Persisted Settings & Alert Evaluation ---
+
+type AlertCategory = 'pea_maturity' | 'crowdfunding_overdue' | 'daily_drop' | 'webhook';
+type AlertSeverity = 'info' | 'warning' | 'critical';
+
+interface EvaluatedAlertItem {
+  id: string;
+  category: AlertCategory;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  metricValue?: number;
+}
+
+interface AlertsEvaluationResponse {
+  alerts: EvaluatedAlertItem[];
+  evaluatedAt: string;
+  settingsSnapshot: AlertPreferences;
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function evaluatePeaMaturityAlerts(settings: AppSettingsData, now: Date): EvaluatedAlertItem[] {
+  const thresholdMonths = settings.alertPreferences.peaMaturityAlertMonths;
+  const alerts: EvaluatedAlertItem[] = [];
+
+  for (const key of ENVELOPE_FISCAL_KEYS) {
+    const spec = DEFAULT_ENVELOPE_FISCAL_SPECS[key];
+    if (!spec.isPeaLike) continue;
+
+    const profile = computeEnvelopeFiscalProfile(key, 0, 0, settings.fiscalOverrides, now);
+    if (!profile.isMature5Years && profile.monthsUntilMaturity <= thresholdMonths) {
+      alerts.push({
+        id: `pea-maturity-${key.toLowerCase()}`,
+        category: 'pea_maturity',
+        severity: profile.monthsUntilMaturity <= 3 ? 'warning' : 'info',
+        title: `Échéance 5 ans proche : ${profile.label}`,
+        message: `Maturité fiscale prévue en ${profile.maturityLabelFr} (${profile.monthsUntilMaturity} mois restant${profile.monthsUntilMaturity > 1 ? 's' : ''}).`,
+        metricValue: profile.monthsUntilMaturity,
+      });
+    }
+  }
+
+  return alerts;
+}
+
+async function evaluateCrowdfundingAlerts(thresholdDays: number): Promise<EvaluatedAlertItem[]> {
+  if (!getServiceAccountStatus().isConfigured) {
+    return [];
+  }
+
+  try {
+    const echeancier = await getAgentEcheancierPayload({ forceRefresh: false });
+    const effectiveMinDays = Math.max(1, thresholdDays);
+    const matching = echeancier.overdueCrowdfundingAlerts.filter(
+      (item) => item.daysOverdue >= effectiveMinDays
+    );
+
+    return matching.map((item, idx) => {
+      const slug = item.project.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || String(idx);
+      const capitalNote =
+        item.capitalInvestedEur !== null
+          ? `, capital restant : ${item.capitalInvestedEur.toLocaleString('fr-FR')} €`
+          : '';
+      return {
+        id: `crowdfunding-overdue-${idx}-${slug}`,
+        category: 'crowdfunding_overdue',
+        severity: item.daysOverdue >= 30 ? 'critical' : 'warning',
+        title: `Retard Crowdfunding : ${item.project} (${item.platform})`,
+        message: `Échéance dépassée de ${item.daysOverdue} jour(s) (prévue le ${item.endDate}${capitalNote}).`,
+        metricValue: item.daysOverdue,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function evaluateDailyDropAlerts(dailyDropAlertPct: number): Promise<EvaluatedAlertItem[]> {
+  if (dailyDropAlertPct <= 0) {
+    return [];
+  }
+
+  const market = await getMarketSummary().catch(() => null);
+  if (!market) {
+    return [];
+  }
+
+  const alerts: EvaluatedAlertItem[] = [];
+  const cacChange = market.cac40.changePercent;
+  if (cacChange <= -dailyDropAlertPct) {
+    alerts.push({
+      id: 'daily-drop-cac40',
+      category: 'daily_drop',
+      severity: cacChange <= -(dailyDropAlertPct * 1.5) ? 'critical' : 'warning',
+      title: `Baisse journalière CAC 40 (${cacChange.toFixed(2)} %)`,
+      message: `L'indice CAC 40 recule de ${Math.abs(cacChange).toFixed(2)} %, au-delà du seuil configuré (-${dailyDropAlertPct} %).`,
+      metricValue: cacChange,
+    });
+  }
+
+  const btcChange = market.crypto.BTC?.change24h;
+  if (typeof btcChange === 'number' && Number.isFinite(btcChange) && btcChange <= -dailyDropAlertPct) {
+    alerts.push({
+      id: 'daily-drop-btc',
+      category: 'daily_drop',
+      severity: btcChange <= -(dailyDropAlertPct * 1.5) ? 'critical' : 'warning',
+      title: `Baisse 24h Bitcoin (${btcChange.toFixed(2)} %)`,
+      message: `Le Bitcoin recule de ${Math.abs(btcChange).toFixed(2)} % sur 24h (seuil configuré : -${dailyDropAlertPct} %).`,
+      metricValue: btcChange,
+    });
+  }
+
+  if (alerts.length === 0) {
+    const sign = cacChange >= 0 ? '+' : '';
+    alerts.push({
+      id: 'daily-drop-ok',
+      category: 'daily_drop',
+      severity: 'info',
+      title: 'Marchés sous le seuil de baisse configuré',
+      message: `CAC 40 : ${sign}${cacChange.toFixed(2)} % (seuil d'alerte configuré : -${dailyDropAlertPct} %).`,
+      metricValue: cacChange,
+    });
+  }
+
+  return alerts;
+}
+
+function evaluateWebhookStatusAlerts(alertPreferences: AlertPreferences): EvaluatedAlertItem[] {
+  const webhookStatus = getWebhookStatus();
+  if (alertPreferences.webhookOverdueAlertEnabled && !webhookStatus.configured) {
+    return [
+      {
+        id: 'webhook-missing-url',
+        category: 'webhook',
+        severity: 'warning',
+        title: 'Webhook retards activé sans URL serveur',
+        message:
+          'Les notifications Webhook sont activées dans vos préférences, mais WEBHOOK_NOTIFY_URL n’est pas configuré dans le fichier .env du serveur.',
+      },
+    ];
+  }
+
+  if (alertPreferences.webhookOverdueAlertEnabled && webhookStatus.configured) {
+    return [
+      {
+        id: 'webhook-active',
+        category: 'webhook',
+        severity: 'info',
+        title: `Notifications Webhook actives (${webhookStatus.provider ?? 'generic'})`,
+        message:
+          'Les alertes automatiques de retards Crowdfunding seront relayées lors des exécutions planifiées.',
+      },
+    ];
+  }
+
+  if (webhookStatus.configured) {
+    return [
+      {
+        id: 'webhook-standby',
+        category: 'webhook',
+        severity: 'info',
+        title: 'Notifications Webhook en veille',
+        message:
+          'Le connecteur Webhook serveur est configuré mais le relais automatique des retards est désactivé.',
+      },
+    ];
+  }
+
+  return [];
+}
+
+apiRouter.get('/settings', async (_req: Request, res: Response) => {
+  try {
+    const settings = await getAppSettings();
+    res.json({ success: true, settings });
+  } catch (error: unknown) {
+    console.error('API GET /settings error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors du chargement des réglages serveur.'),
+    });
+  }
+});
+
+apiRouter.put('/settings', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, updateSettingsBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    const patch: Partial<AppSettingsData> = {};
+    if (bodyData.fiscalOverrides !== undefined) {
+      patch.fiscalOverrides = bodyData.fiscalOverrides;
+    }
+    if (bodyData.alertPreferences !== undefined) {
+      const current = await getAppSettings();
+      patch.alertPreferences = {
+        ...current.alertPreferences,
+        ...bodyData.alertPreferences,
+      };
+    }
+
+    const settings = await updateAppSettings(patch);
+    res.json({ success: true, settings });
+  } catch (error: unknown) {
+    console.error('API PUT /settings error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la sauvegarde des réglages serveur.'),
+    });
+  }
+});
+
+apiRouter.get('/alerts/evaluate', async (_req: Request, res: Response) => {
+  try {
+    const settings = await getAppSettings();
+    const now = new Date();
+
+    const peaAlerts = evaluatePeaMaturityAlerts(settings, now);
+    const [crowdfundingAlerts, dailyDropAlerts] = await Promise.all([
+      evaluateCrowdfundingAlerts(settings.alertPreferences.crowdfundingOverdueDaysThreshold),
+      evaluateDailyDropAlerts(settings.alertPreferences.dailyDropAlertPct),
+    ]);
+    const webhookAlerts = evaluateWebhookStatusAlerts(settings.alertPreferences);
+
+    const payload: AlertsEvaluationResponse = {
+      alerts: [...crowdfundingAlerts, ...peaAlerts, ...dailyDropAlerts, ...webhookAlerts],
+      evaluatedAt: now.toISOString(),
+      settingsSnapshot: settings.alertPreferences,
+    };
+
+    res.json(payload);
+  } catch (error: unknown) {
+    console.error('API GET /alerts/evaluate error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, "Erreur lors de l'évaluation serveur des alertes."),
+    });
+  }
+});
+
 // --- Global Cache Synchronization & Snapshot Write Endpoints ---
 
 apiRouter.post('/cache/refresh', (_req: Request, res: Response) => {
@@ -169,14 +489,10 @@ apiRouter.post('/cache/refresh', (_req: Request, res: Response) => {
 
 apiRouter.post('/sheets/snapshot', async (req: Request, res: Response) => {
   try {
-    const { netWorth, includeTableSnapshot = true, items = [] } = req.body || {};
-    const numericNetWorth = Number(netWorth);
-    if (!numericNetWorth || isNaN(numericNetWorth) || numericNetWorth <= 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'Montant du patrimoine invalide pour la sauvegarde.',
-      });
-    }
+    const bodyData = validateOrRespond(res, snapshotBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    const { netWorth: numericNetWorth, includeTableSnapshot, items } = bodyData;
 
     // Format French timestamp DD/MM/YYYY HH:mm:ss in Europe/Paris timezone
     const now = new Date();
@@ -197,15 +513,15 @@ apiRouter.post('/sheets/snapshot', async (req: Request, res: Response) => {
     const histRes = await appendBackendSheetRows('Historique', [[timestampStr, roundedNetWorth]]);
 
     let tableRowsAdded = 0;
-    if (includeTableSnapshot && Array.isArray(items) && items.length > 0) {
+    if (includeTableSnapshot && items.length > 0) {
       const detailRows = items
-        .filter((it: any) => it && String(it.name || '').trim() !== '')
-        .map((it: any) => [
+        .filter((it) => it.name.trim() !== '')
+        .map((it) => [
           timestampStr,
-          String(it.name).trim(),
-          Math.round(Number(it.value || 0) * 100) / 100,
-          Boolean(it.isBlocked),
-          String(it.type || 'Autre').trim(),
+          it.name.trim(),
+          Math.round(it.value * 100) / 100,
+          it.isBlocked,
+          it.type.trim() || 'Autre',
         ]);
 
       if (detailRows.length > 0) {
@@ -249,7 +565,12 @@ apiRouter.get('/sheets-status', (_req: Request, res: Response) => {
 
 apiRouter.post('/sheets/snapshot-cron-run', async (req: Request, res: Response) => {
   try {
-    const allowDuplicate = req.body?.allowDuplicate === true || req.query.force === 'true';
+    const bodyData = validateOrRespond(res, snapshotCronRunBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const queryData = validateOrRespond(res, snapshotCronRunQuerySchema, req.query);
+    if (!queryData) return;
+
+    const allowDuplicate = bodyData.allowDuplicate || queryData.force === 'true';
     const result = await triggerAutoSnapshotNow({
       allowSameDayDuplicate: allowDuplicate,
       reason: 'manual',
@@ -270,7 +591,7 @@ apiRouter.post('/notifications/test', async (_req: Request, res: Response) => {
       });
     }
     const result = await sendWebhookNotification({
-      title: '🔔 FinDash v3.3.0 — Test Webhook',
+      title: `🔔 FinDash v${APP_VERSION} — Test Webhook`,
       message: 'La connexion de notification sortante est opérationnelle.',
       level: 'info',
       tags: ['bell', 'white_check_mark'],
@@ -281,24 +602,27 @@ apiRouter.post('/notifications/test', async (_req: Request, res: Response) => {
   }
 });
 
-apiRouter.get('/sheets-batch', async (req: Request, res: Response) => {
+const getSheetsBatchHandler = async (req: Request, res: Response) => {
   try {
-    const namesRaw = String(req.query.names || '');
-    const names = namesRaw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (names.length === 0) {
-      return res.status(400).json({ success: false, error: 'Paramètre names requis (liste séparée par des virgules).' });
-    }
-    const forceRefresh = req.query.refresh === 'true';
-    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
-    const sheets = await getBackendBatchSheetsData(names, forceRefresh, googleOAuthToken);
-    res.json({
-      success: true,
-      count: Object.keys(sheets).length,
-      sheets,
+    const queryData = validateOrRespond(res, sheetsBatchQuerySchema, req.query);
+    if (!queryData) return;
+    await handleSheetsBatch(req, res, queryData.names, queryData.refresh === 'true');
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: error?.message || 'Erreur lors de la récupération groupée des feuilles Google Sheets.',
     });
+  }
+};
+
+apiRouter.get('/sheets-batch', getSheetsBatchHandler);
+apiRouter.get('/sheets/batch', getSheetsBatchHandler);
+
+apiRouter.post('/sheets/batch', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, sheetsBatchBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    await handleSheetsBatch(req, res, bodyData.names, bodyData.refresh);
   } catch (error: any) {
     res.status(500).json({
       success: false,
@@ -309,8 +633,13 @@ apiRouter.get('/sheets-batch', async (req: Request, res: Response) => {
 
 apiRouter.get('/sheets/:sheetName', async (req: Request, res: Response) => {
   try {
-    const sheetName = req.params.sheetName;
-    const forceRefresh = req.query.refresh === 'true';
+    const paramsData = validateOrRespond(res, sheetNameParamsSchema, req.params);
+    if (!paramsData) return;
+    const queryData = validateOrRespond(res, sheetSingleQuerySchema, req.query);
+    if (!queryData) return;
+
+    const { sheetName } = paramsData;
+    const forceRefresh = queryData.refresh === 'true';
     const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
     const result = await getBackendSheetData(sheetName, forceRefresh, googleOAuthToken);
     res.json({
@@ -373,12 +702,9 @@ apiRouter.get('/market/crypto', async (_req: Request, res: Response) => {
 
 apiRouter.get('/market/quotes', async (req: Request, res: Response) => {
   try {
-    const symbolsParam = String(req.query.symbols || req.query.tickers || '');
-    const symbols = symbolsParam
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const quotes = await getStockQuotes(symbols);
+    const queryData = validateOrRespond(res, marketQuotesQuerySchema, req.query);
+    if (!queryData) return;
+    const quotes = await getStockQuotes(queryData.symbols);
     res.json({ success: true, data: quotes });
   } catch (error: any) {
     console.error('API /market/quotes error:', error);
@@ -404,8 +730,9 @@ apiRouter.get('/market/dividends-upcoming', (_req: Request, res: Response) => {
 
 apiRouter.get('/market/benchmarks', async (req: Request, res: Response) => {
   try {
-    const range = String(req.query.range || '6mo');
-    const interval = String(req.query.interval || '1d');
+    const queryData = validateOrRespond(res, marketBenchmarksQuerySchema, req.query);
+    if (!queryData) return;
+    const { range, interval } = queryData;
     const benchmarks = await getBenchmarkSeries(range, interval);
     res.json({ success: true, data: benchmarks });
   } catch (error: any) {
@@ -421,8 +748,9 @@ apiRouter.get('/market/benchmarks', async (req: Request, res: Response) => {
 
 apiRouter.post('/analyze-portfolio', async (req: Request, res: Response) => {
   try {
-    const portfolioData = req.body || {};
-    const result = await analyzePortfolio(portfolioData);
+    const bodyData = validateOrRespond(res, analyzePortfolioBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const result = await analyzePortfolio(bodyData);
     res.json({ success: true, data: result });
   } catch (error: any) {
     console.error('API /analyze-portfolio error:', error);
@@ -435,11 +763,10 @@ apiRouter.post('/analyze-portfolio', async (req: Request, res: Response) => {
 
 apiRouter.post('/ask-gemini', async (req: Request, res: Response) => {
   try {
-    const { question, portfolioData, history } = req.body;
-    if (!question) {
-      return res.status(400).json({ success: false, error: 'Question manquante.' });
-    }
-    const answer = await askPortfolioQuestion(portfolioData, question, history || []);
+    const bodyData = validateOrRespond(res, askGeminiBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const { question, portfolioData, history } = bodyData;
+    const answer = await askPortfolioQuestion(portfolioData, question, history);
     res.json({ success: true, answer });
   } catch (error: any) {
     console.error('API /ask-gemini error:', error);
@@ -452,11 +779,10 @@ apiRouter.post('/ask-gemini', async (req: Request, res: Response) => {
 
 apiRouter.post('/evaluate-stock-retirement', async (req: Request, res: Response) => {
   try {
-    const { portfolioData, params } = req.body;
-    if (!params?.stockName) {
-      return res.status(400).json({ success: false, error: 'Nom de l\'action (stockName) requis.' });
-    }
-    const evaluation = await evaluateStockForRetirement(portfolioData || {}, params);
+    const bodyData = validateOrRespond(res, evaluateStockRetirementBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const { portfolioData, params } = bodyData;
+    const evaluation = await evaluateStockForRetirement(portfolioData, params);
     res.json({ success: true, evaluation });
   } catch (error: any) {
     console.error('API /evaluate-stock-retirement error:', error);
@@ -469,13 +795,9 @@ apiRouter.post('/evaluate-stock-retirement', async (req: Request, res: Response)
 
 apiRouter.post('/project-wealth', async (req: Request, res: Response) => {
   try {
-    const { historyPoints, portfolioSummary } = req.body;
-    if (!historyPoints || !Array.isArray(historyPoints) || historyPoints.length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'Historique des points de patrimoine (historyPoints) requis.',
-      });
-    }
+    const bodyData = validateOrRespond(res, projectWealthBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const { historyPoints, portfolioSummary } = bodyData;
     const forecast = await generateNetWorthForecast(historyPoints, portfolioSummary);
     res.json({ success: true, forecast });
   } catch (error: any) {

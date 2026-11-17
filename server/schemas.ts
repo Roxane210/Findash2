@@ -1,0 +1,234 @@
+import { z } from 'zod';
+import {
+  alertPreferencesSchema,
+  appSettingsSchema,
+  envelopeFiscalOverrideSchema,
+  fiscalOverridesSchema,
+} from './settingsStore';
+
+export {
+  alertPreferencesSchema,
+  appSettingsSchema,
+  envelopeFiscalOverrideSchema,
+  fiscalOverridesSchema,
+};
+
+export interface SchemaValidationError {
+  ok: false;
+  error: string;
+  details: Array<{ path: string; message: string }>;
+}
+
+export interface SchemaValidationSuccess<T> {
+  ok: true;
+  data: T;
+}
+
+export type SchemaValidationResult<T> = SchemaValidationSuccess<T> | SchemaValidationError;
+
+/**
+ * Valide une charge utile HTTP (body, query ou params) avec un schéma Zod
+ * et retourne une erreur structurée prête pour une réponse HTTP 400.
+ */
+export function parseRequestSchema<T>(
+  schema: z.ZodType<T>,
+  input: unknown
+): SchemaValidationResult<T> {
+  const parsed = schema.safeParse(input);
+  if (parsed.success) {
+    return { ok: true, data: parsed.data };
+  }
+
+  const details = parsed.error.issues.map((issue) => ({
+    path: issue.path.join('.') || 'input',
+    message: issue.message,
+  }));
+
+  return {
+    ok: false,
+    error: details[0]?.message || 'Paramètres de requête invalides.',
+    details,
+  };
+}
+
+function splitCommaSeparatedList(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+// --- Auth ---
+
+export const loginBodySchema = z.object({
+  username: z.string().trim().max(128).optional().default('admin'),
+  password: z.string().max(512).optional().default(''),
+  rememberMe: z.boolean().optional().default(true),
+});
+
+// --- Google Sheets & Snapshots ---
+
+export const snapshotItemSchema = z.object({
+  name: z.string().trim().max(200).optional().default(''),
+  value: z.coerce.number().finite().optional().default(0),
+  isBlocked: z.boolean().optional().default(false),
+  type: z.string().trim().max(100).optional().default('Autre'),
+});
+
+export const snapshotBodySchema = z.object({
+  netWorth: z.coerce
+    .number({ error: 'Montant du patrimoine invalide pour la sauvegarde.' })
+    .finite('Montant du patrimoine invalide pour la sauvegarde.')
+    .positive('Montant du patrimoine invalide pour la sauvegarde.'),
+  includeTableSnapshot: z.boolean().optional().default(true),
+  items: z.array(snapshotItemSchema).max(500).optional().default([]),
+});
+
+export const snapshotCronRunBodySchema = z.object({
+  allowDuplicate: z.boolean().optional().default(false),
+});
+
+export const snapshotCronRunQuerySchema = z.object({
+  force: z.enum(['true', 'false']).optional(),
+});
+
+export const sheetsBatchQuerySchema = z.object({
+  names: z
+    .string({ error: 'Paramètre names requis (liste séparée par des virgules).' })
+    .trim()
+    .min(1, 'Paramètre names requis (liste séparée par des virgules).')
+    .transform(splitCommaSeparatedList)
+    .refine((list) => list.length >= 1, 'Paramètre names requis (liste séparée par des virgules).')
+    .refine((list) => list.length <= 50, 'Maximum 50 feuilles par requête groupée.'),
+  refresh: z.enum(['true', 'false']).optional(),
+});
+
+export const sheetsBatchBodySchema = z.object({
+  names: z
+    .union([
+      z.array(z.string().trim().min(1).max(100)).min(1).max(50),
+      z
+        .string()
+        .trim()
+        .min(1, 'Champ names requis.')
+        .transform(splitCommaSeparatedList)
+        .refine((list) => list.length >= 1, 'Champ names requis.')
+        .refine((list) => list.length <= 50, 'Maximum 50 feuilles par requête groupée.'),
+    ]),
+  refresh: z.boolean().optional().default(false),
+});
+
+export const sheetNameParamsSchema = z.object({
+  sheetName: z
+    .string()
+    .trim()
+    .min(1, 'Nom de feuille requis.')
+    .max(100, 'Nom de feuille trop long.')
+    .refine((val) => !/[\r\n\0]/.test(val), 'Nom de feuille invalide.'),
+});
+
+export const sheetSingleQuerySchema = z.object({
+  refresh: z.enum(['true', 'false']).optional(),
+});
+
+// --- Market Data ---
+
+export const marketQuotesQuerySchema = z
+  .object({
+    symbols: z.string().trim().max(2000).optional(),
+    tickers: z.string().trim().max(2000).optional(),
+  })
+  .transform((q) => {
+    const raw = q.symbols || q.tickers || '';
+    return {
+      symbols: raw ? splitCommaSeparatedList(raw) : [],
+    };
+  })
+  .refine((q) => q.symbols.length <= 100, 'Maximum 100 symboles autorisés par requête.');
+
+export const marketBenchmarksQuerySchema = z.object({
+  range: z
+    .enum(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'ytd', 'max'])
+    .optional()
+    .default('6mo'),
+  interval: z
+    .enum(['1m', '2m', '5m', '15m', '30m', '60m', '90m', '1h', '1d', '5d', '1wk', '1mo', '3mo'])
+    .optional()
+    .default('1d'),
+});
+
+// --- Gemini AI ---
+
+export const analyzePortfolioBodySchema = z.record(z.string(), z.unknown()).default({});
+
+export const askGeminiBodySchema = z.object({
+  question: z
+    .string({ error: 'Question manquante.' })
+    .trim()
+    .min(1, 'Question manquante.')
+    .max(4000, 'Question trop longue (max 4000 caractères).'),
+  portfolioData: z.record(z.string(), z.unknown()).optional().default({}),
+  history: z
+    .array(
+      z.object({
+        role: z.string().trim().min(1).max(32),
+        text: z.string().max(8000),
+      })
+    )
+    .max(50)
+    .optional()
+    .default([]),
+});
+
+export const evaluateStockRetirementBodySchema = z.object({
+  portfolioData: z.record(z.string(), z.unknown()).optional().default({}),
+  params: z.object(
+    {
+      stockName: z
+        .string({ error: "Nom de l'action (stockName) requis." })
+        .trim()
+        .min(1, "Nom de l'action (stockName) requis.")
+        .max(200),
+      tickerOrIsin: z.string().trim().max(50).optional(),
+      targetBudgetEur: z.coerce.number().finite().nonnegative().optional(),
+      currentHoldingContext: z.string().max(2000).optional(),
+    },
+    { error: "Paramètres d'audit action (params) requis." }
+  ),
+});
+
+export const projectWealthBodySchema = z.object({
+  historyPoints: z
+    .array(
+      z.object({
+        date: z.string().trim().min(1),
+        value: z.coerce.number().finite(),
+        timestamp: z.coerce.number().finite().optional(),
+      }),
+      { error: 'Historique des points de patrimoine (historyPoints) requis.' }
+    )
+    .min(1, 'Historique des points de patrimoine (historyPoints) requis.')
+    .max(5000),
+  portfolioSummary: z.record(z.string(), z.unknown()).optional(),
+});
+
+// --- Application Settings & Alert Preferences ---
+
+export const alertPreferencesPatchSchema = z.object({
+  peaMaturityAlertMonths: alertPreferencesSchema.shape.peaMaturityAlertMonths.unwrap().optional(),
+  crowdfundingOverdueDaysThreshold:
+    alertPreferencesSchema.shape.crowdfundingOverdueDaysThreshold.unwrap().optional(),
+  dailyDropAlertPct: alertPreferencesSchema.shape.dailyDropAlertPct.unwrap().optional(),
+  webhookOverdueAlertEnabled:
+    alertPreferencesSchema.shape.webhookOverdueAlertEnabled.unwrap().optional(),
+});
+
+export const updateSettingsBodySchema = z
+  .object({
+    fiscalOverrides: fiscalOverridesSchema.optional(),
+    alertPreferences: alertPreferencesPatchSchema.optional(),
+  })
+  .refine(
+    (data) => data.fiscalOverrides !== undefined || data.alertPreferences !== undefined,
+    'Au moins un champ (fiscalOverrides ou alertPreferences) est requis.'
+  );

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import {
   ShieldCheck,
@@ -15,9 +15,11 @@ import {
   computeEnvelopeFiscalProfile,
   DEFAULT_ENVELOPE_FISCAL_SPECS,
   EnvelopeFiscalOverridesMap,
+  hydrateEnvelopeFiscalOverridesFromCache,
   loadEnvelopeFiscalOverrides,
   saveEnvelopeFiscalOverrides,
 } from '../services/financeAnalytics';
+import { fetchServerSettings, saveServerSettings } from '../services/settingsClient';
 
 interface FiscalPEACardProps {
   accountType?: 'PEA' | 'PEA_FRANCE' | 'PEA_PME';
@@ -51,8 +53,12 @@ export default function FiscalPEACard({
   customMaxLimit,
 }: FiscalPEACardProps) {
   const { isPrivate } = usePrivacy();
+  const monthInputId = useId();
+  const depositsInputId = useId();
   const [overrides, setOverrides] = useState<EnvelopeFiscalOverridesMap>(() => loadEnvelopeFiscalOverrides());
   const [isEditing, setIsEditing] = useState(false);
+  const isEditingRef = useRef(isEditing);
+  isEditingRef.current = isEditing;
 
   const spec = DEFAULT_ENVELOPE_FISCAL_SPECS[accountType];
   const currentOv = overrides[accountType] || {};
@@ -64,17 +70,40 @@ export default function FiscalPEACard({
       : ''
   );
 
+  // Hydrate fiscal overrides from server once on mount (silent localStorage fallback if offline/Demo)
+  useEffect(() => {
+    let cancelled = false;
+    fetchServerSettings()
+      .then((settings) => {
+        if (cancelled) return;
+        const currentJson = JSON.stringify(loadEnvelopeFiscalOverrides());
+        const incomingJson = JSON.stringify(settings.fiscalOverrides || {});
+        if (currentJson !== incomingJson) {
+          hydrateEnvelopeFiscalOverridesFromCache(settings.fiscalOverrides);
+        }
+      })
+      .catch(() => {
+        // Fallback silencieux sur le cache localStorage en mode Démo ou hors-ligne
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Listen to local cache updates without triggering network requests (prevents event loop)
   useEffect(() => {
     const sync = () => {
       const latest = loadEnvelopeFiscalOverrides();
       setOverrides(latest);
-      const ov = latest[accountType] || {};
-      setDraftMonth(ov.openingMonth || spec.defaultOpeningMonth);
-      setDraftDeposits(
-        ov.manualDepositsEur !== undefined && ov.manualDepositsEur !== null
-          ? String(ov.manualDepositsEur)
-          : ''
-      );
+      if (!isEditingRef.current) {
+        const ov = latest[accountType] || {};
+        setDraftMonth(ov.openingMonth || spec.defaultOpeningMonth);
+        setDraftDeposits(
+          ov.manualDepositsEur !== undefined && ov.manualDepositsEur !== null
+            ? String(ov.manualDepositsEur)
+            : ''
+        );
+      }
     };
     window.addEventListener('findash:fiscal-config-updated', sync);
     return () => window.removeEventListener('findash:fiscal-config-updated', sync);
@@ -129,6 +158,9 @@ export default function FiscalPEACard({
     };
     setOverrides(next);
     saveEnvelopeFiscalOverrides(next);
+    void saveServerSettings({ fiscalOverrides: next }).catch(() => {
+      // Fallback silencieux sur localStorage si serveur indisponible
+    });
     setIsEditing(false);
   };
 
@@ -137,13 +169,24 @@ export default function FiscalPEACard({
     delete next[accountType];
     setOverrides(next);
     saveEnvelopeFiscalOverrides(next);
+    void saveServerSettings({
+      fiscalOverrides: {
+        ...next,
+        [accountType]: {
+          openingMonth: spec.defaultOpeningMonth,
+          manualDepositsEur: null,
+        },
+      },
+    }).catch(() => {
+      // Fallback silencieux sur localStorage si serveur indisponible
+    });
     setDraftMonth(spec.defaultOpeningMonth);
     setDraftDeposits('');
     setIsEditing(false);
   };
 
   const openingDisplay =
-    accountType === 'PEA' && !currentOv.openingMonth
+    accountType === 'PEA' && (!currentOv.openingMonth || currentOv.openingMonth === spec.defaultOpeningMonth)
       ? 'Il y a plus de 20 ans (> 2004)'
       : formatMonthLabelFr(fiscalProfile.openingMonth);
 
@@ -199,10 +242,11 @@ export default function FiscalPEACard({
             className="p-3.5 rounded-xl bg-zinc-950/90 border border-emerald-500/30 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end"
           >
             <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-zinc-300">
-                Mois d'ouverture fiscale
+              <label htmlFor={monthInputId} className="block text-[11px] font-medium text-zinc-300">
+                Mois d&apos;ouverture fiscale
               </label>
               <input
+                id={monthInputId}
                 type="month"
                 value={draftMonth}
                 onChange={(e) => setDraftMonth(e.target.value)}
@@ -211,10 +255,11 @@ export default function FiscalPEACard({
             </div>
 
             <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-zinc-300">
+              <label htmlFor={depositsInputId} className="block text-[11px] font-medium text-zinc-300">
                 Versements cumulés manuels (€)
               </label>
               <input
+                id={depositsInputId}
                 type="number"
                 min="0"
                 step="1"

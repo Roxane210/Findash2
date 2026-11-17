@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { APP_VERSION } from '../config/appVersion';
 import {
   X,
   FileText,
@@ -1207,7 +1208,7 @@ GOOGLE_SHEET_ID="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"`}
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3 border-t border-zinc-800 bg-zinc-900/60 text-xs text-zinc-400">
           <div className="flex items-center gap-2">
-            <span>FinDash v3.3.0 · Synchronisation Google Sheets API v4 &amp; IA 24/7 (16 flux)</span>
+            <span>FinDash v{APP_VERSION} · Synchronisation Google Sheets API v4 &amp; IA 24/7 (16 flux)</span>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <a

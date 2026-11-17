@@ -12,6 +12,7 @@ import {
   type PatrimoineCategoryKey,
   type PatrimoineTypeBreakdownItem,
 } from '../src/services/patrimoineParser';
+import { APP_VERSION } from '../src/config/appVersion';
 
 const FRENCH_MONTHS: Record<string, number> = {
   janvier: 1,
@@ -1008,7 +1009,7 @@ async function buildConsolidatedSnapshot(forceRefresh = false): Promise<Consolid
 export function getAgentApiSchema() {
   return {
     apiName: 'FinDash Local Agent Read-Only API',
-    version: '3.3.0',
+    version: APP_VERSION,
     accessMode: 'READ_ONLY_GET',
     networkScope: 'LAN_AND_DOCKER_PRIVATE_ONLY',
     accountingRules: [
