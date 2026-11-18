@@ -6,6 +6,7 @@ import {
   Search,
   Eye,
   EyeOff,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { fetchMarketSummary, MarketSummary } from '../services/marketApi';
 import { usePrivacy } from '../context/PrivacyContext';
@@ -13,9 +14,10 @@ import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 
 interface MarketTickerProps {
   onOpenSearch: () => void;
+  onOpenDisplayPrefs: () => void;
 }
 
-export default function MarketTicker({ onOpenSearch }: MarketTickerProps) {
+export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: MarketTickerProps) {
   const [summary, setSummary] = useState<MarketSummary | null>(null);
   const { isPrivate, togglePrivacy, taxMode, setTaxMode } = usePrivacy();
   const { lastSyncedAt, isSyncing, forceSyncAll, syncVersion } = usePortfolioTotals();
@@ -208,6 +210,18 @@ export default function MarketTicker({ onOpenSearch }: MarketTickerProps) {
           <span className="hidden xl:inline text-[11px] font-medium">
             {isPrivate ? 'Discret' : 'Visible'}
           </span>
+        </button>
+
+        {/* Display Preferences (Theme & Density) */}
+        <button
+          type="button"
+          onClick={onOpenDisplayPrefs}
+          aria-label="Préférences d'affichage : thème et densité"
+          className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          title="Réglages d'affichage (Thème Sombre / Clair / Système & Densité)"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline text-[11px] font-medium">Affichage</span>
         </button>
 
         {/* Timestamp & 1-Click Global Sync */}

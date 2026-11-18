@@ -1,4 +1,22 @@
-const TOKEN_STORAGE_KEY = 'findash_auth_token';
+const LEGACY_TOKEN_STORAGE_KEY = 'findash_auth_token';
+
+/**
+ * Jeton de session conservé exclusivement en mémoire vive (complément du cookie HttpOnly).
+ * Aucun secret d'authentification n'est écrit dans localStorage ou sessionStorage.
+ */
+let inMemoryAppToken: string | null = null;
+
+function purgeLegacyWebStorageTokens(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+}
+
+purgeLegacyWebStorageTokens();
 
 export interface AppAuthStatusResponse {
   success: boolean;
@@ -17,38 +35,17 @@ export interface AppLoginResult {
 }
 
 export function getStoredAppToken(): string | null {
-  try {
-    return (
-      sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
-      localStorage.getItem(TOKEN_STORAGE_KEY) ||
-      null
-    );
-  } catch {
-    return null;
-  }
+  return inMemoryAppToken;
 }
 
-export function storeAppToken(token: string, rememberMe: boolean): void {
-  try {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    if (rememberMe) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    }
-  } catch {
-    // Ignore storage quota / privacy mode errors; HttpOnly cookie still works
-  }
+export function storeAppToken(token: string, _rememberMe: boolean): void {
+  inMemoryAppToken = token || null;
+  purgeLegacyWebStorageTokens();
 }
 
 export function clearStoredAppToken(): void {
-  try {
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-  } catch {
-    // Ignore storage errors
-  }
+  inMemoryAppToken = null;
+  purgeLegacyWebStorageTokens();
 }
 
 /**

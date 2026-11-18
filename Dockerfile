@@ -1,9 +1,9 @@
-# Multi-stage Dockerfile pour FinDash v3.3.0 (Full-stack Node.js 24 LTS + Express + React)
+# Multi-stage Dockerfile pour FinDash v3.6.0 (Full-stack Node.js 24 LTS + Express + React)
 FROM node:24-alpine AS builder
 
 WORKDIR /app
 COPY package*.json ./
-RUN npm install --no-audit --no-fund
+RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
@@ -11,20 +11,26 @@ FROM node:24-alpine AS runner
 WORKDIR /app
 
 LABEL org.opencontainers.image.title="FinDash" \
-      org.opencontainers.image.version="3.3.0"
+      org.opencontainers.image.version="3.6.0"
 
 ENV NODE_ENV=production
 ENV PORT=3000
 
 COPY package*.json ./
-RUN npm install --omit=dev --no-audit --no-fund && npm cache clean --force
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/server ./server
-COPY --from=builder /app/src ./src
-COPY --from=builder /app/server.ts ./server.ts
-COPY --from=builder /app/tsconfig.json ./tsconfig.json
-COPY --from=builder /app/firebase-applet-config.json* ./
+COPY --from=builder --chown=node:node /app/dist ./dist
+COPY --from=builder --chown=node:node /app/server ./server
+COPY --from=builder --chown=node:node /app/src/services ./src/services
+COPY --from=builder --chown=node:node /app/src/config ./src/config
+COPY --from=builder --chown=node:node /app/src/data ./src/data
+COPY --from=builder --chown=node:node /app/server.ts ./server.ts
+COPY --from=builder --chown=node:node /app/tsconfig.json ./tsconfig.json
+COPY --from=builder --chown=node:node /app/firebase-applet-config.json* ./
+
+RUN mkdir -p /app/data && chown -R node:node /app/data
+
+USER node
 
 EXPOSE 3000
 

@@ -186,7 +186,8 @@ export default function MarketHeatmap({
             }
 
             return (
-              <motion.div
+              <motion.button
+                type="button"
                 key={pos.id || pos.ticker || pos.name}
                 layout
                 whileHover={{ scale: 1.02, zIndex: 10 }}
@@ -197,11 +198,11 @@ export default function MarketHeatmap({
                   flexBasis: flexBasis,
                   minHeight: minHeight,
                 }}
-                className={`group relative p-2.5 rounded-xl border ${border} ${bg} ${text} flex flex-col justify-between cursor-pointer transition-all shadow-sm hover:shadow-lg overflow-hidden select-none`}
+                className={`text-left group relative p-2.5 rounded-xl border ${border} ${bg} ${text} flex flex-col justify-between cursor-pointer transition-all shadow-sm hover:shadow-lg overflow-hidden select-none`}
                 title={`${pos.name} (${pos.ticker}) : ${pos.weightPct.toFixed(1)}% du portefeuille | ${isPrivate ? '•••• €' : formatEUR(pos.currentValue)} | Jour : ${formatPct(pos.changeDayPct)}`}
               >
                 {/* Header: Ticker & Weight */}
-                <div className="flex items-start justify-between gap-1">
+                <div className="flex items-start justify-between gap-1 w-full">
                   <div className="min-w-0">
                     <span className="font-mono font-bold text-xs sm:text-sm tracking-tight truncate block">
                       {pos.ticker || pos.name.substring(0, 5)}
@@ -216,7 +217,7 @@ export default function MarketHeatmap({
                 </div>
 
                 {/* Bottom: Performance & Value */}
-                <div className="mt-2 pt-1 border-t border-white/10 flex items-end justify-between gap-1">
+                <div className="mt-2 pt-1 border-t border-white/10 flex items-end justify-between gap-1 w-full">
                   <div className="font-mono text-xs sm:text-sm font-black flex items-center gap-0.5">
                     {targetPct >= 0 ? (
                       <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
@@ -230,7 +231,7 @@ export default function MarketHeatmap({
                     {isPrivate ? '•••• €' : formatEUR(pos.currentValue)}
                   </div>
                 </div>
-              </motion.div>
+              </motion.button>
             );
           })}
         </div>

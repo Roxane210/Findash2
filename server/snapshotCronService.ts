@@ -6,6 +6,7 @@ import {
 } from './googleSheetsService';
 import { getAgentEcheancierPayload } from './agentPortfolioService';
 import { sendWebhookNotification } from './notificationService';
+import { DEFAULT_APP_SETTINGS, getAppSettings } from './settingsStore';
 import { summarizePatrimoineRows } from '../src/services/patrimoineParser';
 
 export interface SnapshotCronStatus {
@@ -264,13 +265,29 @@ export async function triggerAutoSnapshotNow(options?: {
       ],
     });
 
-    if (String(process.env.WEBHOOK_OVERDUE_ALERT_ENABLED || '').toLowerCase() === 'true') {
+    const envWebhookRaw = String(process.env.WEBHOOK_OVERDUE_ALERT_ENABLED || '').trim().toLowerCase();
+    const appSettings = await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
+    const overdueWebhookEnabled =
+      appSettings.alertPreferences.webhookOverdueAlertEnabled || envWebhookRaw === 'true';
+
+    if (overdueWebhookEnabled) {
       try {
         const ech = await getAgentEcheancierPayload({ forceRefresh: false });
-        if (ech.overdueCrowdfundingCount > 0) {
+        const minOverdueDays = Math.max(
+          1,
+          appSettings.alertPreferences.crowdfundingOverdueDaysThreshold
+        );
+        const matchingOverdue = ech.overdueCrowdfundingAlerts.filter(
+          (item) => item.daysOverdue >= minOverdueDays
+        );
+        if (matchingOverdue.length > 0) {
+          const matchingCapitalEur = matchingOverdue.reduce(
+            (sum, item) => sum + (item.capitalInvestedEur ?? 0),
+            0
+          );
           await sendWebhookNotification({
-            title: `⚠️ FinDash — ${ech.overdueCrowdfundingCount} retard(s) Crowdfunding`,
-            message: `${ech.overdueCrowdfundingCount} projet(s) ont dépassé leur échéance contractuelle (${(ech.overdueCrowdfundingCapitalEur || 0).toLocaleString('fr-FR')} €).`,
+            title: `⚠️ FinDash — ${matchingOverdue.length} retard(s) Crowdfunding`,
+            message: `${matchingOverdue.length} projet(s) ont dépassé leur échéance contractuelle d'au moins ${minOverdueDays} jour(s) (${matchingCapitalEur.toLocaleString('fr-FR')} €).`,
             level: 'warning',
             tags: ['warning', 'hourglass'],
           });

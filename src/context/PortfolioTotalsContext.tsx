@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   fetchMultipleSheetsData,
   parseNumericString,
+  parseNumberOrZero,
   parseFinancialDate,
   forceGlobalSync,
   getLastGlobalSyncTime,
@@ -62,6 +63,7 @@ export interface PortfolioTotals {
   crowdfundingAnnualInterestEur: number;
   crowdfundingOverdueCount: number;
   currentYearDividends: number;
+  trailing12MonthsDividends: number;
   calendarYear: number;
   patrimoineSnapshotItems: SnapshotPatrimoineItem[];
   searchIndex: GlobalSearchItem[];
@@ -122,6 +124,7 @@ const zeroTotals: PortfolioTotals = {
   crowdfundingAnnualInterestEur: 0,
   crowdfundingOverdueCount: 0,
   currentYearDividends: 0,
+  trailing12MonthsDividends: 0,
   calendarYear: currentCalYear,
   patrimoineSnapshotItems: [],
   searchIndex: STATIC_NAV_SEARCH_ITEMS,
@@ -143,9 +146,11 @@ function readInitialCachedTotals(): PortfolioTotals {
     if (!raw) return zeroTotals;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return zeroTotals;
+    const rawTrailing12m = Number(parsed.trailing12MonthsDividends ?? 0);
     return {
       ...zeroTotals,
       ...parsed,
+      trailing12MonthsDividends: Number.isFinite(rawTrailing12m) ? Math.max(0, rawTrailing12m) : 0,
       lastSyncedAt: parsed.lastSyncedAt ? new Date(parsed.lastSyncedAt) : getLastGlobalSyncTime(),
       searchIndex: STATIC_NAV_SEARCH_ITEMS,
       patrimoineSnapshotItems: Array.isArray(parsed.patrimoineSnapshotItems)
@@ -190,6 +195,7 @@ function persistTotalsSnapshot(t: Partial<PortfolioTotals>): void {
       crowdfundingAnnualInterestEur: t.crowdfundingAnnualInterestEur || 0,
       crowdfundingOverdueCount: t.crowdfundingOverdueCount || 0,
       currentYearDividends: t.currentYearDividends || 0,
+      trailing12MonthsDividends: t.trailing12MonthsDividends ?? 0,
       calendarYear: t.calendarYear || new Date().getFullYear(),
       lastSyncedAt: new Date().toISOString(),
     };
@@ -246,15 +252,15 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       let peaInvested = 0;
       if (peaData.length > 0) {
         peaData.forEach((r: any, idx: number) => {
-          const shares = typeof r['Nombre Actions'] === 'number' ? r['Nombre Actions'] : parseNumericString(r['Nombre Actions']);
-          if (shares && shares > 0) {
+          const shares = parseNumberOrZero(r['Nombre Actions']);
+          if (shares > 0) {
             const val = typeof r['Valeur Totale'] === 'number' ? r['Valeur Totale'] : parseNumericString(r['Valeur Totale']);
-            const pru = typeof r['PRU'] === 'number' ? r['PRU'] : parseNumericString(r['PRU'] ?? r['Prix Revient']);
+            const pru = parseNumberOrZero(r['PRU'] ?? r['Prix Revient']);
             const nom = String(r['Nom'] || r['Société'] || r['Ticker'] || '').trim();
             const ticker = String(r['Ticker'] || r['Symbole'] || '').trim();
             if (typeof val === 'number' && !isNaN(val)) {
               peaTotal += val;
-              if (typeof pru === 'number' && !isNaN(pru) && pru > 0) {
+              if (pru > 0) {
                 peaInvested += shares * pru;
               } else {
                 const gainCol = parseNumericString(r['Gain/Perte'] ?? r['Plus-Value']);
@@ -388,16 +394,16 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       let peaPmeInvested = 0;
       if (ctoPmeData.length > 0) {
         ctoPmeData.forEach((r: any, idx: number) => {
-          const shares = typeof r['Nombre Actions'] === 'number' ? r['Nombre Actions'] : parseNumericString(r['Nombre Actions']);
-          if (shares && shares > 0) {
+          const shares = parseNumberOrZero(r['Nombre Actions']);
+          if (shares > 0) {
             const val = typeof r['Valeur Totale'] === 'number' ? r['Valeur Totale'] : parseNumericString(r['Valeur Totale']);
-            const pru = typeof r['PRU'] === 'number' ? r['PRU'] : parseNumericString(r['PRU'] ?? r['Prix Revient']);
+            const pru = parseNumberOrZero(r['PRU'] ?? r['Prix Revient']);
             const compte = String(r['Compte'] || '').toLowerCase();
             const nom = String(r['Nom'] || r['Société'] || r['Ticker'] || '').trim();
             const ticker = String(r['Ticker'] || r['Symbole'] || '').trim();
 
             if (typeof val === 'number' && !isNaN(val)) {
-              const cost = typeof pru === 'number' && !isNaN(pru) && pru > 0 ? shares * pru : val;
+              const cost = pru > 0 ? shares * pru : val;
               const isPme = compte.includes('pme') || compte.includes('pea pme');
               if (isPme) {
                 peaPmeTotal += val;
@@ -451,8 +457,8 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             String(r['Nom'] || '').toLowerCase().includes('revolut')
           );
           if (revRow) {
-            const v = parseNumericString(revRow['Valeur']);
-            if (v && v > 0) {
+            const v = parseNumberOrZero(revRow['Valeur']);
+            if (v > 0) {
               revolutTotal = v;
               revolutInvested = v * 0.88;
             }
@@ -538,8 +544,8 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             r['Valeur encore investie'] !== null &&
             String(r['Valeur encore investie']).trim() !== '';
           const valEncore = parseNumericString(r['Valeur encore investie'] ?? r['En cours'] ?? r['Montant investi']);
-          const gainsReels = parseNumericString(r['Gains réels'] ?? r['Intérêts perçus'] ?? 0) || 0;
-          const gainsEst = parseNumericString(r['Gains estimés'] ?? 0) || 0;
+          const gainsReels = parseNumberOrZero(r['Gains réels'] ?? r['Intérêts perçus'] ?? 0);
+          const gainsEst = parseNumberOrZero(r['Gains estimés'] ?? 0);
           const ratePct = parseNumericString(r['Pourcentage annuel'] ?? r['Rendement'] ?? r['Taux'] ?? r['TRI'] ?? 0);
           const plateforme = String(r['Compte'] ?? r['Plateforme'] ?? 'Crowdfunding').trim();
 
@@ -577,43 +583,75 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         });
       }
 
-      // 7. Current Calendar Year Dividends
-      const calendarYear = new Date().getFullYear();
+      // 7. Current Calendar Year & Trailing 12 Months (365-day rolling) Dividends
+      const nowTimestamp = Date.now();
+      const calendarYear = new Date(nowTimestamp).getFullYear();
+      const trailing12mStartTimestamp = nowTimestamp - 365 * 24 * 60 * 60 * 1000;
+      const trailing12mEndTimestamp = nowTimestamp + 24 * 60 * 60 * 1000;
       let currentYearDividends = 0;
+      let trailing12mRaw = 0;
 
-      peaDivs.forEach((r: any) => {
-        const type = String(r['Type'] || '').trim().toLowerCase();
-        if (type === 'div' || type.startsWith('div')) {
-          const parsed = parseFinancialDate(r['Date'] || r['DAte']);
+      const accumulateSheetDividends = (rows: ReadonlyArray<Record<string, unknown>>) => {
+        for (const r of rows) {
+          const type = String(r['Type'] ?? '').trim().toLowerCase();
+          if (type !== 'div' && !type.startsWith('div')) continue;
+
+          const accountHint = String(
+            r['Compte'] ?? r['Enveloppe'] ?? r['Source'] ?? ''
+          ).toLowerCase();
+          if (
+            accountHint.includes('cassio') ||
+            accountHint.includes('orphee') ||
+            accountHint.includes('orphée')
+          ) {
+            continue;
+          }
+
+          const rawDate = r['Date'] ?? r['DAte'];
+          const hasExplicitDate =
+            rawDate instanceof Date
+              ? !Number.isNaN(rawDate.getTime())
+              : Boolean(rawDate && String(rawDate).trim());
+          const parsed = parseFinancialDate(rawDate);
+          const amt = parseNumericString(
+            r['Dividende'] ?? r['Total dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0
+          );
+          if (typeof amt !== 'number' || !Number.isFinite(amt) || amt <= 0) continue;
+
           if (parsed.year === calendarYear) {
-            const amt = parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0);
-            if (typeof amt === 'number' && !isNaN(amt) && amt > 0) {
-              currentYearDividends += amt;
-            }
+            currentYearDividends += amt;
+          }
+          if (
+            hasExplicitDate &&
+            parsed.timestamp >= trailing12mStartTimestamp &&
+            parsed.timestamp <= trailing12mEndTimestamp
+          ) {
+            trailing12mRaw += amt;
           }
         }
-      });
+      };
 
-      ctoPmeDivs.forEach((r: any) => {
-        const type = String(r['Type'] || '').trim().toLowerCase();
-        if (type === 'div' || type.startsWith('div')) {
-          const parsed = parseFinancialDate(r['Date'] || r['DAte']);
-          if (parsed.year === calendarYear) {
-            const amt = parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0);
-            if (typeof amt === 'number' && !isNaN(amt) && amt > 0) {
-              currentYearDividends += amt;
-            }
-          }
-        }
-      });
+      accumulateSheetDividends(peaDivs);
+      accumulateSheetDividends(ctoPmeDivs);
 
       if (parsedRevolut) {
         parsedRevolut.transactionsChronological.forEach((tx) => {
-          if (tx.opKind === 'DIVIDEND' && tx.year === calendarYear && tx.amountEur > 0) {
-            currentYearDividends += tx.amountEur;
+          if (tx.opKind === 'DIVIDEND' && tx.amountEur > 0) {
+            if (tx.year === calendarYear) {
+              currentYearDividends += tx.amountEur;
+            }
+            if (
+              Number.isFinite(tx.timestamp) &&
+              tx.timestamp >= trailing12mStartTimestamp &&
+              tx.timestamp <= trailing12mEndTimestamp
+            ) {
+              trailing12mRaw += tx.amountEur;
+            }
           }
         });
       }
+
+      const trailing12MonthsDividends = Math.max(trailing12mRaw, currentYearDividends);
 
       const hasLiveData = overviewTotal > 0 || peaTotal > 0 || ctoTotal > 0 || revolutTotal > 0;
       if (!hasLiveData) {
@@ -708,6 +746,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         crowdfundingAnnualInterestEur,
         crowdfundingOverdueCount,
         currentYearDividends,
+        trailing12MonthsDividends,
         calendarYear,
         patrimoineSnapshotItems,
         lastSyncedAt: getLastGlobalSyncTime(),
@@ -759,16 +798,21 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     };
   }, [calculateTotals]);
 
+  const refresh = useCallback(() => calculateTotals(false), [calculateTotals]);
+
+  const contextValue = useMemo<PortfolioTotals>(
+    () => ({
+      ...totals,
+      isSyncing,
+      syncVersion,
+      refresh,
+      forceSyncAll,
+    }),
+    [totals, isSyncing, syncVersion, refresh, forceSyncAll]
+  );
+
   return (
-    <PortfolioTotalsContext.Provider
-      value={{
-        ...totals,
-        isSyncing,
-        syncVersion,
-        refresh: () => calculateTotals(false),
-        forceSyncAll,
-      }}
-    >
+    <PortfolioTotalsContext.Provider value={contextValue}>
       {children}
     </PortfolioTotalsContext.Provider>
   );

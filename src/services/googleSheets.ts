@@ -31,9 +31,9 @@ export const SHEET_GIDS: Record<string, string> = {
   'Dividendes_Annuel': '1609636632',
 };
 
-import { parseNumericString, parseFinancialDate, ParsedFinancialDate } from './financialParsers';
+import { parseNumericString, parseNumberOrZero, parseFinancialDate, ParsedFinancialDate } from './financialParsers';
 
-export { parseNumericString, parseFinancialDate };
+export { parseNumericString, parseNumberOrZero, parseFinancialDate };
 export type { ParsedFinancialDate };
 
 // Deduplicate raw CSV header line to avoid PapaParse duplicate header warnings

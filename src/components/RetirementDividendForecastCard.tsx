@@ -191,7 +191,7 @@ export default function RetirementDividendForecastCard({
   }, [monthlyData, monthlyRetirementTarget, cfMonthly]);
 
   const peakMonth = useMemo(() => {
-    return [...chartData].sort((a, b) => b.totalWithCf - a.totalWithCf)[0] || null;
+    return chartData.toSorted((a, b) => b.totalWithCf - a.totalWithCf)[0] || null;
   }, [chartData]);
 
   const activeMonthData = selectedMonthIndex !== null ? chartData[selectedMonthIndex] : null;

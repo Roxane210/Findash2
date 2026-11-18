@@ -1167,9 +1167,16 @@ export default function Revolut() {
                             <td className="px-4 py-3.5 font-medium">
                               <div className="flex flex-col">
                                 <div className="flex items-center gap-2">
-                                  <span className="font-mono font-bold text-sm text-zinc-100 group-hover:text-emerald-400 transition-colors">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedPosition(pos);
+                                    }}
+                                    className="text-left font-mono font-bold text-sm text-zinc-100 group-hover:text-emerald-400 transition-colors cursor-pointer"
+                                  >
                                     {pos.ticker}
-                                  </span>
+                                  </button>
                                   {pos.currency === 'EUR' && (
                                     <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                                       EUR ETF
@@ -1330,10 +1337,11 @@ export default function Revolut() {
                 const isTRGain = pos.totalReturnEur >= 0;
 
                 return (
-                  <Card
+                  <button
+                    type="button"
                     key={pos.ticker}
                     onClick={() => setSelectedPosition(pos)}
-                    className="bg-zinc-900/70 border-white/10 hover:border-emerald-500/30 transition-all cursor-pointer hover:shadow-lg group"
+                    className="w-full text-left rounded-xl border bg-zinc-900/70 border-white/10 hover:border-emerald-500/30 transition-all cursor-pointer hover:shadow-lg group backdrop-blur-sm"
                   >
                     <CardHeader className="pb-3">
                       <div className="flex items-start justify-between">
@@ -1412,7 +1420,7 @@ export default function Revolut() {
                         </div>
                       </div>
                     </CardContent>
-                  </Card>
+                  </button>
                 );
               })}
             </div>
@@ -1485,13 +1493,14 @@ export default function Revolut() {
 
                 <div className="md:col-span-5 space-y-1.5 max-h-[300px] overflow-y-auto pr-2">
                   {allocationChartData.map((item) => (
-                    <div
+                    <button
+                      type="button"
                       key={item.name}
                       onClick={() => {
                         const pos = positions.find((p) => p.ticker === item.name);
                         if (pos) setSelectedPosition(pos);
                       }}
-                      className="flex items-center justify-between text-xs p-1.5 rounded-lg hover:bg-zinc-800/50 cursor-pointer transition"
+                      className="w-full text-left flex items-center justify-between text-xs p-1.5 rounded-lg hover:bg-zinc-800/50 cursor-pointer transition"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: item.color }} />
@@ -1501,7 +1510,7 @@ export default function Revolut() {
                       <div className="text-right font-mono shrink-0 ml-2">
                         <span className="text-zinc-200 font-semibold">{item.weight.toFixed(1)}%</span>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>

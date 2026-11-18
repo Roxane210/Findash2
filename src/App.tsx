@@ -6,6 +6,7 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { PrivacyProvider } from './context/PrivacyContext';
+import { UiPreferencesProvider } from './context/UiPreferencesContext';
 import { PortfolioTotalsProvider } from './context/PortfolioTotalsContext';
 import { GoogleAuthProviderContext } from './context/GoogleAuthContext';
 import { AppAuthProvider, useAppAuth } from './context/AppAuthContext';
@@ -87,8 +88,10 @@ function AuthenticatedWorkspace() {
 
 export default function App() {
   return (
-    <AppAuthProvider>
-      <AuthenticatedWorkspace />
-    </AppAuthProvider>
+    <UiPreferencesProvider>
+      <AppAuthProvider>
+        <AuthenticatedWorkspace />
+      </AppAuthProvider>
+    </UiPreferencesProvider>
   );
 }

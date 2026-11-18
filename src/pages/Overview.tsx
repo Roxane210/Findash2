@@ -1,7 +1,7 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString } from '../services/googleSheets';
+import React, { Suspense, lazy, memo, useEffect, useId, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { motion } from 'framer-motion';
+import { fetchSheetData, parseNumericString, parseNumberOrZero } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   PieChart,
@@ -37,10 +37,12 @@ import {
   Award,
   Save,
   AlertCircle,
+  Calculator,
+  Compass,
 } from 'lucide-react';
 import OverviewHistoryChart from '../components/OverviewHistoryChart';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
-import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import {
@@ -48,6 +50,23 @@ import {
   type PatrimoineCategoryKey,
   type PatrimoineTypeBreakdownItem,
 } from '../services/patrimoineParser';
+import {
+  computeHeroPeriodVariation,
+  simulateEnvelopeContributionAllocation,
+  type EnvelopeAllocationInput,
+  type HeroSparklinePoint,
+  type HeroVariationHorizon,
+} from '../services/wealthInsights';
+
+const PatrimoineHealthBanner = lazy(() => import('../components/PatrimoineHealthBanner'));
+
+const HERO_HORIZON_OPTIONS: ReadonlyArray<{ id: HeroVariationHorizon; label: string }> = [
+  { id: 'LAST', label: 'Dernier' },
+  { id: '1M', label: '1M' },
+  { id: 'YTD', label: 'YTD' },
+  { id: '1Y', label: '1A' },
+  { id: 'MAX', label: 'Max' },
+];
 
 export interface AssetItem {
   name: string;
@@ -128,11 +147,360 @@ function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolea
   return formatEURGlobal(val, options);
 }
 
+const SPARKLINE_WIDTH = 104;
+const SPARKLINE_HEIGHT = 28;
+const SPARKLINE_PAD_X = 3;
+const SPARKLINE_PAD_Y = 4;
+
+interface SparklineGeometry {
+  linePath: string;
+  areaPath: string;
+  lastX: number;
+  lastY: number;
+}
+
+/**
+ * Construit les chemins SVG (courbe et aire dégradée) pour la mini-sparkline de la carte Héros.
+ */
+function buildHeroSparklineGeometry(
+  points: ReadonlyArray<HeroSparklinePoint>
+): SparklineGeometry | null {
+  if (points.length < 2) return null;
+
+  let minVal = points[0].valueEur;
+  let maxVal = points[0].valueEur;
+  for (let i = 1; i < points.length; i += 1) {
+    const val = points[i].valueEur;
+    if (val < minVal) minVal = val;
+    if (val > maxVal) maxVal = val;
+  }
+
+  const innerW = SPARKLINE_WIDTH - SPARKLINE_PAD_X * 2;
+  const innerH = SPARKLINE_HEIGHT - SPARKLINE_PAD_Y * 2;
+  const span = maxVal - minVal;
+  const denom = points.length - 1;
+
+  const coords = points.map((pt, index) => {
+    const x = SPARKLINE_PAD_X + (index / denom) * innerW;
+    const y =
+      span > 0
+        ? SPARKLINE_PAD_Y + (1 - (pt.valueEur - minVal) / span) * innerH
+        : SPARKLINE_HEIGHT / 2;
+    return {
+      x: Number(x.toFixed(2)),
+      y: Number(y.toFixed(2)),
+    };
+  });
+
+  const linePath = coords
+    .map((coord, idx) => `${idx === 0 ? 'M' : 'L'} ${coord.x} ${coord.y}`)
+    .join(' ');
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+  const bottomY = SPARKLINE_HEIGHT - 1;
+  const areaPath = `${linePath} L ${last.x} ${bottomY} L ${first.x} ${bottomY} Z`;
+
+  return {
+    linePath,
+    areaPath,
+    lastX: last.x,
+    lastY: last.y,
+  };
+}
+
+const OVERVIEW_SIMULATOR_PRESETS = [500, 1000, 2500, 5000] as const;
+
+const OVERVIEW_SIMULATOR_TARGETS: ReadonlyArray<{
+  key: PatrimoineCategoryKey;
+  label: string;
+  targetSharePct: number;
+  route: string | null;
+}> = [
+  { key: 'bourse', label: 'Bourse & PEA', targetSharePct: 50, route: '/actions-globales#simulateur-versement' },
+  { key: 'immobilier', label: 'Immobilier', targetSharePct: 20, route: null },
+  { key: 'epargne', label: 'Épargne & Cash', targetSharePct: 15, route: null },
+  { key: 'crowdfunding', label: 'Crowdfunding', targetSharePct: 10, route: '/crowdfunding' },
+  { key: 'crypto', label: 'Cryptos', targetSharePct: 5, route: '/crypto' },
+];
+
+interface OverviewEnvelopeContributionCardProps {
+  categoryMap: Record<string, { total: number; count: number; key: AssetItem['categoryKey'] }>;
+}
+
+/**
+ * Encart interactif de simulation d'allocation d'apport entre les 5 grandes poches patrimoniales.
+ */
+const OverviewEnvelopeContributionCardBase: React.FC<OverviewEnvelopeContributionCardProps> = ({
+  categoryMap,
+}) => {
+  usePrivacy();
+  const [contributionInput, setContributionInput] = useState<string>('1000');
+  const contributionHintId = useId();
+
+  const contributionEur = useMemo(() => {
+    const normalized = contributionInput.trim().replace(',', '.');
+    if (!normalized) return 0;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Math.min(10_000_000, parsed);
+  }, [contributionInput]);
+
+  const envelopes = useMemo<EnvelopeAllocationInput[]>(
+    () =>
+      OVERVIEW_SIMULATOR_TARGETS.map((target) => ({
+        key: target.key,
+        label: target.label,
+        currentValueEur: categoryMap[target.key]?.total ?? 0,
+        targetSharePct: target.targetSharePct,
+        route: target.route,
+      })),
+    [categoryMap]
+  );
+
+  const simulation = useMemo(
+    () =>
+      simulateEnvelopeContributionAllocation({
+        contributionEur,
+        envelopes,
+      }),
+    [contributionEur, envelopes]
+  );
+
+  const priorityCount = useMemo(
+    () => simulation.suggestions.filter((item) => item.suggestedAmountEur > 0).length,
+    [simulation.suggestions]
+  );
+
+  return (
+    <Card className="bg-zinc-900/60 border-white/10">
+      <CardHeader className="pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <CardTitle className="text-base font-semibold flex items-center gap-2">
+              <Calculator className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+              <span>Simulateur rapide : Où allouer mon prochain apport ?</span>
+            </CardTitle>
+            <CardDescription className="pretty-text">
+              Répartition cible par défaut (Bourse &amp; PEA 50 % · Immobilier 20 % · Épargne &amp; Cash 15 % · Crowdfunding 10 % · Cryptos 5 %) comparée à votre encours actuel.
+            </CardDescription>
+          </div>
+
+          <Link
+            to="/actions-globales#simulateur-versement"
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 transition-colors whitespace-nowrap self-start lg:self-auto"
+          >
+            <span>Affiner ligne par ligne (Actions &amp; ETF) →</span>
+          </Link>
+        </div>
+      </CardHeader>
+
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end p-4 rounded-xl bg-zinc-950/60 border border-white/10">
+          <div className="lg:col-span-5 space-y-1.5">
+            <label
+              htmlFor="overview-sim-contribution-eur"
+              className="block text-xs font-semibold text-zinc-200"
+            >
+              Montant de votre prochain apport (€)
+            </label>
+            <span id={contributionHintId} className="block text-[11px] text-zinc-400">
+              Saisissez un montant libre ou sélectionnez un palier rapide.
+            </span>
+            <input
+              id="overview-sim-contribution-eur"
+              name="overviewContributionEur"
+              type="number"
+              min={0}
+              max={10000000}
+              step={50}
+              inputMode="decimal"
+              value={contributionInput}
+              onChange={(e) => setContributionInput(e.target.value)}
+              aria-describedby={contributionHintId}
+              className="w-full min-h-[44px] px-3.5 py-2 text-base font-mono tabular-nums font-semibold rounded-xl bg-zinc-900 border border-zinc-500 text-zinc-100 focus:border-emerald-500"
+            />
+          </div>
+
+          <div className="lg:col-span-7 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div
+              role="group"
+              aria-label="Montants rapides d'apport"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {OVERVIEW_SIMULATOR_PRESETS.map((preset) => {
+                const isSelected = Math.abs(contributionEur - preset) < 0.01;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setContributionInput(String(preset))}
+                    className={`px-3 py-2 min-h-[40px] text-xs font-semibold font-mono tabular-nums rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                        : 'bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-zinc-700 hover:text-white'
+                    }`}
+                  >
+                    {new Intl.NumberFormat('fr-FR').format(preset)} €
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
+              Base 5 poches :{' '}
+              <strong className="text-zinc-200">{formatEUR(simulation.totalCurrentEur)}</strong>
+            </div>
+          </div>
+        </div>
+
+        {contributionEur <= 0 ? (
+          <div className="rounded-xl bg-zinc-950/50 border border-white/10 p-4 text-xs text-zinc-400 flex items-center gap-2">
+            <Compass className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span>
+              Saisissez un montant supérieur à 0 € pour calculer les versements prioritaires par poche patrimoniale.
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-3" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-200">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>
+                  {priorityCount} poche{priorityCount > 1 ? 's' : ''} prioritaire
+                  {priorityCount > 1 ? 's' : ''} pour{' '}
+                  <strong className="font-mono tabular-nums text-zinc-100">
+                    {formatEUR(simulation.contributionEur)}
+                  </strong>
+                </span>
+              </span>
+              <span className="text-[11px] text-zinc-400">
+                Ventilation au centime exact selon les sous-pondérations
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {simulation.suggestions.map((suggestion) => {
+                const catConfig = CATEGORY_CONFIG[suggestion.key] || CATEGORY_CONFIG.autre;
+                const Icon = catConfig.icon;
+                const isPriority = suggestion.suggestedAmountEur > 0;
+                const allocSharePct =
+                  simulation.contributionEur > 0
+                    ? (suggestion.suggestedAmountEur / simulation.contributionEur) * 100
+                    : 0;
+                const gapAbsStr = Math.abs(suggestion.gapPct).toLocaleString('fr-FR', {
+                  minimumFractionDigits: 1,
+                  maximumFractionDigits: 1,
+                });
+                const gapLabel =
+                  suggestion.gapPct < -0.05
+                    ? `-${gapAbsStr} pts`
+                    : suggestion.gapPct > 0.05
+                    ? `+${gapAbsStr} pts`
+                    : '0,0 pt';
+
+                return (
+                  <div
+                    key={suggestion.key}
+                    className={`p-3.5 rounded-xl border transition-colors space-y-2 ${
+                      isPriority
+                        ? 'bg-zinc-950/60 border-white/10'
+                        : 'bg-zinc-950/40 border-white/5 opacity-80'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <div className={`p-1.5 rounded-lg border shrink-0 ${catConfig.bg} ${catConfig.text} ${catConfig.border}`}>
+                          <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                        </div>
+                        <span className="text-sm font-semibold text-zinc-100 truncate">
+                          {suggestion.label}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-semibold border ${
+                            suggestion.gapPct < -0.05
+                              ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                              : suggestion.gapPct > 0.05
+                              ? 'bg-zinc-800 text-zinc-300 border-white/10'
+                              : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                          }`}
+                        >
+                          Écart {gapLabel}
+                        </span>
+                        {isPriority && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                            Prioritaire
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-baseline gap-2 shrink-0 font-mono tabular-nums">
+                        <span
+                          className={`text-sm sm:text-base font-bold ${
+                            isPriority ? 'text-emerald-400' : 'text-zinc-400'
+                          }`}
+                        >
+                          {formatEUR(suggestion.suggestedAmountEur)}
+                        </span>
+                        <span className="text-[11px] text-zinc-400">
+                          ({allocSharePct.toFixed(0)} % de l&apos;apport)
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      aria-hidden="true"
+                      className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden"
+                    >
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, allocSharePct))}%`,
+                          backgroundColor: catConfig.color,
+                        }}
+                      />
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs">
+                      <p className="text-zinc-400 pretty-text">{suggestion.rationale}</p>
+                      <span className="font-mono tabular-nums text-[11px] text-zinc-300 shrink-0">
+                        {suggestion.currentSharePct.toFixed(1)} % → {suggestion.projectedSharePct.toFixed(1)} %{' '}
+                        <span className="text-zinc-400">(cible {suggestion.targetSharePct.toFixed(0)} %)</span>
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+};
+
+const OverviewEnvelopeContributionCard = memo(OverviewEnvelopeContributionCardBase);
+OverviewEnvelopeContributionCard.displayName = 'OverviewEnvelopeContributionCard';
+
 export default function Overview() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { taxMode } = usePrivacy();
-  const { estimatedLatentTaxTotal, patrimoineSnapshotItems, syncVersion, isUsingCachedFallback } = usePortfolioTotals();
+  const {
+    estimatedLatentTaxTotal,
+    patrimoineSnapshotItems,
+    syncVersion,
+    isUsingCachedFallback,
+    peaTotal,
+    peaPmeTotal,
+    peaFranceStocksTotal,
+    consolidatedEquitiesHousehold,
+    crowdfundingOverdueCount,
+    currentYearDividends,
+    trailing12MonthsDividends,
+    crowdfundingAnnualInterestEur,
+  } = usePortfolioTotals();
+  const [heroHorizon, setHeroHorizon] = useState<HeroVariationHorizon>('LAST');
   const [data, setData] = useState<any[]>([]);
   const [historyRaw, setHistoryRaw] = useState<any[]>([]);
   const [livePeaValue, setLivePeaValue] = useState<number | null>(null);
@@ -140,6 +508,7 @@ export default function Overview() {
   const [error, setError] = useState<string | null>(null);
 
   const [isSnapshotOpen, setIsSnapshotOpen] = useState(false);
+  const sparklineGradId = `hero-sparkline-${useId().replaceAll(':', '')}`;
 
   // Filter & Search states (category, type, liquidity synced with URL search params)
   const initialCat = searchParams.get('cat') || 'all';
@@ -154,6 +523,7 @@ export default function Overview() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc' | 'alpha'>('desc');
   const [activePieIndex, setActivePieIndex] = useState<number | null>(null);
+  const [overviewTab, setOverviewTab] = useState<'synthese' | 'inventaire' | 'tout'>('synthese');
 
   useEffect(() => {
     const urlCat = searchParams.get('cat') || 'all';
@@ -167,6 +537,14 @@ export default function Overview() {
     if (urlDispo !== selectedLiquidityFilter) setSelectedLiquidityFilter(urlDispo);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+
+  useEffect(() => {
+    if (searchParams.get('snapshot') !== '1') return;
+    setIsSnapshotOpen(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete('snapshot');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     const curCat = searchParams.get('cat') || 'all';
@@ -223,13 +601,13 @@ export default function Overview() {
       if (peaData && peaData.length > 0) {
         peaData.forEach((item: any) => {
           const rawShares = item['Nombre Actions'] ?? item['Nbre actions'] ?? item['Nombre'] ?? item['Quantité'];
-          const shares = typeof rawShares === 'number' ? rawShares : parseNumericString(rawShares) || 0;
+          const shares = parseNumberOrZero(rawShares);
           if (shares > 0) {
             const rawValTotale = item['Valeur Totale'] ?? item['Valeur'] ?? item['Montant'];
-            let currentValue = typeof rawValTotale === 'number' ? rawValTotale : parseNumericString(rawValTotale) || 0;
+            let currentValue = parseNumberOrZero(rawValTotale);
             if (currentValue === 0) {
               const rawUnitPrice = item['Prx Individuel'] ?? item['Prix'] ?? item['Cours'];
-              const unitPrice = typeof rawUnitPrice === 'number' ? rawUnitPrice : parseNumericString(rawUnitPrice) || 0;
+              const unitPrice = parseNumberOrZero(rawUnitPrice);
               currentValue = shares * unitPrice;
             }
             if (currentValue > 0) {
@@ -327,12 +705,12 @@ export default function Overview() {
           count: cat.count,
         };
       })
-      .sort((a, b) => b.value - a.value);
+      .toSorted((a, b) => b.value - a.value);
 
     // Top 4 positive holdings
-    const topHoldings = [...parsedItems]
+    const topHoldings = parsedItems
       .filter((i) => !i.isDebt)
-      .sort((a, b) => b.value - a.value)
+      .toSorted((a, b) => b.value - a.value)
       .slice(0, 4);
 
     return {
@@ -370,12 +748,54 @@ export default function Overview() {
           item.typeRaw.toLowerCase().includes(searchQuery.toLowerCase());
         return matchesCategory && matchesType && matchesLiquidity && matchesSearch;
       })
-      .sort((a, b) => {
+      .toSorted((a, b) => {
         if (sortOrder === 'desc') return Math.abs(b.value) - Math.abs(a.value);
         if (sortOrder === 'asc') return Math.abs(a.value) - Math.abs(b.value);
         return a.name.localeCompare(b.name);
       });
   }, [parsedItems, selectedCategoryFilter, selectedTypeFilter, selectedLiquidityFilter, searchQuery, sortOrder]);
+
+  const heroVariation = useMemo(
+    () => computeHeroPeriodVariation(metrics.netWorth, historyRaw, heroHorizon),
+    [metrics.netWorth, historyRaw, heroHorizon]
+  );
+
+  const activeHorizonLabel =
+    HERO_HORIZON_OPTIONS.find((opt) => opt.id === heroHorizon)?.label ?? heroHorizon;
+
+  const sparklineGeometry = useMemo(
+    () =>
+      heroVariation.hasData
+        ? buildHeroSparklineGeometry(heroVariation.sparklinePoints)
+        : null,
+    [heroVariation]
+  );
+
+  const sparklineAriaLabel = useMemo(() => {
+    if (!heroVariation.hasData) return '';
+    const trendWord =
+      heroVariation.deltaEur > 0
+        ? 'en hausse'
+        : heroVariation.deltaEur < 0
+        ? 'en baisse'
+        : 'stable';
+    const pctFormatted = `${heroVariation.deltaPct >= 0 ? '+' : ''}${heroVariation.deltaPct.toLocaleString(
+      'fr-FR',
+      {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }
+    )} %`;
+    return `Courbe d'évolution du patrimoine sur l'horizon ${activeHorizonLabel} : tendance ${trendWord} (${pctFormatted}) depuis le ${heroVariation.referenceDateFormatted}`;
+  }, [activeHorizonLabel, heroVariation]);
+
+  const topHolding = metrics.topHoldings[0];
+  const topHoldingSharePct =
+    metrics.grossAssets > 0 && topHolding ? (topHolding.value / metrics.grossAssets) * 100 : 0;
+  const peaShareOfEquitiesPct =
+    consolidatedEquitiesHousehold > 0
+      ? ((peaTotal + peaPmeTotal + peaFranceStocksTotal) / consolidatedEquitiesHousehold) * 100
+      : 0;
 
   const filteredSummary = useMemo(() => {
     const netFiltered = displayItems.reduce((sum, i) => sum + i.value, 0);
@@ -459,25 +879,20 @@ export default function Overview() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
+            type="button"
             onClick={() => setIsSnapshotOpen(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap"
             title="Enregistrer un relevé daté du patrimoine dans Google Sheets"
           >
-            <Save className="w-4 h-4" />
+            <Save className="w-4 h-4" aria-hidden="true" />
             <span>Figer le patrimoine</span>
           </button>
           <button
-            onClick={() => navigate('/history')}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap"
-          >
-            <TrendingUp className="w-4 h-4 text-emerald-400" />
-            <span>Historique & Évolution</span>
-          </button>
-          <button
+            type="button"
             onClick={() => navigate('/ai-analysis')}
             className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-[0_0_20px_rgba(16,185,129,0.25)] transition-all cursor-pointer whitespace-nowrap"
           >
-            <Sparkles className="w-4 h-4 fill-zinc-950" />
+            <Sparkles className="w-4 h-4 fill-zinc-950" aria-hidden="true" />
             <span>Audit Stratégique Gemini IA</span>
           </button>
         </div>
@@ -583,17 +998,134 @@ export default function Overview() {
             </div>
           </div>
         </div>
+
+        {/* Multi-Horizon Variation Strip & History Quick Access */}
+        <div className="relative z-10 mt-5 pt-4 border-t border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Horizon de variation du patrimoine"
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-950/70 border border-white/10"
+            >
+              {HERO_HORIZON_OPTIONS.map((opt) => {
+                const active = heroHorizon === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setHeroHorizon(opt.id)}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                        : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div aria-live="polite" className="flex flex-wrap items-center gap-2 text-xs">
+              {heroVariation.hasData ? (
+                <>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-mono tabular-nums font-bold border ${
+                      heroVariation.deltaEur >= 0
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                        : 'bg-rose-500/10 text-rose-400 border-rose-500/25'
+                    }`}
+                  >
+                    {heroVariation.deltaEur >= 0 ? (
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <TrendingDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {formatEUR(heroVariation.deltaEur, { showSign: true })} (
+                      {heroVariation.deltaPct >= 0 ? '+' : ''}
+                      {heroVariation.deltaPct.toLocaleString('fr-FR', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}{' '}
+                      %)
+                    </span>
+                  </span>
+                  {sparklineGeometry && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-zinc-950/60 border border-white/10 shrink-0">
+                      <svg
+                        role="img"
+                        aria-label={sparklineAriaLabel}
+                        viewBox={`0 0 ${SPARKLINE_WIDTH} ${SPARKLINE_HEIGHT}`}
+                        width={SPARKLINE_WIDTH}
+                        height={SPARKLINE_HEIGHT}
+                        className={`overflow-visible ${
+                          heroVariation.deltaEur >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        <defs>
+                          <linearGradient id={sparklineGradId} x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="currentColor" stopOpacity={0.28} />
+                            <stop offset="100%" stopColor="currentColor" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <path d={sparklineGeometry.areaPath} fill={`url(#${sparklineGradId})`} />
+                        <path
+                          d={sparklineGeometry.linePath}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={1.75}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <circle
+                          cx={sparklineGeometry.lastX}
+                          cy={sparklineGeometry.lastY}
+                          r={2.25}
+                          fill="currentColor"
+                        />
+                      </svg>
+                    </span>
+                  )}
+                  <span className="text-zinc-400 font-mono tabular-nums">
+                    vs relevé du {heroVariation.referenceDateFormatted}
+                  </span>
+                </>
+              ) : (
+                <span className="text-zinc-400">
+                  Aucun relevé historique disponible pour la comparaison.
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/history')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-950/70 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap self-start lg:self-auto"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+            <span>Historique & Évolution</span>
+            <ArrowRight className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+          </button>
+        </div>
       </motion.div>
 
-      {/* 2bis. Recharts Historical Net Worth Evolution Component */}
-      {historyRaw && historyRaw.length > 0 && (
-        <motion.div variants={itemVariants}>
-          <OverviewHistoryChart
-            historyRaw={historyRaw}
-            currentNetWorth={metrics.netWorth}
+      {/* 2bis. Patrimoine Health Diagnostic & Passive Income Goal Banner (Lazy Loaded) */}
+      <motion.div variants={itemVariants}>
+        <Suspense fallback={<SkeletonBlock className="h-44 w-full rounded-2xl" />}>
+          <PatrimoineHealthBanner
+            availableRatioPct={metrics.availableRatio}
+            topHoldingName={topHolding?.name}
+            topHoldingSharePct={topHoldingSharePct}
+            peaShareOfEquitiesPct={peaShareOfEquitiesPct}
+            overdueCrowdfundingCount={crowdfundingOverdueCount}
+            annualDividendsEur={Math.max(trailing12MonthsDividends, currentYearDividends)}
+            annualCrowdfundingInterestEur={crowdfundingAnnualInterestEur}
           />
-        </motion.div>
-      )}
+        </Suspense>
+      </motion.div>
 
       {/* 3. Category KPI Cards Grid */}
       <motion.div variants={itemVariants} className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
@@ -608,21 +1140,28 @@ export default function Overview() {
           const catData = metrics.categoryMap[key] || { total: 0, count: 0 };
           const Icon = config.icon;
           const share = metrics.grossAssets > 0 ? (catData.total / metrics.grossAssets) * 100 : 0;
+          const isSelected = selectedCategoryFilter === key;
 
           return (
-            <motion.div
+            <motion.button
+              type="button"
               key={key}
               whileHover={{ y: -2 }}
               whileTap={{ scale: 0.98 }}
+              aria-pressed={!route ? isSelected : undefined}
               onClick={() => {
-                if (route) navigate(route);
-                else setSelectedCategoryFilter(key);
+                if (route) {
+                  navigate(route);
+                } else {
+                  setSelectedCategoryFilter(isSelected ? 'all' : key);
+                  if (overviewTab === 'synthese') setOverviewTab('inventaire');
+                }
               }}
-              className={`p-4 rounded-xl bg-zinc-900/60 border border-white/5 hover:border-white/15 transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
-                selectedCategoryFilter === key ? 'ring-1 ring-emerald-500/50 bg-zinc-800/40' : ''
+              className={`w-full text-left p-4 rounded-xl bg-zinc-900/60 border border-white/5 hover:border-white/15 transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
+                isSelected ? 'ring-1 ring-emerald-500/50 bg-zinc-800/40' : ''
               }`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between w-full">
                 <div className={`p-2 rounded-lg ${config.bg} ${config.text} border ${config.border}`}>
                   <Icon className="w-4 h-4" />
                 </div>
@@ -633,7 +1172,7 @@ export default function Overview() {
                 )}
               </div>
 
-              <div className="mt-3">
+              <div className="mt-3 w-full">
                 <div className="text-xs font-medium text-zinc-400 truncate">{config.label}</div>
                 <div className="text-base sm:text-lg font-bold text-zinc-100 mt-0.5">
                   {formatEUR(catData.total)}
@@ -642,10 +1181,68 @@ export default function Overview() {
                   <span className="font-semibold text-zinc-300">{share.toFixed(1)}%</span> du total
                 </div>
               </div>
-            </motion.div>
+            </motion.button>
           );
         })}
       </motion.div>
+
+      {/* Progressive Disclosure View Tabs */}
+      <motion.div
+        variants={itemVariants}
+        className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3"
+      >
+        <div
+          role="tablist"
+          aria-label="Sections de la vue d'ensemble"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto max-w-full scrollbar-none"
+        >
+          {[
+            { id: 'synthese' as const, label: 'Synthèse & Répartition' },
+            { id: 'inventaire' as const, label: `Inventaire (${parsedItems.length})` },
+            { id: 'tout' as const, label: 'Vue complète' },
+          ].map((tab) => {
+            const active = overviewTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setOverviewTab(tab.id)}
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                    : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {(selectedCategoryFilter !== 'all' || selectedTypeFilter !== 'all' || selectedLiquidityFilter !== 'all') && (
+          <button
+            type="button"
+            onClick={() => setOverviewTab('inventaire')}
+            className="text-xs font-medium text-emerald-400 hover:underline cursor-pointer"
+          >
+            Filtre actif · {displayItems.length} résultat{displayItems.length > 1 ? 's' : ''} →
+          </button>
+        )}
+      </motion.div>
+
+      {(overviewTab === 'synthese' || overviewTab === 'tout') && (
+        <>
+      {/* 2bis. Recharts Historical Net Worth Evolution Component */}
+      {historyRaw && historyRaw.length > 0 && (
+        <motion.div variants={itemVariants}>
+          <OverviewHistoryChart
+            historyRaw={historyRaw}
+            currentNetWorth={metrics.netWorth}
+          />
+        </motion.div>
+      )}
 
       {/* 4. Visual Allocation Donut & Highlights */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -731,13 +1328,18 @@ export default function Overview() {
               {/* Legend with progress bars */}
               <div className="md:col-span-5 space-y-2.5">
                 {metrics.chartData.map((cat, idx) => (
-                  <motion.div
-                    key={idx}
+                  <motion.button
+                    type="button"
+                    key={cat.key}
                     whileHover={{ x: 2 }}
-                    onClick={() => setSelectedCategoryFilter(cat.key)}
+                    aria-pressed={selectedCategoryFilter === cat.key}
+                    onClick={() => {
+                      setSelectedCategoryFilter(cat.key);
+                      if (overviewTab === 'synthese') setOverviewTab('inventaire');
+                    }}
                     onMouseEnter={() => setActivePieIndex(idx)}
                     onMouseLeave={() => setActivePieIndex(null)}
-                    className={`p-2 rounded-lg cursor-pointer transition-all border ${
+                    className={`w-full text-left p-2 rounded-lg cursor-pointer transition-all border ${
                       selectedCategoryFilter === cat.key
                         ? 'bg-zinc-800/80 border-emerald-500/40'
                         : 'bg-zinc-900/40 border-transparent hover:bg-zinc-800/40'
@@ -759,7 +1361,7 @@ export default function Overview() {
                         style={{ backgroundColor: cat.color }}
                       />
                     </div>
-                  </motion.div>
+                  </motion.button>
                 ))}
               </div>
             </div>
@@ -839,7 +1441,7 @@ export default function Overview() {
                 </div>
                 <div>
                   <div className="text-xs font-semibold text-zinc-100">Besoin d'un arbitrage sur vos actifs ?</div>
-                  <div className="text-[11px] text-zinc-400">Gemini 3.6 Flash audite vos positions en temps réel</div>
+                  <div className="text-[11px] text-zinc-400">Gemini IA audite vos positions en temps réel</div>
                 </div>
               </div>
               <button
@@ -852,6 +1454,11 @@ export default function Overview() {
             </div>
           </CardContent>
         </Card>
+      </motion.div>
+
+      {/* 4bis-sim. Quick Multi-Envelope Contribution Simulator (Wealthfolio / Kubera) */}
+      <motion.div variants={itemVariants}>
+        <OverviewEnvelopeContributionCard categoryMap={metrics.categoryMap} />
       </motion.div>
 
       {/* 4bis. Exact Google Sheet Type & Availability Breakdown */}
@@ -891,7 +1498,10 @@ export default function Overview() {
                     <button
                       key={tb.type}
                       type="button"
-                      onClick={() => setSelectedTypeFilter(isActive ? 'all' : tb.type)}
+                      onClick={() => {
+                        setSelectedTypeFilter(isActive ? 'all' : tb.type);
+                        if (!isActive && overviewTab === 'synthese') setOverviewTab('inventaire');
+                      }}
                       className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
                         isActive
                           ? 'bg-zinc-800/70 border-emerald-500/40'
@@ -941,8 +1551,10 @@ export default function Overview() {
           </Card>
         </motion.div>
       )}
+        </>
+      )}
 
-      {/* 5. Interactive Explorer & Asset List Table */}
+      {(overviewTab === 'inventaire' || overviewTab === 'tout') && (
       <motion.div variants={itemVariants}>
         <Card className="bg-zinc-900/60 border-white/10">
           <CardHeader>
@@ -1261,6 +1873,7 @@ export default function Overview() {
           </CardContent>
         </Card>
       </motion.div>
+      )}
 
       <SnapshotPatrimoineModal
         isOpen={isSnapshotOpen}

@@ -35,10 +35,19 @@ const FRENCH_MONTHS: Record<string, number> = {
   déc: 12,
 };
 
+export type SheetRow = Record<string, unknown>;
+export type NumericInput = unknown;
+export type DateInput = unknown;
+export type ParsedCellValue = string | number | boolean | null;
+
 // Helper to clean up French number formats (e.g. "1 000,50 €" -> 1000.50, "$44 164,48" -> 44164.48, "1,11%" -> 1.11)
-export const parseNumericString = (val: any): any => {
+export const parseNumericString = (val: NumericInput): ParsedCellValue => {
   if (val === null || val === undefined) {
     return null;
+  }
+
+  if (typeof val === 'boolean') {
+    return val;
   }
 
   if (typeof val === 'number') {
@@ -78,12 +87,24 @@ export const parseNumericString = (val: any): any => {
       const num = Number(numericPart);
       return isNegative ? -num : num;
     }
+    return val;
   }
-  return val;
+  return null;
+};
+
+/**
+ * Convertit une cellule brute en nombre fini (0 si non numérique ou invalide).
+ */
+export const parseNumberOrZero = (val: NumericInput): number => {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : 0;
+  }
+  const parsed = parseNumericString(val);
+  return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : 0;
 };
 
 // Universal parser for financial dates across Google Sheets (handles DD/MM/YYYY, YYYY-MM-DD, French spelled-out dates, ISO timestamps)
-export const parseFinancialDate = (dateVal: any, secondaryDateVal?: any): ParsedFinancialDate => {
+export const parseFinancialDate = (dateVal: DateInput, secondaryDateVal?: DateInput): ParsedFinancialDate => {
   const pad = (n: number) => String(n).padStart(2, '0');
 
   if (dateVal instanceof Date && !isNaN(dateVal.getTime())) {

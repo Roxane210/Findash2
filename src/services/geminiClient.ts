@@ -292,25 +292,25 @@ export function generateClientSideAnalysis(portfolioData: AllPortfolioData): AIA
   const crowdfunding = portfolioData?.crowdfunding || [];
 
   // PEA Calculations
-  const peaSorted = [...pea].sort((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
+  const peaSorted = pea.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
   const peaTop = peaSorted.slice(0, 3).map((p) => `${p.nom} (+${Number(p.perf_pct || 0).toFixed(1)}% | ${Number(p.pv_mv_latente || 0).toFixed(0)} €)`);
   const peaUnder = peaSorted.filter((p) => Number(p.perf_pct || 0) < 0).map((p) => `${p.nom} (${Number(p.perf_pct || 0).toFixed(1)}% | ${Number(p.pv_mv_latente || 0).toFixed(0)} €)`);
   const totalPeaVal = pea.reduce((acc, p) => acc + Number(p.valeur || 0), 0);
   const totalPeaDiv = pea.reduce((acc, p) => acc + Number(p.dividendes || 0), 0);
 
   // CTO Calculations
-  const ctoSorted = [...cto].sort((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
+  const ctoSorted = cto.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
   const ctoTop = ctoSorted.slice(0, 3).map((c) => `${c.nom} (+${Number(c.perf_pct || 0).toFixed(1)}% | ${Number(c.valeur || 0).toFixed(0)} €)`);
   const ctoUnder = ctoSorted.filter((c) => Number(c.perf_pct || 0) < 0).map((c) => `${c.nom} (${Number(c.perf_pct || 0).toFixed(1)}%)`);
   const totalCtoVal = cto.reduce((acc, c) => acc + Number(c.valeur || 0), 0);
 
   // PEA PME Calculations
-  const pmeSorted = [...peaPme].sort((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
+  const pmeSorted = peaPme.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
   const pmeTop = pmeSorted.slice(0, 3).map((m) => `${m.nom} (${Number(m.valeur || 0).toFixed(0)} €)`);
   const totalPmeVal = peaPme.reduce((acc, m) => acc + Number(m.valeur || 0), 0);
 
   // Revolut Calculations
-  const revSorted = [...revolut].sort((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
+  const revSorted = revolut.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
   const revTop = revSorted.slice(0, 3).map((r) => `${r.nom} (${r.ticker}) (+${Number(r.perf_pct || 0).toFixed(1)}% | ${Number(r.valeur_eur || 0).toFixed(0)} €)`);
   const totalRevVal = revolut.reduce((acc, r) => acc + Number(r.valeur_eur || 0), 0);
   const totalRevDiv = revolut.reduce((acc, r) => acc + Number(r.dividendes_eur || 0), 0);
@@ -661,7 +661,7 @@ function generateClientActuarialForecast(
 ): NetWorthForecastResult {
   const clean = (historyPoints || [])
     .filter((p) => p && typeof p.value === 'number' && p.value > 0)
-    .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    .toSorted((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 
   const currentVal = clean.length > 0 ? clean[clean.length - 1].value : 50000;
   const oneYearMs = 365 * 24 * 60 * 60 * 1000;

@@ -42,7 +42,7 @@ Compte de Service IAM (JWT)   Google OAuth 2.0 Client      Export CSV / HTML
         └──────────────────────────────┼──────────────────────────────┘
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│                 PROXY BACKEND EXPRESS (/api/sheets/:sheetName)              │
+│        PROXY BACKEND EXPRESS (POST /api/sheets/batch & /api/sheets/*)       │
 │  • Authentification utilisateur requise (APP_PASSWORD / HMAC-SHA256)        │
 │  • Cache mémoire serveur (TTL = 60 s) + purge manuelle POST /api/cache/...  │
 │  • Normalisation des en-têtes (détection automatique ligne 1..5)            │
@@ -58,7 +58,7 @@ Compte de Service IAM (JWT)   Google OAuth 2.0 Client      Export CSV / HTML
 ```
 
 ### 2.2 Paramètres techniques d'extraction et de résilience
-- **Plage API v4 & Lecture Batch (`POST /api/sheets/batch`)** : Requêtes `values.get` et `values.batchGet` sur `'NomOnglet'!A1:ZZ5000` avec `valueRenderOption=FORMATTED_VALUE`, afin de récupérer en une passe plusieurs onglets et exactement les libellés et formats numériques affichés par Google Sheets.
+- **Plage API v4 & Lecture Batch (`POST /api/sheets/batch` & `GET /api/sheets-batch`)** : Requêtes `values.get` et `values.batchGet` sur `'NomOnglet'!A1:ZZ5000` avec `valueRenderOption=FORMATTED_VALUE`, afin de récupérer en une passe plusieurs onglets et exactement les libellés et formats numériques affichés par Google Sheets.
 - **Détection des lignes d'en-tête et filtrage des erreurs Sheets** : Le serveur identifie la première ligne contenant au moins 2 cellules non vides parmi les 5 premières lignes. Le parseur client neutralise en `null` les états transitoires Google Sheets (`Chargement...`, `Loading...`, `#N/A`, `#VALUE!`, `#REF!`, `#ERROR!`, `Non trouvé`).
 - **Disjoncteur CSV anti-bruit (`401/403/404`)** : Lorsque la publication web du classeur est volontairement fermée, le serveur et le navigateur suspendent automatiquement les tentatives CSV pendant 10 minutes et retournent un état structuré `source: 'unconfigured', requiresAuth: true` sans erreur HTTP bloquante.
 - **Sécurité d'accès (Reverse Proxy NAS & IAM)** : Lorsque `APP_PASSWORD` est configuré, 100 % des routes `/api/sheets/*`, `/api/cache/*` et `/api/market/*` exigent une session signée `HMAC-SHA256` (cookie `HttpOnly` + en-tête `Bearer`), complétée par un blocage anti-force brute par IP (5 échecs / 15 min). Les clés du Compte de Service IAM (`GOOGLE_SERVICE_ACCOUNT_KEY` ou couple `CLIENT_EMAIL` + `PRIVATE_KEY`) ne quittent jamais le conteneur serveur.

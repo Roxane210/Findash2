@@ -8,16 +8,24 @@
     <meta name="description" content="Un tableau de bord interactif pour suivre votre patrimoine, vos performances PEA et vos cryptomonnaies à partir d'un Google Sheet." />
     <meta property="og:title" content="FinDash - Tableau de bord financier" />
     <meta property="og:description" content="Un tableau de bord interactif pour suivre votre patrimoine, vos performances PEA et vos cryptomonnaies à partir d'un Google Sheet." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="manifest" href="/manifest.json" />
-    <meta name="theme-color" content="#09090b" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#09090b" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var cs = localStorage.getItem('color-scheme');
+        if (cs === 'light' || cs === 'dark') {
+          var m = document.querySelector('meta[name="color-scheme"]');
+          if (m) m.setAttribute('content', cs);
+        }
+        var dn = localStorage.getItem('findash_ui_density');
+        if (dn === 'compact' || dn === 'comfort') {
+          document.documentElement.dataset.density = dn;
+        }
+      } catch (e) {}
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

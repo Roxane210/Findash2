@@ -1,4 +1,4 @@
-import { parseNumericString, parseFinancialDate } from './financialParsers';
+import { parseNumericString, parseFinancialDate, type SheetRow } from './financialParsers';
 import type { StockQuote } from './marketApi';
 import { calculateXIRR, CashflowEntry, classifyEquityAsset } from './financeAnalytics';
 
@@ -115,7 +115,7 @@ export interface ChildParsedState {
   netExternalCashInvested: number;
 }
 
-export function parseChildPeaState(rows: any[], sheetName: 'PEA_Cassio' | 'PEA_Orphee'): ChildParsedState {
+export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | 'PEA_Orphee'): ChildParsedState {
   const ownerLabel = sheetName === 'PEA_Cassio' ? 'PEA Cassio' : 'PEA Orphée';
   const posMap = new Map<string, RawPosAcc>();
   const parsedTxs: Array<{
@@ -130,7 +130,7 @@ export function parseChildPeaState(rows: any[], sheetName: 'PEA_Cassio' | 'PEA_O
     rawTotal: number | null;
   }> = [];
 
-  (rows || []).forEach((r: any, idx: number) => {
+  (rows || []).forEach((r: SheetRow, idx: number) => {
     const rawSymbole = String(r['Symbole'] || r['Ticker'] || '').trim();
     if (!rawSymbole || rawSymbole.toLowerCase().includes('chargement')) return;
 
@@ -298,7 +298,7 @@ export interface PeaFranceParsedState {
   netExternalCashInvested: number;
 }
 
-export function parsePeaFranceState(rows: any[]): PeaFranceParsedState {
+export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
   const posMap = new Map<string, RawPosAcc>();
   const parsedTxs: Array<{
     rawIndex: number;
@@ -315,7 +315,7 @@ export function parsePeaFranceState(rows: any[]): PeaFranceParsedState {
     totalCostCol: number | null;
   }> = [];
 
-  (rows || []).forEach((r: any, idx: number) => {
+  (rows || []).forEach((r: SheetRow, idx: number) => {
     const rawTicker = String(r['Ticker'] ?? r['Symbole'] ?? '').trim();
     if (!rawTicker || rawTicker === '0' || rawTicker.includes('0,00') || rawTicker.toLowerCase().includes('chargement')) {
       return;
@@ -605,7 +605,7 @@ export function buildPortfolioSnapshotSync(
   const accountTotalValue =
     patrimoineReportedTotal > 0 ? Math.max(patrimoineReportedTotal, stocksLiveTotal) : stocksLiveTotal;
 
-  const sortedTransactions = [...transactions].sort((a, b) => b.timestamp - a.timestamp);
+  const sortedTransactions = transactions.toSorted((a, b) => b.timestamp - a.timestamp);
 
   return {
     sheetName,
@@ -633,7 +633,7 @@ export function buildPortfolioSnapshotSync(
  * à partir des lignes brutes et d'un dictionnaire de cours live (compatible Frontend & Backend).
  */
 export function reconstructChildPeaFromRows(
-  rows: any[],
+  rows: SheetRow[],
   sheetName: 'PEA_Cassio' | 'PEA_Orphee',
   quotesMap: Record<string, StockQuote> = {}
 ): ReconstructedPEAPortfolio {
@@ -655,7 +655,7 @@ export function reconstructChildPeaFromRows(
  * à partir des lignes brutes, du total Patrimoine["PEA France"] et des cours live.
  */
 export function reconstructPeaFranceFromRows(
-  rows: any[],
+  rows: SheetRow[],
   patrimoineReportedTotal = 0,
   quotesMap: Record<string, StockQuote> = {}
 ): ReconstructedPEAPortfolio {

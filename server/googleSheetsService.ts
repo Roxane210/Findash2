@@ -51,6 +51,7 @@ interface CacheEntry {
 
 const memoryCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 60 * 1000; // 60 seconds cache
+const EXTERNAL_FETCH_TIMEOUT_MS = 10_000; // 10 seconds timeout for outbound Google Sheets requests
 let lastBackendSyncIso = new Date().toISOString();
 let csvPublishBlockedUntil = 0;
 
@@ -253,6 +254,7 @@ async function fetchViaServiceAccount(sheetName: string, credentials: ServiceAcc
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json',
     },
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -283,6 +285,7 @@ async function fetchViaOAuthToken(
       Authorization: `Bearer ${oauthAccessToken}`,
       Accept: 'application/json',
     },
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
   });
 
   if (!response.ok) {
@@ -309,7 +312,9 @@ async function fetchViaCsvFallback(sheetName: string): Promise<any[] | null> {
   }
 
   const url = `https://docs.google.com/spreadsheets/d/e/${DEFAULT_PUBLISHED_SHEET_ID}/pub?output=csv&gid=${gid}&_t=${Date.now()}`;
-  const response = await fetch(url);
+  const response = await fetch(url, {
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+  });
   if (response.status === 401 || response.status === 403 || response.status === 404) {
     // Public web publishing ("Publier sur le web") is intentionally disabled on this private sheet
     csvPublishBlockedUntil = Date.now() + 10 * 60 * 1000;
@@ -511,6 +516,7 @@ export async function getBackendBatchSheetsData(
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
       });
 
       if (response.ok) {
@@ -602,6 +608,7 @@ export async function appendBackendSheetRows(
       majorDimension: 'ROWS',
       values: rows,
     }),
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
   });
 
   if (!response.ok) {

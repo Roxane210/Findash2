@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Layers,
   Search,
@@ -30,12 +30,16 @@ import {
 } from '../services/financeAnalytics';
 import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
-import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import TaxLossHarvestingCard from '../components/TaxLossHarvestingCard';
 import AssetDetailDrawer, {
   AssetDetailDrawerData,
   AssetTransactionItem,
 } from '../components/AssetDetailDrawer';
+
+const NextContributionSimulatorCard = lazy(
+  () => import('../components/NextContributionSimulatorCard')
+);
 
 interface BrokerHoldingSlice {
   envelope: 'PEA Principal' | 'PEA France' | 'PEA-PME' | 'CTO' | 'Revolut';
@@ -67,6 +71,7 @@ interface ConsolidatedHolding {
 }
 
 export default function ActionsConsolidees() {
+  const location = useLocation();
   const { taxMode } = usePrivacy();
   const { syncVersion, overviewTotal } = usePortfolioTotals();
   const [includeSpousePea, setIncludeSpousePea] = useState(true);
@@ -89,6 +94,23 @@ export default function ActionsConsolidees() {
     window.addEventListener('findash:fiscal-config-updated', onFiscalUpdate);
     return () => window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdate);
   }, []);
+
+  useEffect(() => {
+    if (loading || location.hash !== '#simulateur-versement') return;
+    const target = document.getElementById('simulateur-versement');
+    if (!target) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const frameId = window.requestAnimationFrame(() => {
+      target.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [location.hash, location.key, loading]);
 
   interface BrokerHoldingSliceAndMeta extends BrokerHoldingSlice {
     rawTicker: string;
@@ -822,6 +844,15 @@ export default function ActionsConsolidees() {
         />
       )}
 
+      {/* Next Contribution Simulator (Wealthfolio / Kubera) */}
+      {consolidatedList.length > 0 && (
+        <div id="simulateur-versement" className="scroll-mt-16">
+          <Suspense fallback={<SkeletonBlock className="h-72 w-full rounded-xl" />}>
+            <NextContributionSimulatorCard holdings={consolidatedList} />
+          </Suspense>
+        </div>
+      )}
+
       {/* Full Consolidated Equity Ledger */}
       <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl overflow-hidden cv-auto">
         <div className="px-5 py-4 border-b border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -880,7 +911,16 @@ export default function ActionsConsolidees() {
                   className="hover:bg-zinc-800/40 transition-colors cursor-pointer group"
                 >
                   <td className="py-3.5 px-5">
-                    <div className="font-medium text-zinc-100 group-hover:text-emerald-300 transition-colors">{h.name}</div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedHolding(h);
+                      }}
+                      className="text-left font-medium text-zinc-100 group-hover:text-emerald-300 transition-colors cursor-pointer"
+                    >
+                      {h.name}
+                    </button>
                     <div className="text-xs text-zinc-500 mt-0.5">
                       <span className="font-mono">{h.ticker}</span> · {h.sector} · {h.region} · {h.currency}
                     </div>

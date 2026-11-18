@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseFinancialDate, parseNumericString } from '../services/googleSheets';
+import { fetchSheetData, parseFinancialDate, parseNumericString, parseNumberOrZero } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   BarChart,
@@ -242,11 +242,10 @@ export default function PEA() {
       const parsed = parseFinancialDate(String(rawDate));
       if (parsed.year < 2010 || parsed.year > 2035) return;
       const type = String(r['Type'] ?? r['Opération'] ?? '').toLowerCase();
-      const div = parseNumericString(r['Total dividende'] ?? r['Dividende'] ?? 0) || 0;
-      const cost =
-        parseNumericString(
-          r['Cout Achat'] ?? r['Total cost of Transaction'] ?? r['Montant'] ?? r['Prix'] ?? 0
-        ) || 0;
+      const div = parseNumberOrZero(r['Total dividende'] ?? r['Dividende'] ?? 0);
+      const cost = parseNumberOrZero(
+        r['Cout Achat'] ?? r['Total cost of Transaction'] ?? r['Montant'] ?? r['Prix'] ?? 0
+      );
       if (type.includes('div') || div > 0) {
         const amt = div > 0 ? div : cost;
         if (amt > 0) cashflows.push({ date: parsed.timestamp, amount: Math.abs(amt) });
@@ -544,12 +543,13 @@ export default function PEA() {
         </motion.div>
 
         {/* Dividends Collected */}
-        <motion.div
+        <motion.button
+          type="button"
           whileHover={{ y: -2 }}
           onClick={() => navigate('/dividendes')}
-          className="p-5 rounded-2xl bg-zinc-900/60 border border-white/10 hover:border-amber-500/30 flex flex-col justify-between cursor-pointer transition-colors group"
+          className="w-full text-left p-5 rounded-2xl bg-zinc-900/60 border border-white/10 hover:border-amber-500/30 flex flex-col justify-between cursor-pointer transition-colors group"
         >
-          <div>
+          <div className="w-full">
             <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 group-hover:text-amber-400 flex items-center justify-between transition-colors">
               <span>Dividendes Cumulés</span>
               <Coins className="w-4 h-4 text-amber-400" />
@@ -558,13 +558,13 @@ export default function PEA() {
               {formatEUR(summary.totalDividends)}
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
+          <div className="w-full mt-4 pt-3 border-t border-white/5 flex items-center justify-between text-xs">
             <span className="text-zinc-400 group-hover:text-zinc-300 transition-colors">Voir l'historique complet →</span>
             <span className="font-mono tabular-nums text-amber-300 font-semibold">
               {summary.totalInvested > 0 ? formatPct((summary.totalDividends / summary.totalInvested) * 100) : '—'}
             </span>
           </div>
-        </motion.div>
+        </motion.button>
 
         {/* Global Return (Total shareholder return + XIRR) */}
         <motion.div
@@ -1099,9 +1099,16 @@ export default function PEA() {
                                 {pos.ticker ? pos.ticker.replace('EPA:', '').slice(0, 3) : pos.name.slice(0, 2).toUpperCase()}
                               </div>
                               <div>
-                                <div className="font-semibold text-white hover:text-emerald-400 transition-colors">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedStock(pos);
+                                  }}
+                                  className="text-left font-semibold text-white hover:text-emerald-400 transition-colors cursor-pointer"
+                                >
                                   {pos.name}
-                                </div>
+                                </button>
                                 <div className="text-[10px] text-zinc-400 font-mono">
                                   {pos.ticker || '—'} {pos.weightPct > 0 && `• ${pos.weightPct.toFixed(1)}% du PEA`}
                                 </div>

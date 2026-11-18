@@ -5,16 +5,20 @@ import { summarizePatrimoineRows } from '../src/services/patrimoineParser';
 
 dotenv.config({ quiet: true });
 
-const apiKey = process.env.GEMINI_API_KEY || 'AQ.Ab8RN6I5h03OgwbPSrkwM-9Y1sbAkyq6O_WspRBXvtk4kz8sQQ';
-
-const ai = new GoogleGenAI({
-  apiKey: apiKey,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
 
 export interface AIAnalysisResult {
   healthScore: number;
@@ -556,6 +560,17 @@ export async function analyzePortfolio(portfolioData?: any): Promise<AIAnalysisR
   // Compact payload to dramatically reduce tokens while keeping 100% of the positions across all accounts
   const compactedData = compactPortfolioData(portfolioData);
 
+  const ai = getGeminiClient();
+  if (!ai) {
+    console.info('[Gemini] GEMINI_API_KEY absente — bascule sur le moteur heuristique local.');
+    const fallbackResult = generateHeuristicAnalysis(portfolioData);
+    analysisCache = {
+      key: cacheKey,
+      entry: { data: fallbackResult, timestamp: now },
+    };
+    return fallbackResult;
+  }
+
   const prompt = `
 Tu es un expert financier senior et gestionnaire de patrimoine indépendant de haut niveau.
 Analyse en profondeur l'ensemble du patrimoine et des portefeuilles d'investissement de l'utilisateur :
@@ -756,12 +771,30 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
   }
 }
 
+function buildAskQuestionFallback(compacted: ReturnType<typeof compactPortfolioData>): string {
+  return `### Diagnostic financier multi-comptes
+
+D'après les données consolidées de votre portefeuille :
+- **PEA (${compacted.pea.length} positions)** : Bonne diversification sur les grandes valeurs avec flux de dividendes récurrents.
+- **CTO (${compacted.cto.length} positions)** : Exposition aux ETFs mondiaux, sectoriels et factoriels.
+- **PEA PME (${compacted.pea_pme.length} positions)** : Participation dans des petites et moyennes capitalisations ciblées.
+- **Revolut (${compacted.revolut_actions.length} positions)** : Exposition aux leaders technologiques et de rendement américains et internationaux.
+- **Crypto & Crowdfunding** : Rendement contractuel et potentiel asymétrique.
+
+*Note : L'API d'inférence est indisponible ou sans clé configurée. Vos données restent complètes et synchronisées.*`;
+}
+
 export async function askPortfolioQuestion(
   portfolioData: any,
   question: string,
   history: Array<{ role: string; text: string }> = []
 ): Promise<string> {
   const compacted = compactPortfolioData(portfolioData);
+  const ai = getGeminiClient();
+  if (!ai) {
+    console.info('[Gemini] GEMINI_API_KEY absente — réponse heuristique locale pour askPortfolioQuestion.');
+    return buildAskQuestionFallback(compacted);
+  }
   const formattedHistory = history
     .slice(-6) // Keep last 6 exchanges to maintain context while controlling token size
     .map((item) => `${item.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${item.text}`)
@@ -835,16 +868,7 @@ Instructions impératives :
     });
   } catch (error) {
     console.error('Error during question answering via Gemini:', error);
-    return `### Diagnostic financier multi-comptes
-
-D'après les données consolidées de votre portefeuille :
-- **PEA (${compacted.pea.length} positions)** : Bonne diversification sur les grandes valeurs avec flux de dividendes récurrents.
-- **CTO (${compacted.cto.length} positions)** : Exposition aux ETFs mondiaux, sectoriels et factoriels.
-- **PEA PME (${compacted.pea_pme.length} positions)** : Participation dans des petites et moyennes capitalisations ciblées.
-- **Revolut (${compacted.revolut_actions.length} positions)** : Exposition aux leaders technologiques et de rendement américains et internationaux.
-- **Crypto & Crowdfunding** : Rendement contractuel et potentiel asymétrique.
-
-*Note : L'API d'inférence est sous forte demande temporaire. Vos données restent complètes et synchronisées.*`;
+    return buildAskQuestionFallback(compacted);
   }
 }
 
@@ -855,10 +879,22 @@ export interface StockRetirementAuditParams {
   currentHoldingContext?: string;
 }
 
+function buildStockRetirementFallback(stockName: string): string {
+  return `### 🛡️ Diagnostic Action & Stratégie Rente Retraite
+- **Action analysée** : ${stockName}
+- **Objectif Retraite** : Priorité à la solidité du dividende, au payout ratio maîtrisé et à un faible bêta pour préserver le capital.
+*(Le service d'analyse IA est indisponible ou sans clé configurée, veuillez réessayer ultérieurement)*`;
+}
+
 export async function evaluateStockForRetirement(
   portfolioData: any,
   params: StockRetirementAuditParams
 ): Promise<string> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    console.info('[Gemini] GEMINI_API_KEY absente — réponse heuristique locale pour evaluateStockForRetirement.');
+    return buildStockRetirementFallback(params.stockName);
+  }
   const compacted = compactPortfolioData(portfolioData);
   const prompt = `
 Tu es un gérant de portefeuille privé senior et conseiller patrimonial spécialisé dans la préparation et la gestion de la retraite (phase de transition d'accumulation vers la phase de rente et distribution de revenus).
@@ -928,10 +964,7 @@ Réponds impérativement en français avec un ton expert, bienveillant, transpar
     });
   } catch (error) {
     console.error('Error in evaluateStockForRetirement:', error);
-    return `### 🛡️ Diagnostic Action & Stratégie Rente Retraite
-- **Action analysée** : ${params.stockName}
-- **Objectif Retraite** : Priorité à la solidité du dividende, au payout ratio maîtrisé et à un faible bêta pour préserver le capital.
-*(Le service d'analyse IA subit une forte sollicitation, veuillez relancer votre audit dans quelques instants)*`;
+    return buildStockRetirementFallback(params.stockName);
   }
 }
 
@@ -1056,6 +1089,12 @@ Réponds impérativement en français au format JSON strict conforme au schéma 
 
   function raw12Pct(val: number): string {
     return (val >= 0 ? '+' : '') + val.toFixed(2);
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    console.info('[Gemini] GEMINI_API_KEY absente — projection actuarielle locale.');
+    return generateActuarialFallbackForecast(currentVal, startVal, deltaEur12M, raw12MPct);
   }
 
   try {

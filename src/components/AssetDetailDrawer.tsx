@@ -146,8 +146,8 @@ export default function AssetDetailDrawer({
       ? (asset.totalValueEur / totalHouseholdNetWorthEur) * 100
       : null;
 
-  const displayedTransactions = [...(asset.transactions || [])]
-    .sort((a, b) => {
+  const displayedTransactions = (asset.transactions || [])
+    .toSorted((a, b) => {
       const parseDate = (s: string) => {
         if (!s) return 0;
         const fr = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);

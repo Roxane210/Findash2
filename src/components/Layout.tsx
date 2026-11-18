@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -23,6 +23,8 @@ import MarketTicker from './MarketTicker';
 import { GuideModal } from './GuideModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { CommandPalette } from './CommandPalette';
+import { DisplayPreferencesDialog } from './DisplayPreferencesDialog';
+import { APP_VERSION } from '../config/appVersion';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { useAppAuth } from '../context/AppAuthContext';
@@ -38,22 +40,131 @@ interface SidebarNavItem {
   note?: string;
 }
 
+const ROUTE_TITLES: Record<string, string> = {
+  '/': "Vue d'ensemble",
+  '/actions-globales': 'Actions & ETF',
+  '/echeancier': 'Échéancier & Radar',
+  '/history': 'Historique & Arrêtés',
+  '/historique': 'Historique & Arrêtés',
+  '/pea': 'PEA Principal',
+  '/pea-france': 'PEA France',
+  '/pea-pme': 'PEA-PME',
+  '/cto': 'Compte-Titres Ordinaire (CTO)',
+  '/revolut': 'Revolut Actions',
+  '/revolut-actions': 'Revolut Actions',
+  '/actions-revolut': 'Revolut Actions',
+  '/dividendes': 'Dividendes & Rente Passive',
+  '/dividendes-pea': 'Dividendes & Rente Passive',
+  '/crypto': 'Cryptomonnaies',
+  '/crowdfunding': 'Crowdfunding Immobilier',
+  '/pea-enfants': 'PEA Enfants — Cassio & Orphée',
+  '/sheets': 'Sources Google Sheets',
+  '/google-sheets': 'Sources Google Sheets',
+  '/ai-analysis': 'Analyse IA Patrimoniale',
+};
+
+function resolvePageTitle(pathname: string): string {
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '').toLowerCase() : '/';
+  const exact = ROUTE_TITLES[normalized];
+  if (exact) return exact;
+  if (normalized.startsWith('/revolut')) return 'Revolut Actions';
+  if (normalized.startsWith('/dividendes')) return 'Dividendes & Rente Passive';
+  if (normalized.startsWith('/sheets')) return 'Sources Google Sheets';
+  return 'Tableau de bord patrimonial';
+}
+
 export default function Layout() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : true
+  );
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isDisplayPrefsOpen, setIsDisplayPrefsOpen] = useState(false);
   const [saConfigured, setSaConfigured] = useState<boolean | null>(null);
   const { isPrivate, taxMode, setTaxMode } = usePrivacy();
   const totals = usePortfolioTotals();
   const { authEnabled, logout, openPreviewLock } = useAppAuth();
   const { isAuthenticated: isGoogleConnected, signIn: googleSignIn, isLoading: isGoogleLoading } = useGoogleAuth();
   const location = useLocation();
+  const sidebarRef = useRef<HTMLElement>(null);
+  const closeSidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const mainAreaRef = useRef<HTMLDivElement>(null);
+  const bottomNavRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     checkServiceAccountStatus()
       .then((s) => setSaConfigured(Boolean(s.isConfigured)))
       .catch(() => setSaConfigured(false));
   }, []);
+
+  // Synchronisation dynamique du titre du document selon la route active (WCAG 2.4.2)
+  useEffect(() => {
+    document.title = `${resolvePageTitle(location.pathname)} | FinDash`;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const syncViewport = () => {
+      setIsDesktop(mq.matches);
+      if (mq.matches) {
+        setIsSidebarOpen(false);
+      }
+    };
+    syncViewport();
+    mq.addEventListener('change', syncViewport);
+    return () => mq.removeEventListener('change', syncViewport);
+  }, []);
+
+  const closeSidebarAndRestoreFocus = useCallback(() => {
+    setIsSidebarOpen(false);
+    requestAnimationFrame(() => {
+      mobileMenuTriggerRef.current?.focus();
+    });
+  }, []);
+
+  // Gestion inert & focus du tiroir latéral mobile (WCAG 2.4.3)
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    const mainArea = mainAreaRef.current;
+    const bottomNav = bottomNavRef.current;
+
+    if (sidebar) {
+      sidebar.inert = !isDesktop && !isSidebarOpen;
+    }
+
+    const lockBackground = !isDesktop && isSidebarOpen;
+    if (mainArea) {
+      mainArea.inert = lockBackground;
+    }
+    if (bottomNav) {
+      bottomNav.inert = lockBackground;
+    }
+
+    if (lockBackground) {
+      const frameId = requestAnimationFrame(() => {
+        closeSidebarButtonRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [isDesktop, isSidebarOpen]);
+
+  // Fermeture du tiroir mobile via la touche Échap
+  useEffect(() => {
+    if (!isSidebarOpen) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSearchOpen && !isGuideOpen && !isDisplayPrefsOpen) {
+        e.preventDefault();
+        closeSidebarAndRestoreFocus();
+      }
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [isSidebarOpen, isSearchOpen, isGuideOpen, isDisplayPrefsOpen, closeSidebarAndRestoreFocus]);
 
   // Global keyboard shortcut Ctrl+K / Cmd+K
   useEffect(() => {
@@ -140,7 +251,7 @@ export default function Layout() {
   ];
 
   return (
-    <div className="flex h-screen bg-zinc-950 text-zinc-50 overflow-hidden selection:bg-emerald-500/30">
+    <div className="flex h-dvh bg-zinc-950 text-zinc-50 overflow-hidden selection:bg-emerald-500/30">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-3.5 focus:py-2 focus:rounded-lg focus:bg-emerald-500 focus:text-zinc-950 focus:font-semibold focus:text-xs focus:shadow-lg"
@@ -151,13 +262,15 @@ export default function Layout() {
       {/* Mobile Drawer Backdrop */}
       {isSidebarOpen && (
         <div
+          aria-hidden="true"
           className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs md:hidden"
-          onClick={() => setIsSidebarOpen(false)}
+          onClick={closeSidebarAndRestoreFocus}
         />
       )}
 
       {/* Sidebar (264px on desktop, slide-over drawer on mobile) */}
       <aside
+        ref={sidebarRef}
         id="navigation-sidebar"
         aria-label="Menu latéral des enveloppes"
         className={`fixed inset-y-0 left-0 z-50 w-[264px] bg-zinc-950 border-r border-zinc-800/80 transform transition-transform duration-200 ease-out md:translate-x-0 md:static md:flex-shrink-0 ${
@@ -172,17 +285,18 @@ export default function Layout() {
                 FinDash
               </span>
               <span className="text-[11px] font-mono tabular-nums text-zinc-500">
-                v3.3.0
+                v{APP_VERSION}
               </span>
             </div>
 
             <button
+              ref={closeSidebarButtonRef}
               type="button"
-              onClick={() => setIsSidebarOpen(false)}
-              className="p-2 -mr-2 text-zinc-400 hover:text-zinc-100 md:hidden cursor-pointer"
+              onClick={closeSidebarAndRestoreFocus}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center -mr-2 text-zinc-400 hover:text-zinc-100 md:hidden cursor-pointer"
               aria-label="Fermer le menu"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -270,7 +384,7 @@ export default function Layout() {
                 type="button"
                 onClick={() => setIsGuideOpen(true)}
                 className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate"
-                title="Consulter le guide d'utilisation FinDash v3.3.0 et l'architecture Google Sheets"
+                title={`Consulter le guide d'utilisation FinDash v${APP_VERSION} et l'architecture Google Sheets`}
               >
                 <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 <span className="truncate">Guide</span>
@@ -301,8 +415,11 @@ export default function Layout() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
-        <MarketTicker onOpenSearch={() => setIsSearchOpen(true)} />
+      <div ref={mainAreaRef} className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
+        <MarketTicker
+          onOpenSearch={() => setIsSearchOpen(true)}
+          onOpenDisplayPrefs={() => setIsDisplayPrefsOpen(true)}
+        />
 
         {saConfigured === false && !isGoogleConnected && !isGoogleLoading && totals.overviewTotal === 0 && (
           <div className="px-4 sm:px-6 py-2.5 bg-zinc-900/90 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -328,6 +445,7 @@ export default function Layout() {
 
       {/* Mobile Fixed Bottom Thumb Navigation Bar (h-14 = 56px, combined sticky < 15% viewport) */}
       <nav
+        ref={bottomNavRef}
         className="fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/90 grid grid-cols-4 items-center md:hidden"
         aria-label="Navigation principale mobile"
       >
@@ -377,6 +495,7 @@ export default function Layout() {
         </NavLink>
 
         <button
+          ref={mobileMenuTriggerRef}
           type="button"
           onClick={() => setIsSidebarOpen((prev) => !prev)}
           aria-expanded={isSidebarOpen}
@@ -400,6 +519,12 @@ export default function Layout() {
 
       {/* Interactive Guide Modal */}
       <GuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+
+      {/* Display Preferences (Theme & Density) */}
+      <DisplayPreferencesDialog
+        isOpen={isDisplayPrefsOpen}
+        onClose={() => setIsDisplayPrefsOpen(false)}
+      />
     </div>
   );
 }
