@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Layers,
   Search,
@@ -71,6 +71,7 @@ interface ConsolidatedHolding {
 }
 
 export default function ActionsConsolidees() {
+  const location = useLocation();
   const { taxMode } = usePrivacy();
   const { syncVersion, overviewTotal } = usePortfolioTotals();
   const [includeSpousePea, setIncludeSpousePea] = useState(true);
@@ -93,6 +94,23 @@ export default function ActionsConsolidees() {
     window.addEventListener('findash:fiscal-config-updated', onFiscalUpdate);
     return () => window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdate);
   }, []);
+
+  useEffect(() => {
+    if (loading || location.hash !== '#simulateur-versement') return;
+    const target = document.getElementById('simulateur-versement');
+    if (!target) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const frameId = window.requestAnimationFrame(() => {
+      target.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [location.hash, location.key, loading]);
 
   interface BrokerHoldingSliceAndMeta extends BrokerHoldingSlice {
     rawTicker: string;
@@ -828,9 +846,11 @@ export default function ActionsConsolidees() {
 
       {/* Next Contribution Simulator (Wealthfolio / Kubera) */}
       {consolidatedList.length > 0 && (
-        <Suspense fallback={<SkeletonBlock className="h-72 w-full rounded-xl" />}>
-          <NextContributionSimulatorCard holdings={consolidatedList} />
-        </Suspense>
+        <div id="simulateur-versement" className="scroll-mt-16">
+          <Suspense fallback={<SkeletonBlock className="h-72 w-full rounded-xl" />}>
+            <NextContributionSimulatorCard holdings={consolidatedList} />
+          </Suspense>
+        </div>
       )}
 
       {/* Full Consolidated Equity Ledger */}

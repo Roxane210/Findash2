@@ -1,6 +1,6 @@
 ---
 name: "FinDash Design System"
-version: "3.5.0"
+version: "3.6.0"
 platform: "Web (Desktop & Mobile PWA)"
 standard: "Google Stitch DESIGN.md + Google Chrome modern-web-guidance"
 colors:
@@ -55,7 +55,7 @@ rounded:
   full: "9999px"
 ---
 
-# DESIGN.md — FinDash (Appli-Patrimoine) v3.5.0
+# DESIGN.md — FinDash (Appli-Patrimoine) v3.6.0
 
 > Référentiel visuel et ergonomique officiel de **FinDash**, structuré au format **Google Stitch (`stitch.withgoogle.com`)** et aligné sur `src/index.css` et les guides Google Chrome `modern-web-guidance`.
 
@@ -63,7 +63,7 @@ rounded:
 
 ## 1. Overview & Product Context
 
-**FinDash v3.5.0** est une plateforme privée de pilotage patrimonial et boursier de style **« Banque Privée »** (sobre, institutionnelle, haute précision chiffrée) conçue pour un épargnant ou foyer français gérant un patrimoine multi-enveloppes consolidé depuis un classeur maître Google Sheets confidentiel (**16 références d'onglets**).
+**FinDash v3.6.0** est une plateforme privée de pilotage patrimonial et boursier de style **« Banque Privée »** (sobre, institutionnelle, haute précision chiffrée) conçue pour un épargnant ou foyer français gérant un patrimoine multi-enveloppes consolidé depuis un classeur maître Google Sheets confidentiel (**16 références d'onglets**), avec complétion à **100 % des 5 piliers du benchmark convivialité** (Finary, Kubera, Ghostfolio, Wealthfolio).
 
 ### Périmètre fonctionnel & Enveloppes suivies
 - **Enveloppes boursières du foyer** :
@@ -158,8 +158,9 @@ FinDash associe deux polices variables embarquées localement (`@fontsource-vari
 Inspiré des standards **Finary**, **Kubera**, **Ghostfolio** et **Wealthfolio**, chaque écran applique une hiérarchie stricte de lecture du macro vers le micro :
 
 1. **1 objectif primaire par écran** :
-   - `/` *(Vue d'ensemble)* : mesurer la santé globale du patrimoine foyer et détecter les déséquilibres.
-   - `/actions-globales` : consolider l'exposition actions/ETF, éviter les doublons et arbitrer le prochain versement.
+   - `/` *(Vue d'ensemble)* : mesurer la santé globale du patrimoine foyer, détecter les déséquilibres (> 20 % / > 35 %) et orienter l'épargne macro par enveloppe vers `/actions-globales#simulateur-versement`.
+   - `/actions-globales` : consolider l'exposition actions/ETF, éviter les doublons et arbitrer le prochain versement ligne à ligne (`#simulateur-versement`).
+   - `/dividendes` & `/dividendes-pea` : suivre la rente encaissée (12 mois glissants), la décomposition Dividendes/Crowdfunding et l'équivalent Capital FIRE à 4 %.
    - `/echeancier` : anticiper la trésorerie passive sur 12 mois et isoler les retards Crowdfunding.
 2. **1 CTA primaire par en-tête** :
    - Un seul bouton plein émeraude (`bg-emerald-500 text-zinc-950`) est autorisé dans l'en-tête d'une page (ex. `Audit Stratégique Gemini IA` sur `/`), accompagné au maximum d'une action utilitaire secondaire encadrée (ex. `Figer le patrimoine`).
@@ -198,42 +199,50 @@ Piloté par `UiPreferencesContext` (`localStorage['findash_ui_density']`) et app
 
 ## 6. Component Anatomy
 
-### 6.1. Hero Net Worth Card (`src/pages/Overview.tsx`)
-- **Rôle** : Point d'ancrage *Zoom-Out* affichant immédiatement la valeur nette (Brut ou Net fiscal) et sa trajectoire temporelle.
+### 6.1. Hero Net Worth Card & Mini-Sparkline Multi-Horizons (`src/pages/Overview.tsx`)
+- **Rôle** : Point d'ancrage *Zoom-Out* affichant immédiatement la valeur nette (Brut ou Net fiscal) et sa trajectoire temporelle visuelle.
 - **Anatomie** :
   1. **En-tête gauche** : Sur-titre contextuel (`Valeur Nette du Patrimoine (Hors Comptes Enfants)` ou `… après Fiscalité Latente Estimée`) + montant géant en `font-mono tabular-nums font-black`.
-  2. **Bandeau de variation multi-horizons** *(alimenté par `computeHeroPeriodVariation`)* :
+  2. **Bandeau de variation multi-horizons & Mini-Sparkline SVG** *(alimentés par `computeHeroPeriodVariation`)* :
      - Sélecteur d'horizon accessible (`Dernier` / `1M` / `YTD` / `1A` / `Max`).
      - Badge sémantique vert (gain) ou rose (perte) affichant `deltaEur` et `deltaPct` en `tabular-nums`, accompagné de la date de référence (`depuis le JJ/MM/AAAA`).
+     - **Mini-Sparkline SVG** *(Pilier 1)* : courbe vectorielle compacte alimentée par `sparklinePoints` (`HeroSparklinePoint[]`, chronologique depuis le point de référence jusqu'à la valeur actuelle incluse, plafonnée à ~24 points représentatifs ; masquée proprement si `hasData === false`). Tracé coloré selon la polarité (`#34d399`/`#047857` si `deltaEur >= 0`, `#fb7185`/`#be123c` sinon) avec léger remplissage dégradé, préservant la lecture visuelle de la tendance en **Mode Discret** sans exposer de montants bruts et respectant `prefers-reduced-motion: reduce`.
      - Lien contextuel discret **`Historique & Évolution →`** intégré dans la carte (désengorgeant le header principal).
   3. **Ligne de décomposition** : `Actifs bruts` · `Emprunts` (si > 0) · `Fiscalité latente estimée` (en mode Net) · nombre de positions répertoriées.
   4. **Panneau droit Liquidité** : Grille à 2 colonnes (`Disponible` en émeraude vs `Bloqué` en bleu) avec montant compact et `% du brut` en `tabular-nums`.
 
-### 6.2. 3-Pill Diagnostic Banner (*Finary Insights*) & Jauge Rente Passive (*Ghostfolio FIRE*) (`src/components/PatrimoineHealthBanner.tsx`)
-Chargée paresseusement (`React.lazy` + `<Suspense>`) directement sous la Carte Héros de `/`.
+### 6.2. 3-Pill Diagnostic Banner (*Finary Insights*) & Jauge FIRE 4 % (*Ghostfolio FIRE*) (`src/components/PatrimoineHealthBanner.tsx` & `src/pages/DividendsPEA.tsx`)
+Chargée paresseusement (`React.lazy` + `<Suspense>`) directement sous la Carte Héros de `/`, et intégrée également sur `/dividendes` (`DividendsPEA.tsx`) pour la jauge d'indépendance financière.
 - **Bloc gauche / supérieur — 3 Pastilles Diagnostic Santé** (`computePatrimoineHealthDiagnostic`) :
-  - **1. Liquidité disponible** (`id: 'liquidity'`) : évalue le ratio de capital disponible vs bloqué.
-  - **2. Concentration max** (`id: 'concentration'`) : identifie le poids du premier pilier (`topHoldingName`, `topHoldingSharePct`).
+  - **1. Liquidité disponible** (`id: 'liquidity'`) : évalue le ratio de capital disponible vs bloqué (et signale les retards Crowdfunding).
+  - **2. Concentration max** (`id: 'concentration'`, seuils durcis benchmark **20 % / 35 %**) : identifie le poids du premier pilier (`topHoldingName`, `topHoldingSharePct`) :
+    - `<= 20 %` → **`optimal`** (émeraude, répartition équilibrée sous le seuil de 20 %).
+    - `> 20 %` et `<= 35 %` → **`attention`** (ambre, alerte douce dès qu'une position ou plateforme dépasse **20 %**).
+    - `> 35 %` → **`alerte`** (rose, concentration critique > **35 %**).
   - **3. Efficience fiscale PEA & Retards** (`id: 'fiscal'`) : croise la part d'actions logée en PEA (`peaShareOfEquitiesPct`) et les éventuels retards Crowdfunding (`overdueCrowdfundingCount`).
   - Chaque pastille porte un statut discriminé (`optimal` émeraude · `attention` ambre · `alerte` rose), une métrique clé en `font-mono tabular-nums` et un résumé en `.pretty-text`.
-- **Bloc droit / complémentaire — Jauge Objectif Rente Passive Mensuelle** (`computePassiveIncomeGoalProgress`) :
-  - Additionne les dividendes annuels boursiers et les intérêts annuels Crowdfunding pour estimer la rente mensuelle (`monthlyPassiveEur`).
-  - Barre de progression vers la cible choisie (`250 €`, `500 €`, `1 000 €`, `2 000 € / mois`, persistée dans `localStorage`), pourcentage d'atteinte et prochain palier (`nextMilestoneEur`) en `tabular-nums`.
-  - Respect intégral du Mode Discret (`formatEURGlobal`).
+- **Bloc droit / complémentaire — Jauge Rente Passive & Règle FIRE 4 %** (`computePassiveIncomeGoalProgress`) :
+  - **Source lissée 12 mois glissants** : alimentée par `trailing12MonthsDividends` (dividendes encaissés sur les 365 derniers jours glissants avec plancher `currentYearDividends`) + intérêts annuels estimés du Crowdfunding (`crowdfundingAnnualInterestEur`).
+  - **Objectif mensuel libre + presets** : boutons rapides (`250 €`, `500 €`, `1 000 €`, `2 000 € / mois`) complétés par une **saisie d'objectif mensuel libre** (`<input type="number">` étiqueté, persistée dans `localStorage`), barre `role="progressbar"`, pourcentage d'atteinte et prochain palier (`nextMilestoneEur`) en `tabular-nums`.
+  - **Décomposition Dividendes / Crowdfunding** : affiche séparément `monthlyDividendsEur` (`dividendes / 12`) et `monthlyCrowdfundingEur` (`crowdfunding / 12`).
+  - **Équivalent Capital FIRE à 4 %** : expose `impliedFireCapital4PctEur` (`annualPassiveEur / 0.04`) face au capital cible `targetFireCapital4PctEur` (`(targetMonthlyEur * 12) / 0.04`) en `font-mono tabular-nums`, avec masquage intégral en Mode Discret (`formatEURGlobal`).
 
-### 6.3. Simulateur Prochain Versement (*Wealthfolio / Kubera*) (`src/components/NextContributionSimulatorCard.tsx`)
-Intégré paresseusement (`React.lazy` + `<Suspense>`) dans `/actions-globales` (`ActionsConsolidees.tsx`).
-- **Rôle** : Répondre à la question opérationnelle *« Où investir mon prochain versement ? »* pour rééquilibrer la poche ETF vs actions vives.
-- **Anatomie** :
-  1. **Contrôles de saisie accessibles** :
-     - Champ numérique `<label htmlFor="sim-contribution-eur">` + `<input id="sim-contribution-eur" type="number">` et boutons rapides (`500 €`, `1 000 €`, `2 500 €`, `5 000 €`).
-     - Curseur de cible ETF (`targetEtfSharePct`) comparant la part actuelle (`currentEtfSharePct`) à la part projetée après versement (`projectedEtfSharePct`).
-  2. **Restitution (3 cartes de renforcements suggérés)** (`simulateNextContributionAllocation`) :
-     - Ticker, nom de l'actif, badge type (`Action` / `ETF` / `BDC`) et enveloppe cible (`PEA Principal`, `PEA France`, `PEA-PME`, `CTO`, `Revolut`).
-     - Poids actuel (`%`), montant suggéré en `€` (`font-mono tabular-nums`) et justification synthétique (`rationale`).
+### 6.3. Simulateurs d'Allocation d'Apport (*Wealthfolio / Kubera*) — Multi-Enveloppes (`/`) & Ligne à Ligne (`/actions-globales#simulateur-versement`)
+- **Niveau 1 (Macro) — Simulateur d'Allocation Multi-Enveloppes sur la Vue d'ensemble (`src/pages/Overview.tsx`)** :
+  - Chargé paresseusement (`React.lazy` + `<Suspense>`) directement sur `/`, propulsé par `simulateEnvelopeContributionAllocation({ contributionEur, envelopes })`.
+  - **Entrées** : montant du nouvel apport (`contributionEur`, boutons rapides et `<input type="number">` étiqueté) + enveloppes patrimoniales (`EnvelopeAllocationInput` : poids actuel vs `targetSharePct`).
+  - **Algorithme & Restitution** : répartit l'apport au **centime exact** (distribution des centimes résiduels garantissant `sum(suggestedAmountEur) === round2(contributionEur)`) vers les enveloppes les plus sous-pondérées (`gapPct` positif). Chaque carte/ligne d'enveloppe affiche `currentSharePct`, `targetSharePct`, `gapPct`, `suggestedAmountEur`, `projectedSharePct` en `font-mono tabular-nums` et `rationale`.
+  - **Passerelle contextuelle** : bouton/lien vers **`/actions-globales#simulateur-versement`** pour passer de la répartition par enveloppe à l'arbitrage titre par titre.
+- **Niveau 2 (Micro) — Simulateur Prochain Versement Ligne à Ligne (`src/components/NextContributionSimulatorCard.tsx` sur `/actions-globales#simulateur-versement`)** :
+  - Intégré paresseusement (`React.lazy` + `<Suspense>`) dans `/actions-globales` (`ActionsConsolidees.tsx`) avec l'ancre `#simulateur-versement` (accessible depuis le simulateur multi-enveloppes de `/` et la palette `Ctrl+K`).
+  - **Rôle** : Répondre à la question opérationnelle *« Où investir mon prochain versement ? »* pour rééquilibrer la poche ETF vs actions vives en privilégiant le PEA / PEA-PME.
+  - **Anatomie** :
+    1. **Contrôles de saisie accessibles** : champ numérique `<label htmlFor="sim-contribution-eur">` + `<input id="sim-contribution-eur" type="number">`, boutons rapides (`500 €`, `1 000 €`, `2 500 €`, `5 000 €`) et curseur de cible ETF (`targetEtfSharePct`) comparant `currentEtfSharePct` à `projectedEtfSharePct`.
+    2. **Restitution (3 cartes de renforcements suggérés)** (`simulateNextContributionAllocation`) : ticker, nom de l'actif, badge type (`Action` / `ETF` / `BDC`), enveloppe cible, poids actuel (`%`), montant suggéré en `€` (`font-mono tabular-nums`) et justification (`rationale`).
 
-### 6.4. Native `<dialog>` Top-Layer (`src/components/ui/NativeDialog.tsx`)
+### 6.4. Palette de Commandes `Ctrl+K` (`CommandPalette.tsx`) & Native `<dialog>` Top-Layer (`src/components/ui/NativeDialog.tsx`)
 Toutes les modales (`CommandPalette`, `DisplayPreferencesDialog`, `SnapshotPatrimoineModal`, `GuideModal`, `WealthGrowthProjectionModal`) et tiroirs (`AssetDetailDrawer`) reposent sur `NativeDialog`.
+- **Actions rapides `Ctrl+K` (`CommandPalette.tsx`)** : pattern ARIA `combobox` / `listbox` / `option` + `aria-live="polite"`, exposant les bascules transverses (Brut/Net, Mode Discret, Thème, Densité, `forceSyncAll()`) ainsi que les deux raccourcis de pilotage patrimonial **`Figer le patrimoine`** (`/?snapshot=1`, déclenchant `SnapshotPatrimoineModal`) et **`Simulateur de prochain versement`** (`/actions-globales#simulateur-versement`).
 - **Mécanique native** : Ouverture via `dialog.showModal()` (couche *top-layer* native, gestion du focus-trap, `inert` automatique sur l'arrière-plan, restauration du focus à la fermeture).
 - **Fermeture accessible (`lightDismiss`)** : Attribut progressif `closedby="any"` (ou `"closerequest"` si désactivé) doublé d'un fallback `pointerdown` + `pointerup` hors bornes afin d'éviter la fermeture accidentelle lors d'une sélection de texte.
 - **Confinement du scroll & transitions** :
@@ -274,32 +283,32 @@ Copiez-collez l'un des 3 modèles ci-dessous dans **Google Stitch** en joignant 
 
 ### Template 1 — Nouvel Écran Synthèse / Enveloppe (*Zoom-Out-Zoom-In*)
 ```text
-En t'appuyant strictement sur le DESIGN.md de FinDash v3.5.0 :
+En t'appuyant strictement sur le DESIGN.md de FinDash v3.6.0 :
 Conçois l'écran "[NOM DE LA VUE, ex: Analyse Obligataire & Assurance-Vie]" pour un tableau de bord patrimonial français ("Banque Privée").
 
 Contraintes structurelles obligatoires :
 1. En-tête épuré : titre H1 (text-wrap: balance), sous-titre concis et AU PLUS 1 CTA primaire émeraude (#10b981 sombre / #059669 clair) + 1 bouton secondaire encadré.
-2. Carte Héros en haut de page : valeur nette de l'enveloppe en JetBrains Mono tabular-nums, badge de variation multi-horizons (Dernier, 1M, YTD, 1A, Max), sous-résumé Disponible vs Bloqué et lien contextuel vers l'historique.
-3. Divulgation progressive par onglets (role="tablist") : Onglet 1 "Synthèse & Répartition" (graphique + 3 pastilles de diagnostic Finary-style) | Onglet 2 "Détail des positions" (tableau financier compact/confort).
+2. Carte Héros en haut de page : valeur nette de l'enveloppe en JetBrains Mono tabular-nums, bandeau de variation multi-horizons (Dernier, 1M, YTD, 1A, Max) avec Mini-Sparkline SVG sémantique (emerald/rose), sous-résumé Disponible vs Bloqué et lien contextuel vers l'historique.
+3. Divulgation progressive par onglets (role="tablist") : Onglet 1 "Synthèse & Répartition" (graphique + 3 pastilles de diagnostic Finary-style avec seuils concentration 20 % / 35 %) | Onglet 2 "Détail des positions" (tableau financier compact/confort).
 4. Palette adaptative clair/sombre via color-scheme: light dark et light-dark() (fonds zinc #09090b / #18181b en sombre, #f8fafc / #ffffff en clair), contraste WCAG AA minimum, compatibilité Mode Discret (•••• €) et densité :root[data-density="compact"].
 ```
 
 ### Template 2 — Widget Analytique ou Simulateur Interactif (*Finary / Wealthfolio / Ghostfolio*)
 ```text
-En t'appuyant strictement sur le DESIGN.md de FinDash v3.5.0 :
-Conçois une carte analytique interactive "[NOM DU WIDGET, ex: Simulateur de Rééquilibrage PEA / CTO]" intégrable dans une grille max-w-7xl de FinDash.
+En t'appuyant strictement sur le DESIGN.md de FinDash v3.6.0 :
+Conçois une carte analytique interactive "[NOM DU WIDGET, ex: Simulateur Multi-Enveloppes ou Jauge FIRE 4 %]" intégrable dans une grille max-w-7xl de FinDash.
 
 Contraintes UX & Accessibilité :
-1. Architecture en 2 temps : zone de paramétrage à gauche (boutons de montants rapides, champ <input type="number"> avec <label htmlFor> explicite, curseur <input type="range"> avec valeur affichée en font-mono tabular-nums) et zone de restitution à droite (3 cartes d'action ou jauge d'objectif).
-2. Statuts sémantiques limités à 3 niveaux : optimal (émeraude #34d399/#047857), attention (ambre #fbbf24/#b45309), alerte (rose #fb7185/#be123c).
+1. Architecture en 2 temps : zone de paramétrage à gauche (boutons de montants rapides, champ <input type="number"> avec <label htmlFor> explicite pour montant libre ou objectif mensuel, curseur <input type="range"> en font-mono tabular-nums) et zone de restitution à droite (répartition multi-enveloppes au centime exact, décomposition Dividendes/Crowdfunding ou équivalent Capital FIRE à 4 %).
+2. Statuts sémantiques limités à 3 niveaux : optimal (émeraude #34d399/#047857, concentration <= 20 %), attention (ambre #fbbf24/#b45309, > 20 %), alerte (rose #fb7185/#be123c, > 35 %).
 3. Tous les montants et pourcentages en JetBrains Mono Variable avec tabular-nums ; support du basculement Brut / Net fiscal et du Mode Discret (masquage EUR/USD).
 4. Respect du mode compact (:root[data-density="compact"]) et des préférences d'animation réduite (prefers-reduced-motion: reduce).
 ```
 
 ### Template 3 — Modale Top-Layer ou Tiroir d'Inspection (`NativeDialog` `<dialog>`)
 ```text
-En t'appuyant strictement sur le DESIGN.md de FinDash v3.5.0 :
-Conçois un composant [modale centrée / palette top / tiroir latéral droit] reposant sur l'élément HTML natif <dialog> (pattern NativeDialog).
+En t'appuyant strictement sur le DESIGN.md de FinDash v3.6.0 :
+Conçois un composant [modale centrée / palette top Ctrl+K / tiroir latéral droit] reposant sur l'élément HTML natif <dialog> (pattern NativeDialog).
 
 Contraintes techniques & visuelles :
 1. Top-layer natif avec ::backdrop flouté (blur 4px), overscroll-behavior: contain sur le dialog et son backdrop, et fermeture light-dismiss + touche Échap.

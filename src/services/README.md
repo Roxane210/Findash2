@@ -22,7 +22,7 @@ Le répertoire `src/services/` regroupe deux familles de modules strictement typ
 | `revolutParser.ts` | `parseRevolutPortfolio`, `RevolutPosition`, `RevolutPortfolioSummary` | Reconstitution CMP chronologique multi-devises (`USD`/`EUR`) depuis `Revolut_action_data` (achats, ventes, splits, dividendes, taux FX). |
 | `financeAnalytics.ts` | `calculateXIRR`, `computeEnvelopeFiscalProfile`, `computeLookThroughCurrencyExposure`, `detectTaxLossHarvestingCandidates`, `classifyEquityAsset`, `AlertPreferences`, `DEFAULT_ALERT_PREFERENCES`, `ALERT_PREFERENCES_CONFIG_KEY`, `hydrateEnvelopeFiscalOverridesFromCache`, `loadAlertPreferences`, `saveAlertPreferences` | Solveur XIRR (Newton-Raphson 80 itérations + dichotomie), moteur fiscal 5 ans PEA (`17,2 %` vs PFU `30 %`), transparence devises ETF, détection Tax-Loss Harvesting, préférences d'alertes configurables et hydratation du cache local depuis les réglages serveur. |
 | `historyContributions.ts` | `extractEquityContributionCashflows`, `computeHistoryContributionsSeries`, `HistoryValuationPoint`, `EquityJournalSource`, `ContributionCashflow`, `ContributionPoint`, `ContributionsSummary`, `EquityJournalSheetsInput` | Service pur isomorphe (zéro DOM) qui extrait les flux externes nets en EUR depuis `Actions PEA`, `Actions_CTO_PEA_PME`, `Revolut_action_data` (conversion USD→EUR avec `fallbackEurUsdRate`) et `PEA_France`, en excluant dividendes, actions gratuites à `0 €` et comptes enfants (`PEA_Cassio` / `PEA_Orphee`), puis calcule apports cumulés, gains de performance et part d'intérêts composés. |
-| `wealthInsights.ts` | `HeroVariationHorizon`, `HeroPeriodVariation`, `PatrimoineHealthPill`, `PassiveIncomeGoalProgress`, `ContributionHoldingInput`, `ContributionAllocationSuggestion`, `ContributionSimulationResult`, `computeHeroPeriodVariation`, `computePatrimoineHealthDiagnostic`, `computePassiveIncomeGoalProgress`, `simulateNextContributionAllocation` | Service pur isomorphe (zéro DOM/React, zéro `any`, tri immuable `.toSorted()`) alimentant le bandeau multi-horizons de la carte Héros, les 3 pastilles de diagnostic patrimonial, la jauge de rente passive mensuelle et le simulateur de répartition du prochain versement (priorité PEA/PEA-PME et rééquilibrage ETF/Actions). |
+| `wealthInsights.ts` | `HeroVariationHorizon`, `HeroSparklinePoint`, `HeroPeriodVariation`, `PatrimoineHealthPill`, `PassiveIncomeGoalProgress`, `EnvelopeAllocationInput`, `EnvelopeContributionSuggestion`, `EnvelopeContributionSimulationResult`, `ContributionHoldingInput`, `ContributionAllocationSuggestion`, `ContributionSimulationResult`, `computeHeroPeriodVariation`, `computePatrimoineHealthDiagnostic`, `computePassiveIncomeGoalProgress`, `simulateNextContributionAllocation`, `simulateEnvelopeContributionAllocation` | Service pur isomorphe (zéro DOM/React, zéro `any`, tri immuable `.toSorted()`) alimentant le bandeau multi-horizons et la mini-sparkline SVG de la carte Héros (`sparklinePoints` ≤ 24 pts), les 3 pastilles de diagnostic patrimonial (seuils concentration **20 % / 35 %**), la jauge de rente passive mensuelle & Capital FIRE 4 %, et les deux simulateurs de versement (multi-enveloppes au centime exact + ligne à ligne PEA/ETF). |
 | `settingsClient.ts` | `fetchServerSettings`, `saveServerSettings`, `AppSettingsData`, `SaveAppSettingsPayload` | Client navigateur vers `GET /api/settings` et `PUT /api/settings` validé par Zod : hydrate le cache local (`hydrateEnvelopeFiscalOverridesFromCache`, `saveAlertPreferences`), applique une mise à jour optimiste, lève `SettingsValidationError` sur HTTP 400 et retombe proprement sur `localStorage` en mode Démo/hors-ligne. |
 | `appAuth.ts` | `apiFetch`, `getStoredAppToken`, `storeAppToken`, `clearStoredAppToken`, `loginWithPassword`, `logoutAppSession`, `fetchAppAuthStatus` | Wrapper `fetch` authentifié. **Invariant sécurité v3.3.1** : le jeton de session est conservé exclusivement en mémoire vive (variable de module) en complément du cookie `HttpOnly` serveur ; aucune écriture dans `localStorage` ni `sessionStorage`. |
 | `googleSheets.ts` | `fetchSheetData`, `fetchMultipleSheetsData`, `forceGlobalSync`, `appendPatrimoineSnapshot`, `SHEET_GIDS` | Client Google Sheets avec cache mémoire SWR (60 s), déduplication des requêtes en vol, appel groupé `/api/sheets-batch` (et compatibilité `POST /api/sheets/batch`) et disjoncteur CSV 10 min. |
@@ -32,10 +32,65 @@ Le répertoire `src/services/` regroupe deux familles de modules strictement typ
 
 ---
 
-## 3. Signatures Publiques de `wealthInsights.ts` (v3.5.0)
+## 3. Signatures Publiques de `wealthInsights.ts` & `PortfolioTotalsContext` (v3.6.0)
 
 ```ts
 export type HeroVariationHorizon = 'LAST' | '1M' | 'YTD' | '1Y' | 'MAX';
+
+export interface HeroSparklinePoint {
+  timestamp: number;
+  dateFormatted: string;
+  valueEur: number;
+}
+
+export interface HeroPeriodVariation {
+  horizon: HeroVariationHorizon;
+  hasData: boolean;
+  referenceDateFormatted: string;
+  referenceValueEur: number;
+  deltaEur: number;
+  deltaPct: number;
+  pointsCount: number;
+  sparklinePoints: ReadonlyArray<HeroSparklinePoint>;
+}
+
+export interface PassiveIncomeGoalProgress {
+  monthlyPassiveEur: number;
+  annualPassiveEur: number;
+  targetMonthlyEur: number;
+  progressPct: number;
+  nextMilestoneEur: number;
+  monthlyDividendsEur: number;
+  monthlyCrowdfundingEur: number;
+  impliedFireCapital4PctEur: number;
+  targetFireCapital4PctEur: number;
+}
+
+export interface EnvelopeAllocationInput {
+  key: string;
+  label: string;
+  currentValueEur: number;
+  targetSharePct: number;
+  route?: string | null;
+}
+
+export interface EnvelopeContributionSuggestion {
+  key: string;
+  label: string;
+  currentSharePct: number;
+  targetSharePct: number;
+  gapPct: number;
+  suggestedAmountEur: number;
+  projectedSharePct: number;
+  rationale: string;
+  route?: string | null;
+}
+
+export interface EnvelopeContributionSimulationResult {
+  contributionEur: number;
+  totalCurrentEur: number;
+  suggestions: EnvelopeContributionSuggestion[];
+}
 
 export function computeHeroPeriodVariation(
   currentValueEur: number,
@@ -44,6 +99,12 @@ export function computeHeroPeriodVariation(
   nowTimestamp?: number
 ): HeroPeriodVariation;
 
+/**
+ * Seuils de concentration de la pastille `concentration` :
+ * - `topHoldingSharePct <= 20` -> `'optimal'`
+ * - `20 < topHoldingSharePct <= 35` -> `'attention'`
+ * - `topHoldingSharePct > 35` -> `'alerte'`
+ */
 export function computePatrimoineHealthDiagnostic(input: {
   availableRatioPct: number;
   topHoldingName?: string;
@@ -63,13 +124,22 @@ export function simulateNextContributionAllocation(input: {
   holdings: ReadonlyArray<ContributionHoldingInput>;
   targetEtfSharePct?: number;
 }): ContributionSimulationResult;
+
+export function simulateEnvelopeContributionAllocation(input: {
+  contributionEur: number;
+  envelopes: ReadonlyArray<EnvelopeAllocationInput>;
+}): EnvelopeContributionSimulationResult;
 ```
+
+### Complément `src/context/PortfolioTotalsContext.tsx` (v3.6.0)
+- L'interface `PortfolioTotals` expose désormais **`trailing12MonthsDividends: number`** (valeur par défaut `0` dans `zeroTotals`, persistée dans `PORTFOLIO_TOTALS_CACHE_KEY` avec lecture résiliente `?? 0`).
+- Calculé sur les **365 derniers jours glissants** à partir de `Actions PEA`, `Actions_CTO_PEA_PME` et `Revolut_action_data` (avec garde d'exclusion `PEA_Cassio` / `PEA_Orphee` et borne plancher `Math.max(trailing12mRaw, currentYearDividends)`).
 
 ---
 
 ## 4. Invariants de Typage, Cible `ES2023` & Sécurité
 
-1. **Zéro `any` dans les parseurs centraux et moteurs v3.4.0 / v3.5.0** : `financialParsers.ts`, `patrimoineParser.ts`, `peaJournalCore.ts`, `historyContributions.ts`, `settingsClient.ts` et `wealthInsights.ts` utilisent des types explicites (`unknown`, `SheetRow`, `PatrimoineRowInput`, `ContributionHoldingInput`) avec gardes de types.
+1. **Zéro `any` dans les parseurs centraux et moteurs v3.4.0 / v3.5.0 / v3.6.0** : `financialParsers.ts`, `patrimoineParser.ts`, `peaJournalCore.ts`, `historyContributions.ts`, `settingsClient.ts` et `wealthInsights.ts` utilisent des types explicites (`unknown`, `SheetRow`, `PatrimoineRowInput`, `ContributionHoldingInput`, `EnvelopeAllocationInput`) avec gardes de types.
 2. **Cible TypeScript `ES2023` & méthodes immuables natives (`.toSorted()` / `.toReversed()`)** : `tsconfig.json` cible `"target": "ES2023"` et `"lib": ["ES2023", "DOM", "DOM.Iterable"]`. Tous les tris et inversions sur tableaux existants utilisent `.toSorted()` et `.toReversed()` au lieu de `[...arr].sort()` / `arr.slice().reverse()` (`geminiClient.ts`, `historyContributions.ts`, `peaJournalCore.ts`, `revolutParser.ts`, `wealthInsights.ts`) afin de garantir `0` alerte `js/copying-array-methods` au scan `modern-web-guidance`.
 3. **Compatibilité Node.js / Dockerfile** : Le répertoire `src/services/` (ainsi que `src/data/` et `src/config/`) est copié dans l'image Docker de production car le backend Express l'importe directement. Aucun appel direct à `window` au top-level n'y est toléré.
 4. **Protection XSS du jeton de session** : `storeAppToken` dans `appAuth.ts` stocke uniquement le jeton en mémoire vive (`inMemoryAppToken`) et nettoie proactivement toute ancienne clé `findash_auth_token` dans `localStorage` / `sessionStorage`.

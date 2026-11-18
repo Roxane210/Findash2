@@ -43,8 +43,10 @@ import {
   computeHeroPeriodVariation,
   computePassiveIncomeGoalProgress,
   computePatrimoineHealthDiagnostic,
+  simulateEnvelopeContributionAllocation,
   simulateNextContributionAllocation,
   type ContributionHoldingInput,
+  type EnvelopeAllocationInput,
 } from '../src/services/wealthInsights';
 import { parseRequestSchema, updateSettingsBodySchema } from '../server/schemas';
 import { DEFAULT_APP_SETTINGS, getAppSettings, updateAppSettings } from '../server/settingsStore';
@@ -651,9 +653,9 @@ describe('Invariants comptables FinDash v3.4.0', () => {
   });
 });
 
-describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts — FinDash v3.5.0)', () => {
-  describe('computeHeroPeriodVariation (multi-horizons LAST, 1M, YTD, 1Y, MAX)', () => {
-    it('retourne hasData === false lorsque l’historique est vide, invalide ou currentValueEur non fini', () => {
+describe('Insights patrimoniaux & Simulateurs de versement (wealthInsights.ts — FinDash v3.6.0)', () => {
+  describe('computeHeroPeriodVariation (multi-horizons LAST, 1M, YTD, 1Y, MAX & sparkline)', () => {
+    it('retourne hasData === false et sparklinePoints: [] lorsque l’historique est vide, invalide ou currentValueEur non fini', () => {
       const empty = computeHeroPeriodVariation(125000, [], 'LAST');
       assert.deepEqual(empty, {
         horizon: 'LAST',
@@ -663,6 +665,7 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
         deltaEur: 0,
         deltaPct: 0,
         pointsCount: 0,
+        sparklinePoints: [],
       });
 
       const invalidRows: Array<Record<string, unknown>> = [
@@ -675,6 +678,7 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(invalidRes.hasData, false);
       assert.equal(invalidRes.pointsCount, 0);
       assert.equal(invalidRes.referenceDateFormatted, '—');
+      assert.deepEqual(invalidRes.sparklinePoints, []);
 
       const nanCurrent = computeHeroPeriodVariation(
         Number.NaN,
@@ -682,9 +686,10 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
         'MAX'
       );
       assert.equal(nanCurrent.hasData, false);
+      assert.deepEqual(nanCurrent.sparklinePoints, []);
     });
 
-    it('calcule les variations sur LAST, 1M, YTD, 1Y et MAX à partir d’un historique non trié sans le muter', () => {
+    it('calcule les variations et sparklinePoints sur LAST, 1M, YTD, 1Y et MAX à partir d’un historique non trié sans le muter', () => {
       const nowTimestamp = Date.UTC(2026, 5, 15, 12, 0, 0); // 15 juin 2026 UTC
       const historyRaw: Array<Record<string, unknown>> = [
         { Date: '15/06/2025', 'Total Patrimoine': '100 000,00 €' },
@@ -702,6 +707,9 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(last.deltaEur, 2500);
       assert.equal(last.deltaPct, 2.04);
       assert.ok(last.referenceDateFormatted.includes('2026'));
+      assert.equal(last.sparklinePoints.length, 2);
+      assert.equal(last.sparklinePoints[0].valueEur, 122500);
+      assert.equal(last.sparklinePoints[last.sparklinePoints.length - 1].valueEur, 125000);
 
       const oneMonth = computeHeroPeriodVariation(125000, historyRaw, '1M', nowTimestamp);
       assert.equal(oneMonth.hasData, true);
@@ -727,6 +735,40 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(max.deltaEur, 45000);
       assert.equal(max.deltaPct, 56.25);
       assert.ok(max.referenceDateFormatted.includes('2024'));
+      assert.equal(max.sparklinePoints.length, 7);
+      assert.ok(max.sparklinePoints.length <= 24);
+      assert.equal(max.sparklinePoints[0].valueEur, 80000);
+      assert.equal(max.sparklinePoints[max.sparklinePoints.length - 1].valueEur, 125000);
+      for (let i = 1; i < max.sparklinePoints.length; i += 1) {
+        assert.ok(max.sparklinePoints[i].timestamp >= max.sparklinePoints[i - 1].timestamp);
+      }
+
+      // Série longue (> 24 relevés) -> plafonnement représentatif à <= 24 points, ordre chronologique & extrémités conservées
+      const longHistory: Array<Record<string, unknown>> = Array.from({ length: 40 }, (_, index) => {
+        const ts = Date.UTC(2023, 0, 1 + index * 20, 12, 0, 0);
+        const d = new Date(ts);
+        const dd = String(d.getUTCDate()).padStart(2, '0');
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const yyyy = d.getUTCFullYear();
+        return {
+          Date: `${dd}/${mm}/${yyyy}`,
+          'Total Patrimoine': `${60000 + index * 1000}`,
+        };
+      });
+      const longMax = computeHeroPeriodVariation(
+        130000,
+        longHistory,
+        'MAX',
+        Date.UTC(2026, 6, 1, 12, 0, 0)
+      );
+      assert.equal(longMax.hasData, true);
+      assert.equal(longMax.pointsCount, 40);
+      assert.ok(longMax.sparklinePoints.length <= 24);
+      assert.equal(longMax.sparklinePoints[0].valueEur, 60000);
+      assert.equal(longMax.sparklinePoints[longMax.sparklinePoints.length - 1].valueEur, 130000);
+      for (let i = 1; i < longMax.sparklinePoints.length; i += 1) {
+        assert.ok(longMax.sparklinePoints[i].timestamp >= longMax.sparklinePoints[i - 1].timestamp);
+      }
 
       // YTD sans relevé dans l'année courante -> repli sur le dernier relevé de l'année précédente
       const ytdFallbackNextYear = computeHeroPeriodVariation(
@@ -744,8 +786,8 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
     });
   });
 
-  describe('computePatrimoineHealthDiagnostic (pastilles liquidité, concentration, fiscal)', () => {
-    it('retourne 3 pastilles en statut optimal lorsque tous les seuils sont sains', () => {
+  describe('computePatrimoineHealthDiagnostic (pastilles liquidité, concentration 20 % / 35 %, fiscal)', () => {
+    it('retourne 3 pastilles en statut optimal lorsque tous les seuils sont sains (concentration <= 20 %)', () => {
       const pills = computePatrimoineHealthDiagnostic({
         availableRatioPct: 28,
         topHoldingName: 'MSCI World',
@@ -763,13 +805,14 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(pills[1].status, 'optimal');
       assert.equal(pills[2].status, 'optimal');
       assert.ok(pills[1].summary.includes('MSCI World'));
+      assert.ok(pills[1].summary.includes('20 %'));
     });
 
-    it('passe en statut attention sur disponibilité modérée, retards crowdfunding (> 0), concentration ou part PEA intermédiaire', () => {
+    it('passe en statut attention sur disponibilité modérée, retards crowdfunding (> 0), concentration (20 % < x <= 35 %) ou part PEA intermédiaire', () => {
       const attentionWithOverdue = computePatrimoineHealthDiagnostic({
         availableRatioPct: 24,
         topHoldingName: 'Air Liquide',
-        topHoldingSharePct: 32,
+        topHoldingSharePct: 24,
         peaShareOfEquitiesPct: 48,
         overdueCrowdfundingCount: 2,
       });
@@ -778,7 +821,17 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(attentionWithOverdue[0].status, 'attention');
       assert.ok(attentionWithOverdue[0].summary.includes('2 projets crowdfunding en retard'));
       assert.equal(attentionWithOverdue[1].status, 'attention');
+      assert.ok(attentionWithOverdue[1].summary.includes('20 %'));
       assert.equal(attentionWithOverdue[2].status, 'attention');
+
+      const attentionUpperBoundConcentration = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 25,
+        topHoldingName: 'LVMH',
+        topHoldingSharePct: 35,
+        peaShareOfEquitiesPct: 70,
+        overdueCrowdfundingCount: 0,
+      });
+      assert.equal(attentionUpperBoundConcentration[1].status, 'attention');
 
       const attentionLiquidityOnly = computePatrimoineHealthDiagnostic({
         availableRatioPct: 15,
@@ -791,7 +844,17 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(attentionLiquidityOnly[2].status, 'optimal');
     });
 
-    it('passe en alerte sur poche liquide < 10 %, concentration > 45 %, part PEA < 35 % ou retards crowdfunding >= 3', () => {
+    it('passe en alerte sur poche liquide < 10 %, concentration > 35 %, part PEA < 35 % ou retards crowdfunding >= 3', () => {
+      const alerteAt40Pct = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 25,
+        topHoldingName: 'SCPI Euro',
+        topHoldingSharePct: 40,
+        peaShareOfEquitiesPct: 70,
+        overdueCrowdfundingCount: 0,
+      });
+      assert.equal(alerteAt40Pct[1].status, 'alerte');
+      assert.ok(alerteAt40Pct[1].summary.includes('35 %'));
+
       const alertePills = computePatrimoineHealthDiagnostic({
         availableRatioPct: 8.5,
         topHoldingName: 'Résidence Principale',
@@ -815,8 +878,8 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
     });
   });
 
-  describe('computePassiveIncomeGoalProgress (rente mensuelle lissée & paliers)', () => {
-    it('calcule la rente mensuelle lissée, la progression (%) et le prochain palier', () => {
+  describe('computePassiveIncomeGoalProgress (rente mensuelle lissée, décomposition & règle FIRE 4 %)', () => {
+    it('calcule la rente mensuelle lissée, la décomposition, le capital FIRE 4 %, la progression (%) et le prochain palier', () => {
       const progress = computePassiveIncomeGoalProgress({
         annualDividendsEur: 1800,
         annualCrowdfundingInterestEur: 600,
@@ -825,9 +888,23 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
 
       assert.equal(progress.annualPassiveEur, 2400);
       assert.equal(progress.monthlyPassiveEur, 200);
+      assert.equal(progress.monthlyDividendsEur, 150);
+      assert.equal(progress.monthlyCrowdfundingEur, 50);
       assert.equal(progress.targetMonthlyEur, 500);
       assert.equal(progress.progressPct, 40);
       assert.equal(progress.nextMilestoneEur, 250);
+      assert.equal(progress.impliedFireCapital4PctEur, 60000);
+      assert.equal(progress.targetFireCapital4PctEur, 150000);
+
+      const decimalMonthly = computePassiveIncomeGoalProgress({
+        annualDividendsEur: 1000,
+        annualCrowdfundingInterestEur: 500,
+        targetMonthlyEur: 750,
+      });
+      assert.equal(decimalMonthly.monthlyDividendsEur, 83.33);
+      assert.equal(decimalMonthly.monthlyCrowdfundingEur, 41.67);
+      assert.equal(decimalMonthly.impliedFireCapital4PctEur, 37500);
+      assert.equal(decimalMonthly.targetFireCapital4PctEur, 225000);
 
       const reached = computePassiveIncomeGoalProgress({
         annualDividendsEur: 9000,
@@ -836,8 +913,12 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       });
       assert.equal(reached.annualPassiveEur, 12000);
       assert.equal(reached.monthlyPassiveEur, 1000);
+      assert.equal(reached.monthlyDividendsEur, 750);
+      assert.equal(reached.monthlyCrowdfundingEur, 250);
       assert.equal(reached.progressPct, 100);
       assert.equal(reached.nextMilestoneEur, 1500);
+      assert.equal(reached.impliedFireCapital4PctEur, 300000);
+      assert.equal(reached.targetFireCapital4PctEur, 150000);
 
       const highIncome = computePassiveIncomeGoalProgress({
         annualDividendsEur: 126000,
@@ -845,7 +926,11 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
         targetMonthlyEur: 10000,
       });
       assert.equal(highIncome.monthlyPassiveEur, 10500);
+      assert.equal(highIncome.monthlyDividendsEur, 10500);
+      assert.equal(highIncome.monthlyCrowdfundingEur, 0);
       assert.equal(highIncome.nextMilestoneEur, 11000);
+      assert.equal(highIncome.impliedFireCapital4PctEur, 3150000);
+      assert.equal(highIncome.targetFireCapital4PctEur, 3000000);
 
       const sanitized = computePassiveIncomeGoalProgress({
         annualDividendsEur: -100,
@@ -854,9 +939,13 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       });
       assert.equal(sanitized.annualPassiveEur, 0);
       assert.equal(sanitized.monthlyPassiveEur, 0);
+      assert.equal(sanitized.monthlyDividendsEur, 0);
+      assert.equal(sanitized.monthlyCrowdfundingEur, 0);
       assert.equal(sanitized.targetMonthlyEur, 500);
       assert.equal(sanitized.progressPct, 0);
       assert.equal(sanitized.nextMilestoneEur, 50);
+      assert.equal(sanitized.impliedFireCapital4PctEur, 0);
+      assert.equal(sanitized.targetFireCapital4PctEur, 150000);
     });
   });
 
@@ -960,6 +1049,142 @@ describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts —
       assert.equal(emptyHoldings.currentEtfSharePct, 0);
       assert.equal(emptyHoldings.projectedEtfSharePct, 0);
       assert.deepEqual(emptyHoldings.suggestions, []);
+    });
+  });
+
+  describe('simulateEnvelopeContributionAllocation (répartition multi-enveloppes au centime exact)', () => {
+    const sampleEnvelopes: EnvelopeAllocationInput[] = [
+      {
+        key: 'bourse',
+        label: 'Bourse & PEA',
+        currentValueEur: 20000,
+        targetSharePct: 50,
+        route: '/actions-globales#simulateur-versement',
+      },
+      {
+        key: 'immobilier',
+        label: 'Immobilier',
+        currentValueEur: 40000,
+        targetSharePct: 20,
+        route: null,
+      },
+      {
+        key: 'epargne',
+        label: 'Épargne & Cash',
+        currentValueEur: 28000,
+        targetSharePct: 15,
+        route: null,
+      },
+      {
+        key: 'crowdfunding',
+        label: 'Crowdfunding',
+        currentValueEur: 6000,
+        targetSharePct: 10,
+        route: '/crowdfunding',
+      },
+      {
+        key: 'crypto',
+        label: 'Cryptos',
+        currentValueEur: 6000,
+        targetSharePct: 5,
+        route: '/crypto',
+      },
+    ];
+
+    it('priorise exclusivement les poches sous-pondérées par rapport à targetSharePct', () => {
+      const sim = simulateEnvelopeContributionAllocation({
+        contributionEur: 2000,
+        envelopes: sampleEnvelopes,
+      });
+
+      assert.equal(sim.contributionEur, 2000);
+      assert.equal(sim.totalCurrentEur, 100000);
+      assert.equal(sim.suggestions.length, 5);
+
+      const byKey = new Map(sim.suggestions.map((s) => [s.key, s]));
+      const bourse = byKey.get('bourse');
+      const crowdfunding = byKey.get('crowdfunding');
+      const immo = byKey.get('immobilier');
+      const epargne = byKey.get('epargne');
+      const crypto = byKey.get('crypto');
+
+      assert.ok(bourse && crowdfunding && immo && epargne && crypto);
+      assert.equal(bourse.gapPct, -30);
+      assert.equal(crowdfunding.gapPct, -4);
+      assert.ok(bourse.suggestedAmountEur > crowdfunding.suggestedAmountEur);
+      assert.ok(crowdfunding.suggestedAmountEur > 0);
+      // Les poches déjà sur-pondérées (Immobilier 40% vs 20%, Épargne 28% vs 15%, Crypto 6% vs 5%) reçoivent 0 €
+      assert.equal(immo.suggestedAmountEur, 0);
+      assert.equal(epargne.suggestedAmountEur, 0);
+      assert.equal(crypto.suggestedAmountEur, 0);
+      assert.equal(bourse.route, '/actions-globales#simulateur-versement');
+
+      const totalCents = sim.suggestions.reduce(
+        (sum, s) => sum + Math.round(s.suggestedAmountEur * 100),
+        0
+      );
+      assert.equal(totalCents, 200000);
+    });
+
+    it('conserve exactement contributionEur au centime près même sur un montant décimal (1234.57 €)', () => {
+      const decimalSim = simulateEnvelopeContributionAllocation({
+        contributionEur: 1234.57,
+        envelopes: sampleEnvelopes,
+      });
+
+      assert.equal(decimalSim.contributionEur, 1234.57);
+      const exactCents = decimalSim.suggestions.reduce(
+        (sum, s) => sum + Math.round(s.suggestedAmountEur * 100),
+        0
+      );
+      assert.equal(exactCents, 123457);
+
+      // Cas symétrique avec parts égales non divisibles par 3 (1234.57 / 3)
+      const equalZeroStart = simulateEnvelopeContributionAllocation({
+        contributionEur: 1234.57,
+        envelopes: [
+          { key: 'a', label: 'Enveloppe A', currentValueEur: 0, targetSharePct: 33.3 },
+          { key: 'b', label: 'Enveloppe B', currentValueEur: 0, targetSharePct: 33.3 },
+          { key: 'c', label: 'Enveloppe C', currentValueEur: 0, targetSharePct: 33.3 },
+        ],
+      });
+      const equalCents = equalZeroStart.suggestions.reduce(
+        (sum, s) => sum + Math.round(s.suggestedAmountEur * 100),
+        0
+      );
+      assert.equal(equalCents, 123457);
+    });
+
+    it('gère proprement les cas limites (contributionEur: 0, montant négatif/NaN, enveloppes vides)', () => {
+      const zeroContribution = simulateEnvelopeContributionAllocation({
+        contributionEur: 0,
+        envelopes: sampleEnvelopes,
+      });
+      assert.equal(zeroContribution.contributionEur, 0);
+      assert.equal(zeroContribution.totalCurrentEur, 100000);
+      assert.equal(zeroContribution.suggestions.length, 5);
+      for (const s of zeroContribution.suggestions) {
+        assert.equal(s.suggestedAmountEur, 0);
+        assert.equal(s.projectedSharePct, s.currentSharePct);
+      }
+
+      const invalidContribution = simulateEnvelopeContributionAllocation({
+        contributionEur: -500,
+        envelopes: sampleEnvelopes,
+      });
+      assert.equal(invalidContribution.contributionEur, 0);
+      assert.equal(
+        invalidContribution.suggestions.reduce((sum, s) => sum + s.suggestedAmountEur, 0),
+        0
+      );
+
+      const emptyEnvelopes = simulateEnvelopeContributionAllocation({
+        contributionEur: 1000,
+        envelopes: [],
+      });
+      assert.equal(emptyEnvelopes.contributionEur, 1000);
+      assert.equal(emptyEnvelopes.totalCurrentEur, 0);
+      assert.deepEqual(emptyEnvelopes.suggestions, []);
     });
   });
 });

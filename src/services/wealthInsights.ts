@@ -2,6 +2,12 @@ import { parseFinancialDate, parseNumericString } from './financialParsers';
 
 export type HeroVariationHorizon = 'LAST' | '1M' | 'YTD' | '1Y' | 'MAX';
 
+export interface HeroSparklinePoint {
+  timestamp: number;
+  dateFormatted: string;
+  valueEur: number;
+}
+
 export interface HeroPeriodVariation {
   horizon: HeroVariationHorizon;
   hasData: boolean;
@@ -10,6 +16,7 @@ export interface HeroPeriodVariation {
   deltaEur: number;
   deltaPct: number;
   pointsCount: number;
+  sparklinePoints: ReadonlyArray<HeroSparklinePoint>;
 }
 
 export interface PatrimoineHealthPill {
@@ -26,6 +33,36 @@ export interface PassiveIncomeGoalProgress {
   targetMonthlyEur: number;
   progressPct: number;
   nextMilestoneEur: number;
+  monthlyDividendsEur: number;
+  monthlyCrowdfundingEur: number;
+  impliedFireCapital4PctEur: number;
+  targetFireCapital4PctEur: number;
+}
+
+export interface EnvelopeAllocationInput {
+  key: string;
+  label: string;
+  currentValueEur: number;
+  targetSharePct: number;
+  route?: string | null;
+}
+
+export interface EnvelopeContributionSuggestion {
+  key: string;
+  label: string;
+  currentSharePct: number;
+  targetSharePct: number;
+  gapPct: number;
+  suggestedAmountEur: number;
+  projectedSharePct: number;
+  rationale: string;
+  route?: string | null;
+}
+
+export interface EnvelopeContributionSimulationResult {
+  contributionEur: number;
+  totalCurrentEur: number;
+  suggestions: EnvelopeContributionSuggestion[];
 }
 
 export interface ContributionAllocationSuggestion {
@@ -179,6 +216,59 @@ function findClosestPoint(
   return best;
 }
 
+const MAX_SPARKLINE_POINTS = 24;
+
+function downsampleSparklinePoints(
+  points: ReadonlyArray<HeroSparklinePoint>,
+  maxPoints: number = MAX_SPARKLINE_POINTS
+): HeroSparklinePoint[] {
+  if (points.length <= maxPoints || maxPoints < 2) {
+    return [...points];
+  }
+  const sampled: HeroSparklinePoint[] = [];
+  const lastIndex = points.length - 1;
+  for (let i = 0; i < maxPoints; i += 1) {
+    const idx = i === maxPoints - 1 ? lastIndex : Math.round((i * lastIndex) / (maxPoints - 1));
+    sampled.push(points[idx]);
+  }
+  return sampled;
+}
+
+function buildHeroSparklinePoints(
+  sortedPoints: ReadonlyArray<ParsedHistorySnapshot>,
+  referencePoint: ParsedHistorySnapshot,
+  currentValueEur: number,
+  nowTimestamp: number
+): HeroSparklinePoint[] {
+  const refIndex = sortedPoints.indexOf(referencePoint);
+  const sliceStart = refIndex >= 0 ? refIndex : 0;
+  const periodSnapshots = sortedPoints.slice(sliceStart);
+
+  const series: HeroSparklinePoint[] = periodSnapshots.map((point) => ({
+    timestamp: point.timestamp,
+    dateFormatted: formatDateFrUtc(point.timestamp),
+    valueEur: round2(point.value),
+  }));
+
+  const roundedCurrent = round2(currentValueEur);
+  const lastPoint = series[series.length - 1];
+  const currentPointTimestamp = lastPoint ? Math.max(nowTimestamp, lastPoint.timestamp) : nowTimestamp;
+
+  if (
+    !lastPoint ||
+    lastPoint.timestamp !== currentPointTimestamp ||
+    lastPoint.valueEur !== roundedCurrent
+  ) {
+    series.push({
+      timestamp: currentPointTimestamp,
+      dateFormatted: formatDateFrUtc(currentPointTimestamp),
+      valueEur: roundedCurrent,
+    });
+  }
+
+  return downsampleSparklinePoints(series, MAX_SPARKLINE_POINTS);
+}
+
 /**
  * Calcule la variation du patrimoine net entre la valeur actuelle et un point de référence historique
  * selon l'horizon choisi (`LAST`, `1M`, `YTD`, `1Y`, `MAX`).
@@ -198,6 +288,7 @@ export function computeHeroPeriodVariation(
       deltaEur: 0,
       deltaPct: 0,
       pointsCount: 0,
+      sparklinePoints: [],
     };
   }
 
@@ -211,6 +302,7 @@ export function computeHeroPeriodVariation(
       deltaEur: 0,
       deltaPct: 0,
       pointsCount: 0,
+      sparklinePoints: [],
     };
   }
 
@@ -251,6 +343,12 @@ export function computeHeroPeriodVariation(
     referencePoint.value > 0
       ? round2(((currentValueEur - referencePoint.value) / referencePoint.value) * 100)
       : 0;
+  const sparklinePoints = buildHeroSparklinePoints(
+    sortedPoints,
+    referencePoint,
+    currentValueEur,
+    now
+  );
 
   return {
     horizon,
@@ -260,6 +358,7 @@ export function computeHeroPeriodVariation(
     deltaEur,
     deltaPct,
     pointsCount: sortedPoints.length,
+    sparklinePoints,
   };
 }
 
@@ -303,18 +402,18 @@ export function computePatrimoineHealthDiagnostic(input: {
   const topShare = clampPct(input.topHoldingSharePct);
   const topName = input.topHoldingName?.trim() || 'la 1re ligne';
   let concentrationStatus: PatrimoineHealthPill['status'] = 'optimal';
-  if (topShare > 45) {
+  if (topShare > 35) {
     concentrationStatus = 'alerte';
-  } else if (topShare > 25) {
+  } else if (topShare > 20) {
     concentrationStatus = 'attention';
   }
 
   const concentrationSummary =
     concentrationStatus === 'alerte'
-      ? `Forte concentration sur ${topName} (${formatPctFr(topShare)} > 45 % du patrimoine brut).`
+      ? `Forte concentration sur ${topName} (${formatPctFr(topShare)} > 35 % du patrimoine brut).`
       : concentrationStatus === 'attention'
-      ? `Poids significatif de ${topName} (${formatPctFr(topShare)}), à diluer avec vos prochains apports.`
-      : `Répartition équilibrée : ${topName} reste contenue sous le seuil de 25 %.`;
+      ? `Concentration à surveiller : ${topName} dépasse le seuil de 20 % (${formatPctFr(topShare)}), à diluer avec vos prochains apports.`
+      : `Répartition équilibrée : ${topName} reste contenue sous le seuil de 20 %.`;
 
   const peaShare = clampPct(input.peaShareOfEquitiesPct);
   let fiscalStatus: PatrimoineHealthPill['status'] = 'optimal';
@@ -364,16 +463,20 @@ export function computePassiveIncomeGoalProgress(input: {
   annualCrowdfundingInterestEur: number;
   targetMonthlyEur: number;
 }): PassiveIncomeGoalProgress {
-  const annualDividends = finiteNonNegative(input.annualDividendsEur);
-  const annualCrowdfunding = finiteNonNegative(input.annualCrowdfundingInterestEur);
-  const annualPassiveEur = round2(annualDividends + annualCrowdfunding);
+  const safeDividends = finiteNonNegative(input.annualDividendsEur);
+  const safeCrowdfunding = finiteNonNegative(input.annualCrowdfundingInterestEur);
+  const annualPassiveEur = round2(safeDividends + safeCrowdfunding);
   const monthlyPassiveEur = round2(annualPassiveEur / 12);
-  const targetMonthlyEur =
+  const monthlyDividendsEur = round2(safeDividends / 12);
+  const monthlyCrowdfundingEur = round2(safeCrowdfunding / 12);
+  const safeTarget =
     Number.isFinite(input.targetMonthlyEur) && input.targetMonthlyEur > 0
       ? round2(input.targetMonthlyEur)
       : 500;
 
-  const progressPct = round2(Math.min(100, Math.max(0, (monthlyPassiveEur / targetMonthlyEur) * 100)));
+  const progressPct = round2(Math.min(100, Math.max(0, (monthlyPassiveEur / safeTarget) * 100)));
+  const impliedFireCapital4PctEur = round2(annualPassiveEur / 0.04);
+  const targetFireCapital4PctEur = round2((safeTarget * 12) / 0.04);
 
   const predefinedNext = PASSIVE_INCOME_MILESTONES.find((m) => m > monthlyPassiveEur);
   const nextMilestoneEur =
@@ -384,9 +487,13 @@ export function computePassiveIncomeGoalProgress(input: {
   return {
     monthlyPassiveEur,
     annualPassiveEur,
-    targetMonthlyEur,
+    targetMonthlyEur: safeTarget,
     progressPct,
     nextMilestoneEur,
+    monthlyDividendsEur,
+    monthlyCrowdfundingEur,
+    impliedFireCapital4PctEur,
+    targetFireCapital4PctEur,
   };
 }
 
@@ -588,6 +695,207 @@ export function simulateNextContributionAllocation(input: {
     currentEtfSharePct,
     targetEtfSharePct,
     projectedEtfSharePct,
+    suggestions,
+  };
+}
+
+interface SanitizedEnvelopeAllocation {
+  index: number;
+  key: string;
+  label: string;
+  currentValueEur: number;
+  targetSharePct: number;
+  normalizedWeight: number;
+  currentSharePct: number;
+  gapPct: number;
+  route: string | null;
+}
+
+function buildEnvelopeRationale(
+  label: string,
+  currentSharePct: number,
+  targetSharePct: number,
+  suggestedAmountEur: number,
+  contributionEur: number
+): string {
+  const currentStr = formatPctFr(currentSharePct);
+  const targetStr = formatPctFr(targetSharePct);
+
+  if (contributionEur <= 0) {
+    return `Saisissez un apport > 0 € pour calculer la part recommandée vers ${label}.`;
+  }
+  if (suggestedAmountEur > 0) {
+    if (currentSharePct < targetSharePct) {
+      return `Sous-pondérée (${currentStr} vs cible ${targetStr}) : versement prioritaire pour réduire l'écart.`;
+    }
+    return `Répartition vers ${label} (${currentStr} vs cible ${targetStr}) pour maintenir l'équilibre cible.`;
+  }
+  if (currentSharePct > targetSharePct) {
+    return `Au-dessus de la cible (${currentStr} vs ${targetStr}) : l'apport sur les autres enveloppes dilue l'écart.`;
+  }
+  return `Enveloppe à l'équilibre (${currentStr} vs cible ${targetStr}) : priorité donnée aux poches sous-pondérées.`;
+}
+
+function distributeCentsByWeights(
+  totalCents: number,
+  weights: ReadonlyArray<number>,
+  envelopes: ReadonlyArray<SanitizedEnvelopeAllocation>
+): number[] {
+  const allocatedCents = new Array<number>(envelopes.length).fill(0);
+  if (totalCents <= 0 || envelopes.length === 0) {
+    return allocatedCents;
+  }
+
+  const weightSum = weights.reduce((sum, w) => sum + w, 0);
+  if (weightSum <= 0) {
+    return allocatedCents;
+  }
+
+  const remainders: Array<{
+    index: number;
+    remainder: number;
+    underweightGap: number;
+    weight: number;
+  }> = [];
+  let assignedFloorCents = 0;
+
+  for (let i = 0; i < envelopes.length; i += 1) {
+    const w = weights[i];
+    if (w <= 0) continue;
+    const exactCents = (totalCents * w) / weightSum;
+    const floorCents = Math.floor(exactCents);
+    allocatedCents[i] = floorCents;
+    assignedFloorCents += floorCents;
+    remainders.push({
+      index: i,
+      remainder: exactCents - floorCents,
+      underweightGap: envelopes[i].targetSharePct - envelopes[i].currentSharePct,
+      weight: w,
+    });
+  }
+
+  const residualCents = totalCents - assignedFloorCents;
+  if (residualCents > 0 && remainders.length > 0) {
+    const rankedForResidual = remainders.toSorted(
+      (a, b) =>
+        b.remainder - a.remainder ||
+        b.underweightGap - a.underweightGap ||
+        b.weight - a.weight ||
+        a.index - b.index
+    );
+    for (let k = 0; k < residualCents; k += 1) {
+      const recipient = rankedForResidual[k % rankedForResidual.length];
+      allocatedCents[recipient.index] += 1;
+    }
+  }
+
+  return allocatedCents;
+}
+
+/**
+ * Simule la répartition d'un apport entre enveloppes patrimoniales (PEA, CTO, Crypto,
+ * Crowdfunding, Liquidités…) au centime exact vers les enveloppes les plus sous-pondérées.
+ * `gapPct` représente `round1(currentSharePct - targetSharePct)` (négatif = sous-pondéré).
+ */
+export function simulateEnvelopeContributionAllocation(input: {
+  contributionEur: number;
+  envelopes: ReadonlyArray<EnvelopeAllocationInput>;
+}): EnvelopeContributionSimulationResult {
+  const contributionEur = finiteNonNegative(round2(input.contributionEur));
+  const rawEnvelopes = (input.envelopes || []).filter(
+    (env): env is EnvelopeAllocationInput =>
+      Boolean(env && (env.key?.trim() || env.label?.trim()))
+  );
+
+  if (rawEnvelopes.length === 0) {
+    return {
+      contributionEur,
+      totalCurrentEur: 0,
+      suggestions: [],
+    };
+  }
+
+  const rawTotalCurrent = rawEnvelopes.reduce(
+    (sum, env) => sum + finiteNonNegative(env.currentValueEur),
+    0
+  );
+  const totalCurrentEur = round2(rawTotalCurrent);
+
+  const clampedTargets = rawEnvelopes.map((env) => clampPct(env.targetSharePct));
+  const targetSum = clampedTargets.reduce((sum, pct) => sum + pct, 0);
+
+  const envelopes: SanitizedEnvelopeAllocation[] = rawEnvelopes.map((env, index) => {
+    const safeVal = finiteNonNegative(env.currentValueEur);
+    const safeTarget = clampedTargets[index];
+    const normalizedWeight =
+      targetSum > 0 ? safeTarget / targetSum : 1 / rawEnvelopes.length;
+    const currentSharePct =
+      rawTotalCurrent > 0 ? round1((safeVal / rawTotalCurrent) * 100) : 0;
+    const gapPct = round1(currentSharePct - safeTarget);
+
+    return {
+      index,
+      key: env.key.trim() || `env-${index}`,
+      label: env.label.trim() || env.key.trim() || `Enveloppe ${index + 1}`,
+      currentValueEur: safeVal,
+      targetSharePct: round1(safeTarget),
+      normalizedWeight,
+      currentSharePct,
+      gapPct,
+      route: env.route ?? null,
+    };
+  });
+
+  const newTotalEur = rawTotalCurrent + contributionEur;
+  const totalCents = Math.round(contributionEur * 100);
+  const rawDeficits = envelopes.map((env) =>
+    Math.max(0, env.normalizedWeight * newTotalEur - env.currentValueEur)
+  );
+  const totalDeficit = rawDeficits.reduce((sum, d) => sum + d, 0);
+  const weights =
+    totalDeficit > 0
+      ? rawDeficits
+      : envelopes.map((env) => env.normalizedWeight);
+
+  const allocatedCents = distributeCentsByWeights(totalCents, weights, envelopes);
+
+  const suggestions: EnvelopeContributionSuggestion[] = envelopes
+    .map((env, idx) => {
+      const suggestedAmountEur = Math.round(allocatedCents[idx]) / 100;
+      const projectedValueEur = env.currentValueEur + suggestedAmountEur;
+      const projectedSharePct =
+        newTotalEur > 0
+          ? round1((projectedValueEur / newTotalEur) * 100)
+          : env.currentSharePct;
+
+      return {
+        key: env.key,
+        label: env.label,
+        currentSharePct: env.currentSharePct,
+        targetSharePct: env.targetSharePct,
+        gapPct: env.gapPct,
+        suggestedAmountEur,
+        projectedSharePct,
+        rationale: buildEnvelopeRationale(
+          env.label,
+          env.currentSharePct,
+          env.targetSharePct,
+          suggestedAmountEur,
+          contributionEur
+        ),
+        route: env.route,
+      };
+    })
+    .toSorted(
+      (a, b) =>
+        b.suggestedAmountEur - a.suggestedAmountEur ||
+        a.gapPct - b.gapPct ||
+        a.label.localeCompare(b.label, 'fr')
+    );
+
+  return {
+    contributionEur,
+    totalCurrentEur,
     suggestions,
   };
 }

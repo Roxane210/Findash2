@@ -17,6 +17,8 @@ import {
   Maximize2,
   Minimize2,
   RefreshCw,
+  Save,
+  Calculator,
 } from 'lucide-react';
 import { usePortfolioTotals, GlobalSearchItem } from '../context/PortfolioTotalsContext';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
@@ -28,7 +30,14 @@ interface CommandPaletteProps {
   onClose: () => void;
 }
 
-type QuickActionIcon = 'tax' | 'privacy' | 'theme' | 'density' | 'sync';
+type QuickActionIcon =
+  | 'tax'
+  | 'privacy'
+  | 'theme'
+  | 'density'
+  | 'sync'
+  | 'snapshot'
+  | 'simulator';
 
 interface QuickActionEntry {
   kind: 'action';
@@ -140,6 +149,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
           }
         },
       },
+      {
+        kind: 'action',
+        id: 'action-snapshot-patrimoine',
+        title: 'Figer le patrimoine (Enregistrer un relevé daté)',
+        subtitle: "Capturer l'état actuel du patrimoine dans l'onglet Historique",
+        keywords: 'action rapide figer patrimoine snapshot releve historique sauvegarder',
+        badge: 'Relevé',
+        icon: 'snapshot',
+        run: () => navigate('/?snapshot=1'),
+      },
+      {
+        kind: 'action',
+        id: 'action-simulate-contribution',
+        title: 'Simuler mon prochain versement (Allocation & PEA)',
+        subtitle: 'Répartir votre prochain apport entre ETF, actions et enveloppes PEA',
+        keywords: 'action rapide simuler simulation versement apport allocation etf pea outil',
+        badge: 'Outil',
+        icon: 'simulator',
+        run: () => navigate('/actions-globales#simulateur-versement'),
+      },
     ],
     [
       taxMode,
@@ -152,6 +181,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
       setDensity,
       isSyncing,
       forceSyncAll,
+      navigate,
     ]
   );
 
@@ -313,6 +343,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ isOpen, onClose 
             aria-hidden="true"
           />
         );
+      case 'snapshot':
+        return <Save className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />;
+      case 'simulator':
+        return <Calculator className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />;
     }
   };
 

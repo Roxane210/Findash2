@@ -1,4 +1,4 @@
 /**
  * Version applicative centralisée (source unique pour l'UI et le serveur).
  */
-export const APP_VERSION = '3.5.0';
+export const APP_VERSION = '3.6.0';

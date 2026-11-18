@@ -1,18 +1,16 @@
-# FinDash (Appli-Patrimoine) — v3.5.0
+# FinDash (Appli-Patrimoine) — v3.6.0
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), conçue pour consolider, analyser, simuler la fiscalité et archiver en temps réel l'ensemble d'un patrimoine financier multi-comptes à partir d'un classeur maître **Google Sheets** 100 % confidentiel (**16 références d'onglets**).
 
-### ✨ Nouveautés v3.5.0 — Google Stitch Design System, ES2023 & UX Patrimoniale
+### ✨ Nouveautés v3.6.0 — Complétion des 5 Piliers du Benchmark Convivialité
 
-- **Design System Google Stitch ([`DESIGN.md`](./DESIGN.md)) & Conception EGM ([`design_draft_v3.5.0_stitch_ux.md`](./docs/architecture/design_draft_v3.5.0_stitch_ux.md))** :
-  - Charte complète au format standard **Google Stitch** (`stitch.withgoogle.com`) incluant palette adaptative Clair/Sombre (`color-scheme: light dark`, `light-dark()`), typographie `Plus Jakarta Sans Variable` + `JetBrains Mono Variable` (`tabular-nums`, `text-wrap: balance`), principes *Zoom-Out-Zoom-In*, modes de densité Confort/Compact et 3 templates de prompts prêts à l'emploi.
-- **Pilotage patrimonial & Simulateur d'allocation (`src/services/wealthInsights.ts`)** :
-  - Carte Héros enrichie avec variation multi-horizons (`Dernier`, `1M`, `YTD`, `1A`, `Max`) et hiérarchie épurée à CTA primaire unique en en-tête.
-  - Bandeau de diagnostic 3 pastilles (*Finary Insights*) & jauge d'objectif de rente passive mensuelle (*Ghostfolio FIRE*) dans `PatrimoineHealthBanner`.
-  - Simulateur interactif **« Où investir mon prochain versement ? »** (*Wealthfolio / Kubera*) dans `NextContributionSimulatorCard` sur `/actions-globales`.
-- **Modernisation ES2023 & Accessibilité Shell (`modern-web-guidance`)** :
-  - Cible TypeScript `ES2023` et adoption des méthodes immuables natives `.toSorted()` / `.toReversed()` (zéro alerte `js/copying-array-methods` au scan `modern-web-guidance`).
-  - Palette `Ctrl+K` / `⌘K` conforme ARIA (`combobox` / `listbox` / `aria-live`) enrichie de 5 actions rapides clavier, titres de page dynamiques, fermeture mobile par `Escape`, `h-dvh` et mode compact étendu.
+En continuité du socle **Google Stitch** ([`DESIGN.md`](./DESIGN.md)) et de la cible `ES2023` introduits en v3.5.0, le Design Draft EGM [`design_draft_v3.6.0_benchmark_complete.md`](./docs/architecture/design_draft_v3.6.0_benchmark_complete.md) finalise les **5 piliers du benchmark convivialité** (Finary, Kubera, Ghostfolio, Wealthfolio) :
+
+1. **Mini-Sparkline SVG Héros (`Overview.tsx` & `wealthInsights.ts`)** : courbe vectorielle SVG multi-horizons (`Dernier`, `1M`, `YTD`, `1A`, `Max`) issue de `sparklinePoints` (plafonnée à 24 points chronologiques), coloration sémantique (`emerald` / `rose`) et compatibilité Mode Discret.
+2. **Actions Rapides `Ctrl+K` Relevé & Simulateur (`CommandPalette.tsx`)** : palette `⌘K` / `Ctrl+K` portée à **7 Actions Rapides** avec accès direct à `Figer le patrimoine` (`/?snapshot=1`, ouverture automatique de `SnapshotPatrimoineModal`) et `Simuler mon prochain versement` (`/actions-globales#simulateur-versement`).
+3. **Jauge FIRE 4 % sur Accueil & Dividendes (`PatrimoineHealthBanner.tsx`, `Overview.tsx`, `DividendsPEA.tsx`, `PortfolioTotalsContext.tsx`)** : alimentation par les dividendes glissants sur 12 mois (`trailing12MonthsDividends`), **cible mensuelle libre** synchronisée (`localStorage` + événement `findash:passive-target-updated`), décomposition mensuelle Dividendes vs Crowdfunding (`monthlyDividendsEur` / `monthlyCrowdfundingEur`) et équivalent **Capital FIRE règle des 4 %** (`impliedFireCapital4PctEur` / `targetFireCapital4PctEur`).
+4. **Seuils de concentration durcis à 20 % / 35 % (`computePatrimoineHealthDiagnostic`)** : `<= 20 %` (`optimal`), `> 20 %` et `<= 35 %` (`attention`, mentionnant le seuil de 20 %), `> 35 %` (`alerte`).
+5. **Simulateur multi-enveloppes Accueil + lien Actions (`OverviewEnvelopeContributionCard` & `ActionsConsolidees.tsx`)** : répartition au centime exact (`simulateEnvelopeContributionAllocation`) d'un nouvel apport entre 5 grandes poches (`Bourse & PEA 50 %`, `Immobilier 20 %`, `Épargne & Cash 15 %`, `Crowdfunding 10 %`, `Cryptos 5 %`) directement sur `/`, avec lien vers le simulateur ligne à ligne `/actions-globales#simulateur-versement` (`NextContributionSimulatorCard`).
 
 ---
 
@@ -24,11 +22,11 @@ Ce dépôt applique la gouvernance documentaire **Elephant-Goldfish Model (EGM)*
 | :--- | :--- |
 | [`server/README.md`](./server/README.md) | Backend Express (`/api/*` et `/api/agent/*`), authentification HMAC-SHA256, validation Zod (`schemas.ts`), Google Sheets API v4, cotations Yahoo/CoinGecko, Gemini AI, Cron & Webhooks anti-SSRF. |
 | [`src/README.md`](./src/README.md) | Point d'entrée Frontend React 19, routage SPA, thème adaptatif clair/sombre (`light-dark()`) « Banque Privée » et orchestration des fournisseurs de contexte. |
-| [`src/services/README.md`](./src/services/README.md) | Moteur analytique pur ES2023 et clients API : parseurs financiers typés sans `any`, XIRR (Newton-Raphson + dichotomie), fiscalité 5 ans PEA / PFU 30 %, diagnostics & simulateur (`wealthInsights.ts`), cache SWR client et session en mémoire vive. |
-| [`src/context/README.md`](./src/context/README.md) | États globaux React mémoïsés : consolidation patrimoniale (`PortfolioTotalsContext`), authentification (`AppAuthContext`), mode discret (`PrivacyContext`), préférences thème/densité (`UiPreferencesContext`) et OAuth Google (`GoogleAuthContext`). |
-| [`src/components/README.md`](./src/components/README.md) | Composants UI réutilisables, barre de commande `⌘K` / `Ctrl+K` (actions rapides & ARIA), modales natives `<dialog>` (`NativeDialog`), bandeau diagnostic & simulateur versement, simulateurs fiscaux et tiroir d'actifs (`AssetDetailDrawer`). |
-| [`src/pages/README.md`](./src/pages/README.md) | Les 15 vues fonctionnelles du dashboard (Synthèse, Actions consolidées, Échéancier, Historique, PEA, PEA France, PEA-PME, CTO, Revolut, Dividendes, Crypto, Crowdfunding, PEA Enfants, Sources Sheets, Analyse IA). |
-| [`docs/README.md`](./docs/README.md) | Dossier d'audit comptable et technique Google Sheets (`AUDIT_GOOGLE_SHEETS_FINDASH.md` / `.pdf`) et décisions d'architecture (`docs/architecture/`, dont [`design_draft_v3.5.0_stitch_ux.md`](./docs/architecture/design_draft_v3.5.0_stitch_ux.md)). |
+| [`src/services/README.md`](./src/services/README.md) | Moteur analytique pur ES2023 et clients API : parseurs financiers typés sans `any`, XIRR (Newton-Raphson + dichotomie), fiscalité 5 ans PEA / PFU 30 %, diagnostics 20 %/35 %, jauge FIRE 4 % & simulateurs multi-enveloppes/lignes (`wealthInsights.ts`), cache SWR client et session en mémoire vive. |
+| [`src/context/README.md`](./src/context/README.md) | États globaux React mémoïsés : consolidation patrimoniale (`PortfolioTotalsContext` avec `trailing12MonthsDividends`), authentification (`AppAuthContext`), mode discret (`PrivacyContext`), préférences thème/densité (`UiPreferencesContext`) et OAuth Google (`GoogleAuthContext`). |
+| [`src/components/README.md`](./src/components/README.md) | Composants UI réutilisables, barre de commande `⌘K` / `Ctrl+K` (7 actions rapides & ARIA), modales natives `<dialog>` (`NativeDialog`), bandeau diagnostic & jauge FIRE (`mode="full" \| "fire-only"`), simulateur versement et tiroir d'actifs (`AssetDetailDrawer`). |
+| [`src/pages/README.md`](./src/pages/README.md) | Les 15 vues fonctionnelles du dashboard (Synthèse avec Sparkline Héros, `?snapshot=1` et `OverviewEnvelopeContributionCard`, Actions consolidées `#simulateur-versement`, Échéancier, Historique, PEA, PEA France, PEA-PME, CTO, Revolut, Dividendes avec jauge FIRE 4 %, Crypto, Crowdfunding, PEA Enfants, Sources Sheets, Analyse IA). |
+| [`docs/README.md`](./docs/README.md) | Dossier d'audit comptable et technique Google Sheets (`AUDIT_GOOGLE_SHEETS_FINDASH.md` / `.pdf`) et décisions d'architecture (`docs/architecture/`, dont [`design_draft_v3.6.0_benchmark_complete.md`](./docs/architecture/design_draft_v3.6.0_benchmark_complete.md)). |
 | [`scripts/README.md`](./scripts/README.md) | Outils d'automatisation et générateur PDF vectoriel A4 (`generateAuditPdf.ts`). |
 
 Documentation complémentaire à la racine :

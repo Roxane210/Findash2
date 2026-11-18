@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { fetchSheetData, parseNumericString, parseNumberOrZero, parseFinancialDate } from '../services/googleSheets';
@@ -57,7 +57,9 @@ import CompoundDividendSimulator from '../components/CompoundDividendSimulator';
 import RetirementDividendForecastCard from '../components/RetirementDividendForecastCard';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
-import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
+
+const PatrimoineHealthBanner = lazy(() => import('../components/PatrimoineHealthBanner'));
 
 interface DividendTransaction {
   id: string;
@@ -1437,6 +1439,19 @@ export default function DividendsPEA() {
           </button>
         </div>
       </div>
+
+      {/* Jauge d'Objectif Rente Passive Mensuelle (FIRE — Lazy Loaded) */}
+      <Suspense fallback={<SkeletonBlock className="h-44 w-full rounded-2xl" />}>
+        <PatrimoineHealthBanner
+          mode="fire-only"
+          availableRatioPct={0}
+          topHoldingSharePct={0}
+          peaShareOfEquitiesPct={0}
+          overdueCrowdfundingCount={0}
+          annualDividendsEur={Math.max(trailing12MSummary.total, consolidatedForecast.consolidatedTotal)}
+          annualCrowdfundingInterestEur={crowdfundingAnnualInterestEur}
+        />
+      </Suspense>
 
       {/* Account Selector Bar */}
       <div className="flex flex-wrap items-center justify-between bg-zinc-900/60 p-2 rounded-2xl border border-zinc-800 gap-2">
