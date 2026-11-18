@@ -605,7 +605,7 @@ export function buildPortfolioSnapshotSync(
   const accountTotalValue =
     patrimoineReportedTotal > 0 ? Math.max(patrimoineReportedTotal, stocksLiveTotal) : stocksLiveTotal;
 
-  const sortedTransactions = [...transactions].sort((a, b) => b.timestamp - a.timestamp);
+  const sortedTransactions = transactions.toSorted((a, b) => b.timestamp - a.timestamp);
 
   return {
     sheetName,

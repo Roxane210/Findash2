@@ -471,7 +471,7 @@ export default function History() {
     if (archiveSnapshots.length === 0) {
       return { stackedTypeHistory: [], stackedLiquidityHistory: [] };
     }
-    const chronological = [...archiveSnapshots].reverse();
+    const chronological = archiveSnapshots.toReversed();
     const mapBucket = (rawType: string): 'Actions' | 'Cash & Livrets' | 'Assurance vie' | 'Immobilier & Crowdfunding' | 'Crypto' | 'Autre' => {
       const t = rawType.toLowerCase();
       if (t.includes('action') || t.includes('pea') || t.includes('cto') || t.includes('bourse')) return 'Actions';

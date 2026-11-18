@@ -727,7 +727,7 @@ export function parseRevolutPortfolio(
   });
 
   // Sort strictly chronologically (timestamp ASC, then opRank ASC, then original row index)
-  const sortedStaged = [...stagedList].sort((a, b) => {
+  const sortedStaged = stagedList.toSorted((a, b) => {
     if (a.tx.timestamp !== b.tx.timestamp) return a.tx.timestamp - b.tx.timestamp;
     if (a.opRank !== b.opRank) return a.opRank - b.opRank;
     return a.tx.originalRowIndex - b.tx.originalRowIndex;
@@ -1000,7 +1000,7 @@ export function parseRevolutPortfolio(
       transactionsCount: pm.historyChrono.length,
       missingCostTxCount: pm.missingCostTxCount,
       fallbackFxTxCount: pm.fallbackFxTxCount,
-      history: [...pm.historyChrono].reverse(),
+      history: pm.historyChrono.toReversed(),
     };
   });
 
@@ -1085,7 +1085,7 @@ export function parseRevolutPortfolio(
       : 'ok';
 
   const transactionsChronological = sortedStaged.map((s) => s.tx);
-  const transactions = [...transactionsChronological].reverse();
+  const transactions = transactionsChronological.toReversed();
 
   return {
     transactions,

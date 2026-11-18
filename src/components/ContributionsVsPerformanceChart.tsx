@@ -495,8 +495,7 @@ const ContributionsVsPerformanceChartBase: React.FC<ContributionsVsPerformanceCh
                   </thead>
                   <tbody className="divide-y divide-white/5">
                     {series
-                      .slice()
-                      .reverse()
+                      .toReversed()
                       .map((row) => (
                         <tr key={row.timestamp} className="hover:bg-zinc-800/30">
                           <td className="px-4 py-2 font-medium text-zinc-200 whitespace-nowrap">

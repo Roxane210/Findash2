@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Layers,
@@ -30,12 +30,16 @@ import {
 } from '../services/financeAnalytics';
 import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
-import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import TaxLossHarvestingCard from '../components/TaxLossHarvestingCard';
 import AssetDetailDrawer, {
   AssetDetailDrawerData,
   AssetTransactionItem,
 } from '../components/AssetDetailDrawer';
+
+const NextContributionSimulatorCard = lazy(
+  () => import('../components/NextContributionSimulatorCard')
+);
 
 interface BrokerHoldingSlice {
   envelope: 'PEA Principal' | 'PEA France' | 'PEA-PME' | 'CTO' | 'Revolut';
@@ -820,6 +824,13 @@ export default function ActionsConsolidees() {
           summary={tlhSummary}
           accountLabel="CTO Ordinaire & Revolut (PFU 30 %)"
         />
+      )}
+
+      {/* Next Contribution Simulator (Wealthfolio / Kubera) */}
+      {consolidatedList.length > 0 && (
+        <Suspense fallback={<SkeletonBlock className="h-72 w-full rounded-xl" />}>
+          <NextContributionSimulatorCard holdings={consolidatedList} />
+        </Suspense>
       )}
 
       {/* Full Consolidated Equity Ledger */}

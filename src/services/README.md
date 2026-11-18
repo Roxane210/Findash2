@@ -4,7 +4,7 @@
 
 Le répertoire `src/services/` regroupe deux familles de modules strictement typés (Standard Matt Pocock — zéro `any` sur les parseurs critiques) :
 1. **Services purs isomorphes (partagés entre Frontend React et Backend Express)** :
-   - `financialParsers.ts`, `patrimoineParser.ts`, `peaJournalCore.ts`, `revolutParser.ts`, `financeAnalytics.ts`, `historyContributions.ts`.
+   - `financialParsers.ts`, `patrimoineParser.ts`, `peaJournalCore.ts`, `revolutParser.ts`, `financeAnalytics.ts`, `historyContributions.ts`, `wealthInsights.ts`.
    - Ces modules ne dépendent d'aucune API navigateur (`window`, `localStorage`) au top-level et sont importés directement par le serveur (`server/agentPortfolioService.ts`, `server/geminiService.ts`, `server/snapshotCronService.ts`, `server/apiRouter.ts`).
 2. **Clients réseau et d'authentification navigateur** :
    - `appAuth.ts`, `googleSheets.ts`, `marketApi.ts`, `geminiClient.ts`, `googleAuth.ts`, `googleWorkspaceSheets.ts`, `peaJournalParser.ts`, `settingsClient.ts`.
@@ -22,6 +22,7 @@ Le répertoire `src/services/` regroupe deux familles de modules strictement typ
 | `revolutParser.ts` | `parseRevolutPortfolio`, `RevolutPosition`, `RevolutPortfolioSummary` | Reconstitution CMP chronologique multi-devises (`USD`/`EUR`) depuis `Revolut_action_data` (achats, ventes, splits, dividendes, taux FX). |
 | `financeAnalytics.ts` | `calculateXIRR`, `computeEnvelopeFiscalProfile`, `computeLookThroughCurrencyExposure`, `detectTaxLossHarvestingCandidates`, `classifyEquityAsset`, `AlertPreferences`, `DEFAULT_ALERT_PREFERENCES`, `ALERT_PREFERENCES_CONFIG_KEY`, `hydrateEnvelopeFiscalOverridesFromCache`, `loadAlertPreferences`, `saveAlertPreferences` | Solveur XIRR (Newton-Raphson 80 itérations + dichotomie), moteur fiscal 5 ans PEA (`17,2 %` vs PFU `30 %`), transparence devises ETF, détection Tax-Loss Harvesting, préférences d'alertes configurables et hydratation du cache local depuis les réglages serveur. |
 | `historyContributions.ts` | `extractEquityContributionCashflows`, `computeHistoryContributionsSeries`, `HistoryValuationPoint`, `EquityJournalSource`, `ContributionCashflow`, `ContributionPoint`, `ContributionsSummary`, `EquityJournalSheetsInput` | Service pur isomorphe (zéro DOM) qui extrait les flux externes nets en EUR depuis `Actions PEA`, `Actions_CTO_PEA_PME`, `Revolut_action_data` (conversion USD→EUR avec `fallbackEurUsdRate`) et `PEA_France`, en excluant dividendes, actions gratuites à `0 €` et comptes enfants (`PEA_Cassio` / `PEA_Orphee`), puis calcule apports cumulés, gains de performance et part d'intérêts composés. |
+| `wealthInsights.ts` | `HeroVariationHorizon`, `HeroPeriodVariation`, `PatrimoineHealthPill`, `PassiveIncomeGoalProgress`, `ContributionHoldingInput`, `ContributionAllocationSuggestion`, `ContributionSimulationResult`, `computeHeroPeriodVariation`, `computePatrimoineHealthDiagnostic`, `computePassiveIncomeGoalProgress`, `simulateNextContributionAllocation` | Service pur isomorphe (zéro DOM/React, zéro `any`, tri immuable `.toSorted()`) alimentant le bandeau multi-horizons de la carte Héros, les 3 pastilles de diagnostic patrimonial, la jauge de rente passive mensuelle et le simulateur de répartition du prochain versement (priorité PEA/PEA-PME et rééquilibrage ETF/Actions). |
 | `settingsClient.ts` | `fetchServerSettings`, `saveServerSettings`, `AppSettingsData`, `SaveAppSettingsPayload` | Client navigateur vers `GET /api/settings` et `PUT /api/settings` validé par Zod : hydrate le cache local (`hydrateEnvelopeFiscalOverridesFromCache`, `saveAlertPreferences`), applique une mise à jour optimiste, lève `SettingsValidationError` sur HTTP 400 et retombe proprement sur `localStorage` en mode Démo/hors-ligne. |
 | `appAuth.ts` | `apiFetch`, `getStoredAppToken`, `storeAppToken`, `clearStoredAppToken`, `loginWithPassword`, `logoutAppSession`, `fetchAppAuthStatus` | Wrapper `fetch` authentifié. **Invariant sécurité v3.3.1** : le jeton de session est conservé exclusivement en mémoire vive (variable de module) en complément du cookie `HttpOnly` serveur ; aucune écriture dans `localStorage` ni `sessionStorage`. |
 | `googleSheets.ts` | `fetchSheetData`, `fetchMultipleSheetsData`, `forceGlobalSync`, `appendPatrimoineSnapshot`, `SHEET_GIDS` | Client Google Sheets avec cache mémoire SWR (60 s), déduplication des requêtes en vol, appel groupé `/api/sheets-batch` (et compatibilité `POST /api/sheets/batch`) et disjoncteur CSV 10 min. |
@@ -31,18 +32,55 @@ Le répertoire `src/services/` regroupe deux familles de modules strictement typ
 
 ---
 
-## 3. Invariants de Typage & Sécurité
+## 3. Signatures Publiques de `wealthInsights.ts` (v3.5.0)
 
-1. **Zéro `any` dans les parseurs centraux et moteurs v3.4.0** : `financialParsers.ts`, `patrimoineParser.ts`, `peaJournalCore.ts`, `historyContributions.ts` et `settingsClient.ts` utilisent des types explicites (`unknown`, `SheetRow`, `PatrimoineRowInput`) avec gardes de types.
-2. **Compatibilité Node.js / Dockerfile** : Le répertoire `src/services/` (ainsi que `src/data/`) est copié dans l'image Docker de production car le backend Express l'importe directement. Aucun appel direct à `window` au top-level n'y est toléré.
-3. **Protection XSS du jeton de session** : `storeAppToken` dans `appAuth.ts` stocke uniquement le jeton en mémoire vive (`inMemoryAppToken`) et nettoie proactivement toute ancienne clé `findash_auth_token` dans `localStorage` / `sessionStorage`.
+```ts
+export type HeroVariationHorizon = 'LAST' | '1M' | 'YTD' | '1Y' | 'MAX';
+
+export function computeHeroPeriodVariation(
+  currentValueEur: number,
+  historyRaw: ReadonlyArray<Record<string, unknown>>,
+  horizon: HeroVariationHorizon,
+  nowTimestamp?: number
+): HeroPeriodVariation;
+
+export function computePatrimoineHealthDiagnostic(input: {
+  availableRatioPct: number;
+  topHoldingName?: string;
+  topHoldingSharePct: number;
+  peaShareOfEquitiesPct: number;
+  overdueCrowdfundingCount: number;
+}): PatrimoineHealthPill[];
+
+export function computePassiveIncomeGoalProgress(input: {
+  annualDividendsEur: number;
+  annualCrowdfundingInterestEur: number;
+  targetMonthlyEur: number;
+}): PassiveIncomeGoalProgress;
+
+export function simulateNextContributionAllocation(input: {
+  contributionEur: number;
+  holdings: ReadonlyArray<ContributionHoldingInput>;
+  targetEtfSharePct?: number;
+}): ContributionSimulationResult;
+```
 
 ---
 
-## 4. Commandes de Vérification
+## 4. Invariants de Typage, Cible `ES2023` & Sécurité
+
+1. **Zéro `any` dans les parseurs centraux et moteurs v3.4.0 / v3.5.0** : `financialParsers.ts`, `patrimoineParser.ts`, `peaJournalCore.ts`, `historyContributions.ts`, `settingsClient.ts` et `wealthInsights.ts` utilisent des types explicites (`unknown`, `SheetRow`, `PatrimoineRowInput`, `ContributionHoldingInput`) avec gardes de types.
+2. **Cible TypeScript `ES2023` & méthodes immuables natives (`.toSorted()` / `.toReversed()`)** : `tsconfig.json` cible `"target": "ES2023"` et `"lib": ["ES2023", "DOM", "DOM.Iterable"]`. Tous les tris et inversions sur tableaux existants utilisent `.toSorted()` et `.toReversed()` au lieu de `[...arr].sort()` / `arr.slice().reverse()` (`geminiClient.ts`, `historyContributions.ts`, `peaJournalCore.ts`, `revolutParser.ts`, `wealthInsights.ts`) afin de garantir `0` alerte `js/copying-array-methods` au scan `modern-web-guidance`.
+3. **Compatibilité Node.js / Dockerfile** : Le répertoire `src/services/` (ainsi que `src/data/` et `src/config/`) est copié dans l'image Docker de production car le backend Express l'importe directement. Aucun appel direct à `window` au top-level n'y est toléré.
+4. **Protection XSS du jeton de session** : `storeAppToken` dans `appAuth.ts` stocke uniquement le jeton en mémoire vive (`inMemoryAppToken`) et nettoie proactivement toute ancienne clé `findash_auth_token` dans `localStorage` / `sessionStorage`.
+
+---
+
+## 5. Commandes de Vérification
 
 ```bash
 npm run lint
 npm test
 npm run build
+npm run web-guidance:scan
 ```

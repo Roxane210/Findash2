@@ -757,7 +757,7 @@ export default function DividendsPEA() {
     const monthlyAvg = total / 12;
     const totalPayments = trailing12MonthsData.reduce((s, m) => s + m.paymentCount, 0);
     const activeMonths = trailing12MonthsData.filter((m) => m.total > 0).length;
-    const bestMonth = [...trailing12MonthsData].sort((a, b) => b.total - a.total)[0] || { fullLabel: '—', total: 0 };
+    const bestMonth = trailing12MonthsData.toSorted((a, b) => b.total - a.total)[0] || { fullLabel: '—', total: 0 };
     return {
       total,
       monthlyAvg,

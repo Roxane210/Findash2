@@ -39,6 +39,13 @@ import {
   extractEquityContributionCashflows,
   type HistoryValuationPoint,
 } from '../src/services/historyContributions';
+import {
+  computeHeroPeriodVariation,
+  computePassiveIncomeGoalProgress,
+  computePatrimoineHealthDiagnostic,
+  simulateNextContributionAllocation,
+  type ContributionHoldingInput,
+} from '../src/services/wealthInsights';
 import { parseRequestSchema, updateSettingsBodySchema } from '../server/schemas';
 import { DEFAULT_APP_SETTINGS, getAppSettings, updateAppSettings } from '../server/settingsStore';
 
@@ -640,6 +647,319 @@ describe('Invariants comptables FinDash v3.4.0', () => {
       await fs.writeFile(tempFile, '{ invalid-json', 'utf8');
       const fallback = await getAppSettings();
       assert.deepEqual(fallback, DEFAULT_APP_SETTINGS);
+    });
+  });
+});
+
+describe('Insights patrimoniaux & Simulateur de versement (wealthInsights.ts — FinDash v3.5.0)', () => {
+  describe('computeHeroPeriodVariation (multi-horizons LAST, 1M, YTD, 1Y, MAX)', () => {
+    it('retourne hasData === false lorsque l’historique est vide, invalide ou currentValueEur non fini', () => {
+      const empty = computeHeroPeriodVariation(125000, [], 'LAST');
+      assert.deepEqual(empty, {
+        horizon: 'LAST',
+        hasData: false,
+        referenceDateFormatted: '—',
+        referenceValueEur: 0,
+        deltaEur: 0,
+        deltaPct: 0,
+        pointsCount: 0,
+      });
+
+      const invalidRows: Array<Record<string, unknown>> = [
+        { Date: 'Date', 'Total Patrimoine': 'Total Patrimoine' },
+        { Date: 'Chargement...', 'Total Patrimoine': '100 000,00 €' },
+        { Date: '01/02/2026', 'Total Patrimoine': '#N/A' },
+        { Date: '02/02/2026', 'Total Patrimoine': '0,00 €' },
+      ];
+      const invalidRes = computeHeroPeriodVariation(125000, invalidRows, '1Y');
+      assert.equal(invalidRes.hasData, false);
+      assert.equal(invalidRes.pointsCount, 0);
+      assert.equal(invalidRes.referenceDateFormatted, '—');
+
+      const nanCurrent = computeHeroPeriodVariation(
+        Number.NaN,
+        [{ Date: '01/02/2026', 'Total Patrimoine': '100 000 €' }],
+        'MAX'
+      );
+      assert.equal(nanCurrent.hasData, false);
+    });
+
+    it('calcule les variations sur LAST, 1M, YTD, 1Y et MAX à partir d’un historique non trié sans le muter', () => {
+      const nowTimestamp = Date.UTC(2026, 5, 15, 12, 0, 0); // 15 juin 2026 UTC
+      const historyRaw: Array<Record<string, unknown>> = [
+        { Date: '15/06/2025', 'Total Patrimoine': '100 000,00 €' },
+        { Date: '10/06/2026', 'Total Patrimoine': '122 500,00 €' },
+        { Date: '10/01/2024', 'Total Patrimoine': '80 000,00 €' },
+        { Date: '16/05/2026', 'Total Patrimoine': '120 000,00 €' },
+        { Date: '05/01/2026', 'Total Patrimoine': '110 000,00 €' },
+        { Date: '20/12/2025', 'Total Patrimoine': '108 000,00 €' },
+      ];
+
+      const last = computeHeroPeriodVariation(125000, historyRaw, 'LAST', nowTimestamp);
+      assert.equal(last.hasData, true);
+      assert.equal(last.pointsCount, 6);
+      assert.equal(last.referenceValueEur, 122500);
+      assert.equal(last.deltaEur, 2500);
+      assert.equal(last.deltaPct, 2.04);
+      assert.ok(last.referenceDateFormatted.includes('2026'));
+
+      const oneMonth = computeHeroPeriodVariation(125000, historyRaw, '1M', nowTimestamp);
+      assert.equal(oneMonth.hasData, true);
+      assert.equal(oneMonth.referenceValueEur, 120000);
+      assert.equal(oneMonth.deltaEur, 5000);
+      assert.equal(oneMonth.deltaPct, 4.17);
+
+      const ytd = computeHeroPeriodVariation(125000, historyRaw, 'YTD', nowTimestamp);
+      assert.equal(ytd.hasData, true);
+      assert.equal(ytd.referenceValueEur, 110000);
+      assert.equal(ytd.deltaEur, 15000);
+      assert.equal(ytd.deltaPct, 13.64);
+
+      const oneYear = computeHeroPeriodVariation(125000, historyRaw, '1Y', nowTimestamp);
+      assert.equal(oneYear.hasData, true);
+      assert.equal(oneYear.referenceValueEur, 100000);
+      assert.equal(oneYear.deltaEur, 25000);
+      assert.equal(oneYear.deltaPct, 25);
+
+      const max = computeHeroPeriodVariation(125000, historyRaw, 'MAX', nowTimestamp);
+      assert.equal(max.hasData, true);
+      assert.equal(max.referenceValueEur, 80000);
+      assert.equal(max.deltaEur, 45000);
+      assert.equal(max.deltaPct, 56.25);
+      assert.ok(max.referenceDateFormatted.includes('2024'));
+
+      // YTD sans relevé dans l'année courante -> repli sur le dernier relevé de l'année précédente
+      const ytdFallbackNextYear = computeHeroPeriodVariation(
+        125000,
+        historyRaw,
+        'YTD',
+        Date.UTC(2027, 0, 15, 12, 0, 0)
+      );
+      assert.equal(ytdFallbackNextYear.referenceValueEur, 122500);
+      assert.equal(ytdFallbackNextYear.deltaEur, 2500);
+
+      // L'ordre initial du tableau fourni ne doit pas être modifié (.toSorted immuable)
+      assert.equal(historyRaw[0]['Date'], '15/06/2025');
+      assert.equal(historyRaw[2]['Date'], '10/01/2024');
+    });
+  });
+
+  describe('computePatrimoineHealthDiagnostic (pastilles liquidité, concentration, fiscal)', () => {
+    it('retourne 3 pastilles en statut optimal lorsque tous les seuils sont sains', () => {
+      const pills = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 28,
+        topHoldingName: 'MSCI World',
+        topHoldingSharePct: 18,
+        peaShareOfEquitiesPct: 72,
+        overdueCrowdfundingCount: 0,
+      });
+
+      assert.equal(pills.length, 3);
+      assert.deepEqual(
+        pills.map((p) => p.id),
+        ['liquidity', 'concentration', 'fiscal']
+      );
+      assert.equal(pills[0].status, 'optimal');
+      assert.equal(pills[1].status, 'optimal');
+      assert.equal(pills[2].status, 'optimal');
+      assert.ok(pills[1].summary.includes('MSCI World'));
+    });
+
+    it('passe en statut attention sur disponibilité modérée, retards crowdfunding (> 0), concentration ou part PEA intermédiaire', () => {
+      const attentionWithOverdue = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 24,
+        topHoldingName: 'Air Liquide',
+        topHoldingSharePct: 32,
+        peaShareOfEquitiesPct: 48,
+        overdueCrowdfundingCount: 2,
+      });
+
+      assert.equal(attentionWithOverdue[0].id, 'liquidity');
+      assert.equal(attentionWithOverdue[0].status, 'attention');
+      assert.ok(attentionWithOverdue[0].summary.includes('2 projets crowdfunding en retard'));
+      assert.equal(attentionWithOverdue[1].status, 'attention');
+      assert.equal(attentionWithOverdue[2].status, 'attention');
+
+      const attentionLiquidityOnly = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 15,
+        topHoldingSharePct: 20,
+        peaShareOfEquitiesPct: 65,
+        overdueCrowdfundingCount: 0,
+      });
+      assert.equal(attentionLiquidityOnly[0].status, 'attention');
+      assert.equal(attentionLiquidityOnly[1].status, 'optimal');
+      assert.equal(attentionLiquidityOnly[2].status, 'optimal');
+    });
+
+    it('passe en alerte sur poche liquide < 10 %, concentration > 45 %, part PEA < 35 % ou retards crowdfunding >= 3', () => {
+      const alertePills = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 8.5,
+        topHoldingName: 'Résidence Principale',
+        topHoldingSharePct: 52,
+        peaShareOfEquitiesPct: 25,
+        overdueCrowdfundingCount: 0,
+      });
+
+      assert.equal(alertePills[0].status, 'alerte');
+      assert.equal(alertePills[1].status, 'alerte');
+      assert.equal(alertePills[2].status, 'alerte');
+
+      const alerteByOverdueCount = computePatrimoineHealthDiagnostic({
+        availableRatioPct: 35,
+        topHoldingSharePct: 15,
+        peaShareOfEquitiesPct: 80,
+        overdueCrowdfundingCount: 3,
+      });
+      assert.equal(alerteByOverdueCount[0].status, 'alerte');
+      assert.ok(alerteByOverdueCount[0].summary.includes('3 projets crowdfunding en retard'));
+    });
+  });
+
+  describe('computePassiveIncomeGoalProgress (rente mensuelle lissée & paliers)', () => {
+    it('calcule la rente mensuelle lissée, la progression (%) et le prochain palier', () => {
+      const progress = computePassiveIncomeGoalProgress({
+        annualDividendsEur: 1800,
+        annualCrowdfundingInterestEur: 600,
+        targetMonthlyEur: 500,
+      });
+
+      assert.equal(progress.annualPassiveEur, 2400);
+      assert.equal(progress.monthlyPassiveEur, 200);
+      assert.equal(progress.targetMonthlyEur, 500);
+      assert.equal(progress.progressPct, 40);
+      assert.equal(progress.nextMilestoneEur, 250);
+
+      const reached = computePassiveIncomeGoalProgress({
+        annualDividendsEur: 9000,
+        annualCrowdfundingInterestEur: 3000,
+        targetMonthlyEur: 500,
+      });
+      assert.equal(reached.annualPassiveEur, 12000);
+      assert.equal(reached.monthlyPassiveEur, 1000);
+      assert.equal(reached.progressPct, 100);
+      assert.equal(reached.nextMilestoneEur, 1500);
+
+      const highIncome = computePassiveIncomeGoalProgress({
+        annualDividendsEur: 126000,
+        annualCrowdfundingInterestEur: 0,
+        targetMonthlyEur: 10000,
+      });
+      assert.equal(highIncome.monthlyPassiveEur, 10500);
+      assert.equal(highIncome.nextMilestoneEur, 11000);
+
+      const sanitized = computePassiveIncomeGoalProgress({
+        annualDividendsEur: -100,
+        annualCrowdfundingInterestEur: Number.NaN,
+        targetMonthlyEur: 0,
+      });
+      assert.equal(sanitized.annualPassiveEur, 0);
+      assert.equal(sanitized.monthlyPassiveEur, 0);
+      assert.equal(sanitized.targetMonthlyEur, 500);
+      assert.equal(sanitized.progressPct, 0);
+      assert.equal(sanitized.nextMilestoneEur, 50);
+    });
+  });
+
+  describe('simulateNextContributionAllocation (priorité PEA & rééquilibrage ETF/Actions)', () => {
+    const sampleHoldings: ContributionHoldingInput[] = [
+      {
+        ticker: 'CSP5',
+        name: 'Amundi S&P 500 CTO',
+        envelope: 'CTO',
+        currentValueEur: 4000,
+        currentWeightPct: 40,
+        assetType: 'ETF',
+      },
+      {
+        ticker: 'CW8',
+        name: 'Amundi MSCI World PEA',
+        envelope: 'PEA Principal',
+        currentValueEur: 1000,
+        currentWeightPct: 10,
+        assetType: 'ETF',
+      },
+      {
+        ticker: 'AL2SI',
+        name: '2CRSI',
+        envelope: 'PEA-PME',
+        currentValueEur: 1000,
+        currentWeightPct: 10,
+        assetType: 'Action',
+      },
+      {
+        ticker: 'AAPL',
+        name: 'Apple Inc.',
+        envelope: 'CTO',
+        currentValueEur: 4000,
+        currentWeightPct: 40,
+        assetType: 'Action',
+      },
+    ];
+
+    it('privilégie les enveloppes PEA / PEA-PME, rééquilibre ETF/Actions et conserve la somme exacte de l’apport', () => {
+      // Cible 70 % ETF sur un portefeuille à 50 % ETF -> 100 % de l'apport vers les ETF (PEA prioritaire)
+      const etfHeavy = simulateNextContributionAllocation({
+        contributionEur: 2000,
+        holdings: sampleHoldings,
+        targetEtfSharePct: 70,
+      });
+
+      assert.equal(etfHeavy.contributionEur, 2000);
+      assert.equal(etfHeavy.currentEtfSharePct, 50);
+      assert.equal(etfHeavy.targetEtfSharePct, 70);
+      assert.equal(etfHeavy.projectedEtfSharePct, 58.3);
+      assert.equal(etfHeavy.suggestions.length, 2);
+      assert.equal(etfHeavy.suggestions[0].ticker, 'CW8');
+      assert.equal(etfHeavy.suggestions[0].envelope, 'PEA Principal');
+      assert.equal(etfHeavy.suggestions[0].suggestedAmountEur, 1200);
+      assert.equal(etfHeavy.suggestions[1].ticker, 'CSP5');
+      assert.equal(etfHeavy.suggestions[1].suggestedAmountEur, 800);
+      const etfSum = etfHeavy.suggestions.reduce((sum, s) => sum + s.suggestedAmountEur, 0);
+      assert.equal(etfSum, 2000);
+
+      // Cible 50 % ETF -> répartition mixte ETF (PEA) + Actions (PEA-PME prioritaire devant CTO)
+      const balanced = simulateNextContributionAllocation({
+        contributionEur: 2000,
+        holdings: sampleHoldings,
+        targetEtfSharePct: 50,
+      });
+
+      assert.equal(balanced.projectedEtfSharePct, 50);
+      assert.ok(balanced.suggestions.some((s) => s.ticker === 'CW8' && s.envelope === 'PEA Principal'));
+      assert.ok(balanced.suggestions.some((s) => s.ticker === 'AL2SI' && s.envelope === 'PEA-PME'));
+      const balancedSum = balanced.suggestions.reduce((sum, s) => sum + s.suggestedAmountEur, 0);
+      assert.equal(balancedSum, 2000);
+
+      // Montant décimal : vérifie l'absence de perte d'arrondi sur la somme des suggestions
+      const decimalSim = simulateNextContributionAllocation({
+        contributionEur: 1234.57,
+        holdings: sampleHoldings,
+        targetEtfSharePct: 55,
+      });
+      const decimalSum = decimalSim.suggestions.reduce((sum, s) => sum + s.suggestedAmountEur, 0);
+      assert.equal(Math.round(decimalSum * 100) / 100, 1234.57);
+    });
+
+    it('retourne une simulation sans suggestions pour un apport de 0 € ou un portefeuille vide', () => {
+      const zeroContribution = simulateNextContributionAllocation({
+        contributionEur: 0,
+        holdings: sampleHoldings,
+        targetEtfSharePct: 60,
+      });
+      assert.equal(zeroContribution.contributionEur, 0);
+      assert.equal(zeroContribution.currentEtfSharePct, 50);
+      assert.equal(zeroContribution.projectedEtfSharePct, 50);
+      assert.deepEqual(zeroContribution.suggestions, []);
+
+      const emptyHoldings = simulateNextContributionAllocation({
+        contributionEur: 1000,
+        holdings: [],
+        targetEtfSharePct: 60,
+      });
+      assert.equal(emptyHoldings.contributionEur, 1000);
+      assert.equal(emptyHoldings.currentEtfSharePct, 0);
+      assert.equal(emptyHoldings.projectedEtfSharePct, 0);
+      assert.deepEqual(emptyHoldings.suggestions, []);
     });
   });
 });

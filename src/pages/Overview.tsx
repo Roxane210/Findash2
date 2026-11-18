@@ -1,6 +1,6 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { fetchSheetData, parseNumericString, parseNumberOrZero } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
@@ -40,7 +40,7 @@ import {
 } from 'lucide-react';
 import OverviewHistoryChart from '../components/OverviewHistoryChart';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
-import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import {
@@ -48,6 +48,20 @@ import {
   type PatrimoineCategoryKey,
   type PatrimoineTypeBreakdownItem,
 } from '../services/patrimoineParser';
+import {
+  computeHeroPeriodVariation,
+  type HeroVariationHorizon,
+} from '../services/wealthInsights';
+
+const PatrimoineHealthBanner = lazy(() => import('../components/PatrimoineHealthBanner'));
+
+const HERO_HORIZON_OPTIONS: ReadonlyArray<{ id: HeroVariationHorizon; label: string }> = [
+  { id: 'LAST', label: 'Dernier' },
+  { id: '1M', label: '1M' },
+  { id: 'YTD', label: 'YTD' },
+  { id: '1Y', label: '1A' },
+  { id: 'MAX', label: 'Max' },
+];
 
 export interface AssetItem {
   name: string;
@@ -132,7 +146,20 @@ export default function Overview() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { taxMode } = usePrivacy();
-  const { estimatedLatentTaxTotal, patrimoineSnapshotItems, syncVersion, isUsingCachedFallback } = usePortfolioTotals();
+  const {
+    estimatedLatentTaxTotal,
+    patrimoineSnapshotItems,
+    syncVersion,
+    isUsingCachedFallback,
+    peaTotal,
+    peaPmeTotal,
+    peaFranceStocksTotal,
+    consolidatedEquitiesHousehold,
+    crowdfundingOverdueCount,
+    currentYearDividends,
+    crowdfundingAnnualInterestEur,
+  } = usePortfolioTotals();
+  const [heroHorizon, setHeroHorizon] = useState<HeroVariationHorizon>('LAST');
   const [data, setData] = useState<any[]>([]);
   const [historyRaw, setHistoryRaw] = useState<any[]>([]);
   const [livePeaValue, setLivePeaValue] = useState<number | null>(null);
@@ -328,12 +355,12 @@ export default function Overview() {
           count: cat.count,
         };
       })
-      .sort((a, b) => b.value - a.value);
+      .toSorted((a, b) => b.value - a.value);
 
     // Top 4 positive holdings
-    const topHoldings = [...parsedItems]
+    const topHoldings = parsedItems
       .filter((i) => !i.isDebt)
-      .sort((a, b) => b.value - a.value)
+      .toSorted((a, b) => b.value - a.value)
       .slice(0, 4);
 
     return {
@@ -371,12 +398,25 @@ export default function Overview() {
           item.typeRaw.toLowerCase().includes(searchQuery.toLowerCase());
         return matchesCategory && matchesType && matchesLiquidity && matchesSearch;
       })
-      .sort((a, b) => {
+      .toSorted((a, b) => {
         if (sortOrder === 'desc') return Math.abs(b.value) - Math.abs(a.value);
         if (sortOrder === 'asc') return Math.abs(a.value) - Math.abs(b.value);
         return a.name.localeCompare(b.name);
       });
   }, [parsedItems, selectedCategoryFilter, selectedTypeFilter, selectedLiquidityFilter, searchQuery, sortOrder]);
+
+  const heroVariation = useMemo(
+    () => computeHeroPeriodVariation(metrics.netWorth, historyRaw, heroHorizon),
+    [metrics.netWorth, historyRaw, heroHorizon]
+  );
+
+  const topHolding = metrics.topHoldings[0];
+  const topHoldingSharePct =
+    metrics.grossAssets > 0 && topHolding ? (topHolding.value / metrics.grossAssets) * 100 : 0;
+  const peaShareOfEquitiesPct =
+    consolidatedEquitiesHousehold > 0
+      ? ((peaTotal + peaPmeTotal + peaFranceStocksTotal) / consolidatedEquitiesHousehold) * 100
+      : 0;
 
   const filteredSummary = useMemo(() => {
     const netFiltered = displayItems.reduce((sum, i) => sum + i.value, 0);
@@ -460,25 +500,20 @@ export default function Overview() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
+            type="button"
             onClick={() => setIsSnapshotOpen(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap"
             title="Enregistrer un relevé daté du patrimoine dans Google Sheets"
           >
-            <Save className="w-4 h-4" />
+            <Save className="w-4 h-4" aria-hidden="true" />
             <span>Figer le patrimoine</span>
           </button>
           <button
-            onClick={() => navigate('/history')}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap"
-          >
-            <TrendingUp className="w-4 h-4 text-emerald-400" />
-            <span>Historique & Évolution</span>
-          </button>
-          <button
+            type="button"
             onClick={() => navigate('/ai-analysis')}
             className="inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-semibold rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 shadow-[0_0_20px_rgba(16,185,129,0.25)] transition-all cursor-pointer whitespace-nowrap"
           >
-            <Sparkles className="w-4 h-4 fill-zinc-950" />
+            <Sparkles className="w-4 h-4 fill-zinc-950" aria-hidden="true" />
             <span>Audit Stratégique Gemini IA</span>
           </button>
         </div>
@@ -584,6 +619,97 @@ export default function Overview() {
             </div>
           </div>
         </div>
+
+        {/* Multi-Horizon Variation Strip & History Quick Access */}
+        <div className="relative z-10 mt-5 pt-4 border-t border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Horizon de variation du patrimoine"
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-950/70 border border-white/10"
+            >
+              {HERO_HORIZON_OPTIONS.map((opt) => {
+                const active = heroHorizon === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setHeroHorizon(opt.id)}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                        : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div aria-live="polite" className="flex flex-wrap items-center gap-2 text-xs">
+              {heroVariation.hasData ? (
+                <>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-mono tabular-nums font-bold border ${
+                      heroVariation.deltaEur >= 0
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                        : 'bg-rose-500/10 text-rose-400 border-rose-500/25'
+                    }`}
+                  >
+                    {heroVariation.deltaEur >= 0 ? (
+                      <TrendingUp className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <TrendingDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {formatEUR(heroVariation.deltaEur, { showSign: true })} (
+                      {heroVariation.deltaPct >= 0 ? '+' : ''}
+                      {heroVariation.deltaPct.toLocaleString('fr-FR', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}{' '}
+                      %)
+                    </span>
+                  </span>
+                  <span className="text-zinc-400 font-mono tabular-nums">
+                    vs relevé du {heroVariation.referenceDateFormatted}
+                  </span>
+                </>
+              ) : (
+                <span className="text-zinc-400">
+                  Aucun relevé historique disponible pour la comparaison.
+                </span>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate('/history')}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-950/70 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap self-start lg:self-auto"
+          >
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+            <span>Historique & Évolution</span>
+            <ArrowRight className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+          </button>
+        </div>
+      </motion.div>
+
+      {/* 2bis. Patrimoine Health Diagnostic & Passive Income Goal Banner (Lazy Loaded) */}
+      <motion.div variants={itemVariants}>
+        <Suspense fallback={<SkeletonBlock className="h-44 w-full rounded-2xl" />}>
+          <PatrimoineHealthBanner
+            availableRatioPct={metrics.availableRatio}
+            topHoldingName={topHolding?.name}
+            topHoldingSharePct={topHoldingSharePct}
+            peaShareOfEquitiesPct={peaShareOfEquitiesPct}
+            overdueCrowdfundingCount={crowdfundingOverdueCount}
+            annualDividendsEur={currentYearDividends}
+            annualCrowdfundingInterestEur={crowdfundingAnnualInterestEur}
+          />
+        </Suspense>
       </motion.div>
 
       {/* 3. Category KPI Cards Grid */}

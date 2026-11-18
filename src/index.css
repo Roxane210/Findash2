@@ -223,19 +223,33 @@
 
 /* ============================================================================
    Densité d'affichage (Confort / Compact)
+   (modern-web-guidance: design-token-reactivity — :where() limite la spécificité)
    ============================================================================ */
-:root[data-density="compact"] main table th,
-:root[data-density="compact"] main table td {
+:where(:root[data-density="compact"]) main table th,
+:where(:root[data-density="compact"]) main table td {
   padding-top: 0.45rem;
   padding-bottom: 0.45rem;
 }
 
-:root[data-density="compact"] main .p-6 {
+:where(:root[data-density="compact"]) main .p-6 {
   padding: 1rem;
 }
 
-:root[data-density="compact"] main .p-8 {
+:where(:root[data-density="compact"]) main .p-8 {
   padding: 1.25rem;
+}
+
+:where(:root[data-density="compact"]) main .space-y-8 > :where(:not(:last-child)) {
+  margin-block-start: calc(1.25rem * var(--tw-space-y-reverse, 0));
+  margin-block-end: calc(1.25rem * calc(1 - var(--tw-space-y-reverse, 0)));
+}
+
+:where(:root[data-density="compact"]) main .gap-6 {
+  gap: 1rem;
+}
+
+:where(:root[data-density="compact"]) main .gap-4 {
+  gap: 0.75rem;
 }
 
 .pretty-text {

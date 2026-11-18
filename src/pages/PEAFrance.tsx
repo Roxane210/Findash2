@@ -85,7 +85,7 @@ export default function PEAFrance() {
         p.ticker.toLowerCase().includes(q) ||
         p.sector.toLowerCase().includes(q)
     );
-    return [...list].sort((a, b) => {
+    return list.toSorted((a, b) => {
       if (sortBy === 'gain') return b.latentGain - a.latentGain;
       if (sortBy === 'gainPct') return b.latentGainPercent - a.latentGainPercent;
       if (sortBy === 'weight') return b.weightPercent - a.weightPercent;

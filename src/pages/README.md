@@ -10,8 +10,8 @@ Le répertoire `src/pages/` contient les 15 écrans fonctionnels du tableau de b
 
 | Fichier | Route URL | Onglets Google Sheets consommés | Rôle fonctionnel |
 | :--- | :--- | :--- | :--- |
-| `Overview.tsx` | `/` | `Patrimoine`, `Travail_PEA`, `Historique` | Vue d'ensemble du foyer (Brut/Net, Disponible vs Bloqué, filtres URL `?cat=&type=&dispo=`, bouton *Figer le patrimoine*, courbe historique). |
-| `ActionsConsolidees.tsx` | `/actions-globales` | `Travail_PEA`, `Travail_CTO_PEAPME`, `Revolut_action_data`, `Actions PEA`, `Actions_CTO_PEA_PME`, `PEA_France` | Consolidation multi-courtiers, exposition devises *Look-Through*, doublons inter-enveloppes, Top 10 convictions et Tax-Loss Harvesting. |
+| `Overview.tsx` | `/` | `Patrimoine`, `Travail_PEA`, `Historique` | Vue d'ensemble structurée selon la charte Google Stitch (`DESIGN.md`, hiérarchie *Zoom-Out-Zoom-In*) : en-tête à 2 boutons (`Figer le patrimoine` secondaire + `Audit Stratégique Gemini IA` CTA primaire émeraude), carte Héros avec **bandeau de variation multi-horizons** (`Dernier`, `1M`, `YTD`, `1A`, `Max`) via `computeHeroPeriodVariation` et accès rapide `Historique & Évolution`, intégration paresseuse (`React.lazy` + `<Suspense>`) de **`PatrimoineHealthBanner`**, filtres URL `?cat=&type=&dispo=`, `.toSorted()` et courbe historique. |
+| `ActionsConsolidees.tsx` | `/actions-globales` | `Travail_PEA`, `Travail_CTO_PEAPME`, `Revolut_action_data`, `Actions PEA`, `Actions_CTO_PEA_PME`, `PEA_France` | Consolidation multi-courtiers, exposition devises *Look-Through*, doublons inter-enveloppes, Top 10 convictions, Tax-Loss Harvesting et simulateur **`NextContributionSimulatorCard`** chargé paresseusement (`React.lazy` + `<Suspense>`) sur `holdings={consolidatedList}`. |
 | `Echeancier.tsx` | `/echeancier` | `Crowdfunding`, `Travail_PEA`, `Travail_CTO_PEAPME`, `Revolut_action_data`, `PEA_France` | Calendrier unifié à 12 mois (dividendes prévus + remboursements Crowdfunding) et **Radar des retards**. |
 | `History.tsx` | `/history` | `Historique` *(R/W)*, `Historique_Tableau` *(R/W)*, `Actions PEA`, `Actions_CTO_PEA_PME`, `Revolut_action_data`, `PEA_France` | Évolution temporelle multi-horizons, onglet **« Épargne vs Perf. »** (chargement paresseux des 4 journaux boursiers et rendu `React.lazy` + `<Suspense>` de `ContributionsVsPerformanceChart`, `role="tablist"` clavier), Benchmark Multi-Indices (%), comparateur d'arrêtés Date A vs Date B et archivage. |
 | `PEA.tsx` | `/pea` | `Travail_PEA`, `Actions PEA` | Portefeuille PEA Principal (> 5 ans, PS 17,2 %), TRI XIRR, jauge 150 k€, Heatmap et cessions historiques. |
@@ -29,7 +29,19 @@ Le répertoire `src/pages/` contient les 15 écrans fonctionnels du tableau de b
 
 ---
 
-## 3. Commandes de Vérification
+## 3. Hiérarchie Google Stitch, Multi-Horizons & Chargements Paresseux (v3.5.0)
+
+1. **Hiérarchie *Zoom-Out-Zoom-In* (`Overview.tsx` & `DESIGN.md`)** :
+   - L'en-tête principal est volontairement limité à **2 actions** : le bouton secondaire `Figer le patrimoine` et l'unique CTA primaire émeraude `Audit Stratégique Gemini IA`. Le raccourci `Historique & Évolution` est déplacé dans le pied de la carte Héros.
+   - **Bandeau de variation multi-horizons** : situé dans la carte Héros, il pilote 5 boutons `aria-pressed` (`Dernier`, `1M`, `YTD`, `1A`, `Max`) reliés à `computeHeroPeriodVariation()` (`src/services/wealthInsights.ts`) et met à jour une zone `aria-live="polite"` formatée en `tabular-nums`.
+2. **Intégrations paresseuses (`React.lazy` + `<Suspense fallback={<SkeletonBlock ... />}>`)** :
+   - `Overview.tsx` charge `PatrimoineHealthBanner` paresseusement juste sous la carte Héros pour afficher les 3 pastilles de diagnostic et la jauge de rente passive sans alourdir le chunk initial.
+   - `ActionsConsolidees.tsx` charge `NextContributionSimulatorCard` paresseusement (`holdings={consolidatedList}`) au-dessus du registre consolidé dès que des positions sont disponibles.
+3. **Modernisation `ES2023`** : `Overview.tsx`, `DividendsPEA.tsx`, `PEAFrance.tsx` et `History.tsx` utilisent `.toSorted()` / `.toReversed()` sans mutation ni copie préalable.
+
+---
+
+## 4. Commandes de Vérification
 
 ```bash
 npm run lint

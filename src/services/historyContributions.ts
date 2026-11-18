@@ -296,8 +296,7 @@ export function computeHistoryContributionsSeries(
         Number.isFinite(p.timestamp) &&
         Number.isFinite(p.value)
     )
-    .slice()
-    .sort((a, b) => a.timestamp - b.timestamp);
+    .toSorted((a, b) => a.timestamp - b.timestamp);
 
   if (sortedPoints.length === 0) {
     return {
@@ -316,8 +315,7 @@ export function computeHistoryContributionsSeries(
         Number.isFinite(cf.amountEur) &&
         Math.abs(cf.amountEur) > 0.005
     )
-    .slice()
-    .sort((a, b) => a.timestamp - b.timestamp);
+    .toSorted((a, b) => a.timestamp - b.timestamp);
 
   let flowIndex = 0;
   let runningContributions = 0;
