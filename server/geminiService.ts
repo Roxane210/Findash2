@@ -2,22 +2,103 @@ import { GoogleGenAI, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import { getPortfolioContextForAI } from './googleSheetsService';
 import { summarizePatrimoineRows } from '../src/services/patrimoineParser';
+import {
+  DEFAULT_GEMINI_MODEL,
+  getActiveGeminiRuntimeConfig,
+  resolveGeminiApiKeyForProfile,
+  type GeminiRuntimeConfig,
+} from './geminiConfigStore';
 
 dotenv.config({ quiet: true });
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+export interface GeminiClientLike {
+  models: {
+    generateContent: GoogleGenAI['models']['generateContent'];
+    list: GoogleGenAI['models']['list'];
+  };
+}
+
+export type GeminiClientFactory = (apiKey: string) => GeminiClientLike | null;
+
+export interface GeminiResolvedRuntime extends GeminiRuntimeConfig {
+  client: GeminiClientLike | null;
+}
+
+export interface GeminiDiscoveredModel {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface ListGeminiModelsResult {
+  models: GeminiDiscoveredModel[];
+  source: 'live' | 'fallback';
+  warning?: string;
+}
+
+export class GeminiServiceError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode = 500) {
+    super(message);
+    this.name = 'GeminiServiceError';
+    this.statusCode = statusCode;
+  }
+}
+
+export function createGeminiClient(apiKey: string): GoogleGenAI | null {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
     return null;
   }
   return new GoogleGenAI({
-    apiKey,
+    apiKey: trimmedKey,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+export type PortfolioRow = Record<string, unknown>;
+export type GeminiPortfolioInput = Record<string, unknown>;
+
+function toRowArray(value: unknown): PortfolioRow[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is PortfolioRow => typeof item === 'object' && item !== null && !Array.isArray(item)
+  );
+}
+
+function resolveRuntimeClient(
+  runtimeConfig: GeminiRuntimeConfig,
+  clientFactory: GeminiClientFactory = createGeminiClient
+): GeminiResolvedRuntime {
+  return {
+    ...runtimeConfig,
+    client: runtimeConfig.apiKey ? clientFactory(runtimeConfig.apiKey) : null,
+  };
+}
+
+export async function resolveActiveGeminiRuntime(
+  clientFactory: GeminiClientFactory = createGeminiClient
+): Promise<GeminiResolvedRuntime> {
+  const runtime = await getActiveGeminiRuntimeConfig();
+  return resolveRuntimeClient(runtime, clientFactory);
+}
+
+async function requireActiveGeminiRuntime(
+  clientFactory: GeminiClientFactory = createGeminiClient
+): Promise<GeminiResolvedRuntime & { client: GeminiClientLike }> {
+  const runtime = await resolveActiveGeminiRuntime(clientFactory);
+  if (!runtime.client) {
+    throw new GeminiServiceError(
+      `Aucune clé API configurée pour le profil Gemini « ${runtime.profileName} » (${runtime.modelName}). Configurez ou sélectionnez une clé dans le sélecteur Gemini en haut à droite.`,
+      400
+    );
+  }
+  return { ...runtime, client: runtime.client };
 }
 
 export interface AIAnalysisResult {
@@ -76,9 +157,31 @@ export interface AIAnalysisResult {
   futureOutlook: string;
 }
 
-// Modèle actif Google GenAI (Gemini 4 Hydrogen / Google AI Pro)
-export const GEMINI_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODELS = [GEMINI_MODEL];
+// Modèle actif Google GenAI par défaut (Gemini 4 Hydrogen / Google AI Pro)
+export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
+
+export const FALLBACK_GEMINI_MODELS_LIST: ReadonlyArray<GeminiDiscoveredModel> = [
+  {
+    id: DEFAULT_GEMINI_MODEL,
+    label: `${DEFAULT_GEMINI_MODEL} (Défaut actuel)`,
+    description: 'Modèle configuré par défaut dans FinDash',
+  },
+  {
+    id: 'gemini-2.5-flash',
+    label: 'gemini-2.5-flash',
+    description: 'Rapide et économique — idéal pour Free Tier',
+  },
+  {
+    id: 'gemini-2.5-pro',
+    label: 'gemini-2.5-pro',
+    description: 'Raisonnement avancé — adapté aux comptes facturés',
+  },
+  {
+    id: 'gemini-2.0-flash',
+    label: 'gemini-2.0-flash',
+    description: 'Modèle léger polyvalent',
+  },
+];
 
 // Short-term in-memory cache to prevent quota exhaustion from multiple identical requests
 interface CacheEntry {
@@ -88,18 +191,28 @@ interface CacheEntry {
 let analysisCache: { key: string; entry: CacheEntry } | null = null;
 const CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
 
-function getCacheKey(portfolioData: any): string {
+export function invalidateGeminiAnalysisCache(): void {
+  analysisCache = null;
+}
+
+function getCacheKey(
+  portfolioData: GeminiPortfolioInput,
+  profileId: string,
+  modelName: string
+): string {
   try {
-    const peaCount = portfolioData?.pea?.length || 0;
-    const ctoCount = portfolioData?.cto?.length || 0;
-    const peaPmeCount = (portfolioData?.peaPme?.length || portfolioData?.pea_pme?.length || 0);
-    const revolutCount = (portfolioData?.revolut?.length || portfolioData?.revolut_actions?.length || 0);
-    const cryptoCount = portfolioData?.crypto?.length || 0;
-    const cfCount = portfolioData?.crowdfunding?.length || 0;
-    const patCount = portfolioData?.patrimoine?.length || 0;
-    return `pea:${peaCount}_cto:${ctoCount}_pme:${peaPmeCount}_rev:${revolutCount}_cry:${cryptoCount}_cf:${cfCount}_pat:${patCount}`;
+    const peaCount = toRowArray(portfolioData.pea).length;
+    const ctoCount = toRowArray(portfolioData.cto).length;
+    const peaPmeCount =
+      toRowArray(portfolioData.peaPme).length || toRowArray(portfolioData.pea_pme).length;
+    const revolutCount =
+      toRowArray(portfolioData.revolut).length || toRowArray(portfolioData.revolut_actions).length;
+    const cryptoCount = toRowArray(portfolioData.crypto).length;
+    const cfCount = toRowArray(portfolioData.crowdfunding).length;
+    const patCount = toRowArray(portfolioData.patrimoine).length;
+    return `profile:${profileId}_model:${modelName}__pea:${peaCount}_cto:${ctoCount}_pme:${peaPmeCount}_rev:${revolutCount}_cry:${cryptoCount}_cf:${cfCount}_pat:${patCount}`;
   } catch {
-    return 'default';
+    return `profile:${profileId}_model:${modelName}__default`;
   }
 }
 
@@ -108,20 +221,20 @@ function getCacheKey(portfolioData: any): string {
  * (PEA, CTO, PEA PME, Revolut Actions, Crypto, Crowdfunding, Patrimoine)
  * to provide exhaustive, granular position visibility to Gemini.
  */
-function compactPortfolioData(portfolioData: {
-  patrimoine?: any[];
-  pea?: any[];
-  cto?: any[];
-  peaPme?: any[];
-  pea_pme?: any[];
-  revolut?: any[];
-  revolut_actions?: any[];
-  travail_cto_peapme?: any[];
-  crypto?: any[];
-  crowdfunding?: any[];
-}) {
+function compactPortfolioData(portfolioData: GeminiPortfolioInput) {
+  const patrimoineRows = toRowArray(portfolioData.patrimoine);
+  const peaRows = toRowArray(portfolioData.pea);
+  const ctoRows = toRowArray(portfolioData.cto);
+  const peaPmeRows = toRowArray(portfolioData.peaPme);
+  const peaPmeSnakeRows = toRowArray(portfolioData.pea_pme);
+  const revolutRows = toRowArray(portfolioData.revolut);
+  const revolutSnakeRows = toRowArray(portfolioData.revolut_actions);
+  const travailCtoPeaPmeRows = toRowArray(portfolioData.travail_cto_peapme);
+  const cryptoRows = toRowArray(portfolioData.crypto);
+  const crowdfundingRows = toRowArray(portfolioData.crowdfunding);
+
   // 1. Patrimoine global (avec Type exact, Bloqué/Disponible et synthèse liquidité)
-  const patrimoineSummary = summarizePatrimoineRows(portfolioData.patrimoine || []);
+  const patrimoineSummary = summarizePatrimoineRows(patrimoineRows);
   const cleanPatrimoine = patrimoineSummary.items.map((item) => ({
     nom: item.name,
     type: item.typeRaw,
@@ -146,8 +259,42 @@ function compactPortfolioData(portfolioData: {
     repartition_par_type: patrimoineSummary.typeBreakdown,
   };
 
+function mapTravailCtoPeaPmeRows(rows: PortfolioRow[], compte: string) {
+  return rows
+    .filter((row) => {
+      const shares = Number(row['actions'] ?? row["Nombre d'actions"] ?? row['Nombre Actions'] ?? 0);
+      return shares > 0;
+    })
+    .map((row) => {
+      const nom = String(row['nom'] || row['Nom'] || row['Entreprise'] || row['Société'] || '').trim();
+      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
+      const actions = Number(row['actions'] ?? row["Nombre d'actions"] ?? row['Nombre Actions'] ?? 0);
+      const cours = Number(row['cours'] ?? row['Cours action jour'] ?? row['Prx Individuel'] ?? 0);
+      const valeur = Number(row['valeur'] ?? row['Valeur Totale du jour'] ?? row['Valeur Totale'] ?? (actions * cours) ?? 0);
+      const coutAchat = Number(row['coutAchat'] ?? row['cout_achat'] ?? row['SUM de Total cost of Transaction'] ?? row['Prix Achat'] ?? 0);
+      const pru = Number(row['pru'] ?? (actions > 0 && coutAchat > 0 ? coutAchat / actions : cours) ?? 0);
+      const pvMv = Number(row['pvMv'] ?? row['pv_mv_latente'] ?? (valeur - coutAchat) ?? 0);
+      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? (coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0));
+      const dividendes = Number(row['dividendes'] ?? row['Dividendes Totaux'] ?? row['Somme de Dividendes'] ?? 0);
+
+      return {
+        nom,
+        ticker,
+        compte,
+        actions: Math.round(actions * 1000) / 1000,
+        cours: Math.round(cours * 100) / 100,
+        pru: Math.round(pru * 100) / 100,
+        valeur: Math.round(valeur * 100) / 100,
+        cout_achat: Math.round(coutAchat * 100) / 100,
+        pv_mv_latente: Math.round(pvMv * 100) / 100,
+        perf_pct: Math.round(perfPct * 10) / 10,
+        dividendes: Math.round(dividendes * 100) / 100,
+      };
+    });
+}
+
   // 2. PEA (Plan d'Épargne en Actions)
-  const cleanPEA = (portfolioData.pea || [])
+  const cleanPEA = peaRows
     .filter((row) => {
       const shares = Number(row['actions'] ?? row['Nombre Actions'] ?? row['Quantité'] ?? 0);
       return shares > 0;
@@ -179,89 +326,27 @@ function compactPortfolioData(portfolioData: {
     });
 
   // 3. CTO (Compte-Titres Ordinaire)
-  let rawCtoRows = portfolioData.cto || [];
-  if (rawCtoRows.length === 0 && portfolioData.travail_cto_peapme) {
-    rawCtoRows = portfolioData.travail_cto_peapme.filter((r) => {
+  let rawCtoRows = ctoRows;
+  if (rawCtoRows.length === 0 && travailCtoPeaPmeRows.length > 0) {
+    rawCtoRows = travailCtoPeaPmeRows.filter((r) => {
       const c = String(r['Compte'] || '').toLowerCase();
       return c === 'ordinaire' || c.includes('cto');
     });
   }
-
-  const cleanCTO = rawCtoRows
-    .filter((row) => {
-      const shares = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
-      return shares > 0;
-    })
-    .map((row) => {
-      const nom = String(row['nom'] || row['Nom'] || row['Entreprise'] || row['Société'] || '').trim();
-      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
-      const actions = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
-      const cours = Number(row['cours'] ?? row['Cours action jour'] ?? row['Prx Individuel'] ?? 0);
-      const valeur = Number(row['valeur'] ?? row['Valeur Totale du jour'] ?? row['Valeur Totale'] ?? (actions * cours) ?? 0);
-      const coutAchat = Number(row['coutAchat'] ?? row['cout_achat'] ?? row['SUM de Total cost of Transaction'] ?? row['Prix Achat'] ?? 0);
-      const pru = Number(row['pru'] ?? (actions > 0 && coutAchat > 0 ? coutAchat / actions : cours) ?? 0);
-      const pvMv = Number(row['pvMv'] ?? row['pv_mv_latente'] ?? (valeur - coutAchat) ?? 0);
-      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? (coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0));
-      const dividendes = Number(row['dividendes'] ?? row['Dividendes Totaux'] ?? row['Somme de Dividendes'] ?? 0);
-
-      return {
-        nom,
-        ticker,
-        compte: 'CTO (Compte-Titres)',
-        actions: Math.round(actions * 1000) / 1000,
-        cours: Math.round(cours * 100) / 100,
-        pru: Math.round(pru * 100) / 100,
-        valeur: Math.round(valeur * 100) / 100,
-        cout_achat: Math.round(coutAchat * 100) / 100,
-        pv_mv_latente: Math.round(pvMv * 100) / 100,
-        perf_pct: Math.round(perfPct * 10) / 10,
-        dividendes: Math.round(dividendes * 100) / 100,
-      };
-    });
+  const cleanCTO = mapTravailCtoPeaPmeRows(rawCtoRows, 'CTO (Compte-Titres)');
 
   // 4. PEA PME
-  let rawPmeRows = portfolioData.peaPme || portfolioData.pea_pme || [];
-  if (rawPmeRows.length === 0 && portfolioData.travail_cto_peapme) {
-    rawPmeRows = portfolioData.travail_cto_peapme.filter((r) => {
+  let rawPmeRows = peaPmeRows.length > 0 ? peaPmeRows : peaPmeSnakeRows;
+  if (rawPmeRows.length === 0 && travailCtoPeaPmeRows.length > 0) {
+    rawPmeRows = travailCtoPeaPmeRows.filter((r) => {
       const c = String(r['Compte'] || '').toLowerCase();
       return c === 'pea_pme' || c.includes('pme');
     });
   }
-
-  const cleanPEAPME = rawPmeRows
-    .filter((row) => {
-      const shares = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
-      return shares > 0;
-    })
-    .map((row) => {
-      const nom = String(row['nom'] || row['Nom'] || row['Entreprise'] || row['Société'] || '').trim();
-      const ticker = String(row['ticker'] || row['Ticker'] || '').trim();
-      const actions = Number(row['actions'] ?? row['Nombre d\'actions'] ?? row['Nombre Actions'] ?? 0);
-      const cours = Number(row['cours'] ?? row['Cours action jour'] ?? row['Prx Individuel'] ?? 0);
-      const valeur = Number(row['valeur'] ?? row['Valeur Totale du jour'] ?? row['Valeur Totale'] ?? (actions * cours) ?? 0);
-      const coutAchat = Number(row['coutAchat'] ?? row['cout_achat'] ?? row['SUM de Total cost of Transaction'] ?? row['Prix Achat'] ?? 0);
-      const pru = Number(row['pru'] ?? (actions > 0 && coutAchat > 0 ? coutAchat / actions : cours) ?? 0);
-      const pvMv = Number(row['pvMv'] ?? row['pv_mv_latente'] ?? (valeur - coutAchat) ?? 0);
-      const perfPct = Number(row['perfPct'] ?? row['perf_pct'] ?? (coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0));
-      const dividendes = Number(row['dividendes'] ?? row['Dividendes Totaux'] ?? row['Somme de Dividendes'] ?? 0);
-
-      return {
-        nom,
-        ticker,
-        compte: 'PEA PME',
-        actions: Math.round(actions * 1000) / 1000,
-        cours: Math.round(cours * 100) / 100,
-        pru: Math.round(pru * 100) / 100,
-        valeur: Math.round(valeur * 100) / 100,
-        cout_achat: Math.round(coutAchat * 100) / 100,
-        pv_mv_latente: Math.round(pvMv * 100) / 100,
-        perf_pct: Math.round(perfPct * 10) / 10,
-        dividendes: Math.round(dividendes * 100) / 100,
-      };
-    });
+  const cleanPEAPME = mapTravailCtoPeaPmeRows(rawPmeRows, 'PEA PME');
 
   // 5. Revolut Actions & ETFs
-  const rawRevolutRows = portfolioData.revolut || portfolioData.revolut_actions || [];
+  const rawRevolutRows = revolutRows.length > 0 ? revolutRows : revolutSnakeRows;
   const cleanRevolut = rawRevolutRows
     .filter((row) => {
       const shares = Number(row['actions'] ?? row['shares'] ?? row['Quantité'] ?? 0);
@@ -299,8 +384,8 @@ function compactPortfolioData(portfolioData: {
     });
 
   // 6. Crypto
-  const cleanCrypto = (portfolioData.crypto || [])
-    .filter((row) => row && Object.keys(row).length > 0)
+  const cleanCrypto = cryptoRows
+    .filter((row) => Object.keys(row).length > 0)
     .map((row) => ({
       crypto: row['crypto'] || row['Actif'] || row['Nom'] || row['Crypto'] || row['Symbole'] || '',
       quantite: Number(row['quantite'] ?? row['Quantité'] ?? 0),
@@ -310,7 +395,7 @@ function compactPortfolioData(portfolioData: {
     }));
 
   // 7. Crowdfunding (prioritize active investments with capital still invested)
-  const rawCf = portfolioData.crowdfunding || [];
+  const rawCf = crowdfundingRows;
   const activeCf = rawCf.filter((r) => {
     const stillInvested = Number(r['valeurEncoreInvestie'] ?? r['Valeur encore investie'] ?? 0);
     return stillInvested > 0 || r['statut'] === 'En cours';
@@ -352,55 +437,232 @@ function compactPortfolioData(portfolioData: {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function executeWithModelFallback<T>(
-  fn: (modelName: string) => Promise<T>
+function redactSecretsFromText(text: string): string {
+  return text
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, '[REDACTED_KEY]');
+}
+
+function getSafeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? 'Erreur inconnue');
+  return redactSecretsFromText(raw);
+}
+
+const QUOTA_ERROR_TOKENS = ['429', 'resource_exhausted', 'quota'] as const;
+const AUTH_ERROR_TOKENS = [
+  '401',
+  '403',
+  'api_key_invalid',
+  'api key not valid',
+  'permission_denied',
+  'unauthenticated',
+] as const;
+const NOT_FOUND_ERROR_TOKENS = ['404', 'not_found'] as const;
+const NON_RETRYABLE_TOKENS = [
+  '400',
+  ...QUOTA_ERROR_TOKENS,
+  ...AUTH_ERROR_TOKENS,
+  ...NOT_FOUND_ERROR_TOKENS,
+] as const;
+
+function matchesErrorTokens(message: string, tokens: ReadonlyArray<string>): boolean {
+  const lower = message.toLowerCase();
+  return tokens.some((token) => lower.includes(token));
+}
+
+function isNonRetryableGeminiError(errorMessage: string): boolean {
+  return matchesErrorTokens(errorMessage, NON_RETRYABLE_TOKENS);
+}
+
+export function formatGeminiRuntimeError(
+  error: unknown,
+  profileName: string,
+  modelName: string
+): GeminiServiceError {
+  if (error instanceof GeminiServiceError) {
+    return error;
+  }
+
+  const rawMessage = getSafeErrorMessage(error);
+
+  if (matchesErrorTokens(rawMessage, QUOTA_ERROR_TOKENS)) {
+    return new GeminiServiceError(
+      `Quota dépassé (429) sur le profil Gemini « ${profileName} » (modèle ${modelName}). Aucune bascule automatique vers une autre clé n'a été effectuée : changez de profil ou de modèle dans le sélecteur Gemini en haut à droite.`,
+      429
+    );
+  }
+
+  if (matchesErrorTokens(rawMessage, AUTH_ERROR_TOKENS)) {
+    return new GeminiServiceError(
+      `Clé API refusée ou invalide pour le profil Gemini « ${profileName} » (modèle ${modelName}). Vérifiez ou remplacez cette clé dans le sélecteur Gemini.`,
+      400
+    );
+  }
+
+  if (matchesErrorTokens(rawMessage, NOT_FOUND_ERROR_TOKENS)) {
+    return new GeminiServiceError(
+      `Modèle « ${modelName} » introuvable ou inaccessible pour le profil Gemini « ${profileName} ». Sélectionnez un autre modèle dans le sélecteur Gemini.`,
+      400
+    );
+  }
+
+  return new GeminiServiceError(
+    `Erreur Gemini sur le profil « ${profileName} » (${modelName}) : ${rawMessage}`,
+    502
+  );
+}
+
+/**
+ * Exécute un appel sur l'unique modèle et la clé du profil actif, sans jamais
+ * basculer silencieusement vers un autre profil ou un autre modèle.
+ */
+async function executeWithSingleModel<T>(
+  modelName: string,
+  profileName: string,
+  fn: (activeModel: string) => Promise<T>
 ): Promise<T> {
-  let lastError: any = null;
+  let lastError: unknown = null;
   const maxRetriesPerModel = 2;
 
-  for (const model of FALLBACK_MODELS) {
-    for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
-      try {
-        return await fn(model);
-      } catch (error: any) {
-        lastError = error;
-        const errorMessage = error?.message || String(error);
+  for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
+    try {
+      return await fn(modelName);
+    } catch (error: unknown) {
+      lastError = error;
+      const errorMessage = getSafeErrorMessage(error);
 
-        // Do not retry non-transient errors (invalid key, permission denied, model not found, quota exceeded)
-        if (
-          errorMessage.includes('400') ||
-          errorMessage.includes('API_KEY_INVALID') ||
-          errorMessage.includes('403') ||
-          errorMessage.includes('PERMISSION_DENIED') ||
-          errorMessage.includes('404') ||
-          errorMessage.includes('NOT_FOUND') ||
-          errorMessage.includes('429') ||
-          errorMessage.includes('RESOURCE_EXHAUSTED') ||
-          errorMessage.includes('quota')
-        ) {
-          console.warn(`[Gemini] Model ${model} returned non-retryable error: ${errorMessage}`);
-          break;
-        }
-
-        if (attempt < maxRetriesPerModel) {
-          const backoffMs = 400 * Math.pow(2, attempt);
-          console.warn(
-            `[Gemini] Transient error on ${model} (attempt ${attempt + 1}/${maxRetriesPerModel + 1}): ${errorMessage}. Retrying in ${backoffMs}ms...`
-          );
-          await wait(backoffMs);
-          continue;
-        }
-
-        console.warn(`[Gemini] Model ${model} failed after ${maxRetriesPerModel + 1} attempts: ${errorMessage}`);
+      // Do not retry non-transient errors (invalid key, permission denied, model not found, quota exceeded)
+      if (isNonRetryableGeminiError(errorMessage)) {
+        console.warn(
+          `[Gemini] Profil « ${profileName} » (${modelName}) a retourné une erreur non réessayable: ${errorMessage}`
+        );
+        break;
       }
+
+      if (attempt < maxRetriesPerModel) {
+        const backoffMs = 400 * Math.pow(2, attempt);
+        console.warn(
+          `[Gemini] Erreur transitoire sur « ${profileName} » (${modelName}, tentative ${attempt + 1}/${maxRetriesPerModel + 1}): ${errorMessage}. Nouvelle tentative dans ${backoffMs}ms...`
+        );
+        await wait(backoffMs);
+        continue;
+      }
+
+      console.warn(
+        `[Gemini] Échec sur « ${profileName} » (${modelName}) après ${maxRetriesPerModel + 1} tentatives: ${errorMessage}`
+      );
     }
   }
 
-  throw lastError;
+  throw formatGeminiRuntimeError(lastError, profileName, modelName);
+}
+
+function fallbackModelsResult(warning: string): ListGeminiModelsResult {
+  return {
+    models: [...FALLBACK_GEMINI_MODELS_LIST],
+    source: 'fallback',
+    warning,
+  };
+}
+
+/**
+ * Liste les modèles génératifs Gemini disponibles auprès de Google pour un `profileId` ou une `apiKey` fournie.
+ * Ne journalise jamais `apiKey`.
+ */
+export async function listAvailableGeminiModels(
+  options: { profileId?: string; apiKey?: string } = {},
+  clientFactory: GeminiClientFactory = createGeminiClient
+): Promise<ListGeminiModelsResult> {
+  let resolvedApiKey = options.apiKey?.trim() || '';
+  let profileLabel = 'Clé saisie';
+
+  if (!resolvedApiKey) {
+    const resolved = await resolveGeminiApiKeyForProfile(options.profileId);
+    resolvedApiKey = resolved.apiKey;
+    profileLabel = resolved.profileName;
+  }
+
+  if (!resolvedApiKey) {
+    return fallbackModelsResult(
+      `Aucune clé API configurée pour « ${profileLabel} ». Liste locale affichée.`
+    );
+  }
+
+  const client = clientFactory(resolvedApiKey);
+  if (!client) {
+    return fallbackModelsResult(
+      `Client Gemini indisponible pour « ${profileLabel} ». Liste locale affichée.`
+    );
+  }
+
+  try {
+    const pager = await client.models.list();
+    const seen = new Set<string>();
+    const models: GeminiDiscoveredModel[] = [];
+
+    for await (const rawModel of pager) {
+      const id = (rawModel.name ?? '').replace(/^models\//, '').trim();
+      if (!id || seen.has(id)) continue;
+
+      const lowerId = id.toLowerCase();
+      if (!lowerId.includes('gemini')) continue;
+      if (
+        lowerId.includes('embedding') ||
+        lowerId.includes('aqa') ||
+        lowerId.includes('-tts') ||
+        lowerId.includes('imagen') ||
+        lowerId.includes('veo') ||
+        lowerId.includes('transcribe')
+      ) {
+        continue;
+      }
+
+      const actions = rawModel.supportedActions;
+      if (actions && actions.length > 0 && !actions.includes('generateContent')) {
+        continue;
+      }
+
+      seen.add(id);
+      const displayName = rawModel.displayName?.trim();
+      models.push({
+        id,
+        label:
+          displayName && displayName.toLowerCase() !== id.toLowerCase()
+            ? `${id} (${displayName})`
+            : id,
+        description: rawModel.description?.trim() || undefined,
+      });
+    }
+
+    const sortedModels = models.toSorted((a, b) =>
+      b.id.localeCompare(a.id, 'en', { numeric: true })
+    );
+
+    if (sortedModels.length === 0) {
+      return fallbackModelsResult(
+        `Aucun modèle compatible generateContent retourné pour « ${profileLabel} ». Liste locale affichée.`
+      );
+    }
+
+    return {
+      models: sortedModels,
+      source: 'live',
+    };
+  } catch (error: unknown) {
+    const safeMsg = getSafeErrorMessage(error);
+    console.warn(`[Gemini] Impossible de lister les modèles pour « ${profileLabel} »: ${safeMsg}`);
+    const isAuthIssue = matchesErrorTokens(safeMsg, ['400', ...AUTH_ERROR_TOKENS]);
+
+    return fallbackModelsResult(
+      isAuthIssue
+        ? `Clé API refusée par Google AI pour « ${profileLabel} ». Vérifiez la clé ou saisissez le modèle manuellement.`
+        : `Google AI inaccessible pour « ${profileLabel} ». Liste locale affichée (saisie manuelle possible).`
+    );
+  }
 }
 
 // Heuristic fallback calculation in case all models exceed quotas or network issues
-function generateHeuristicAnalysis(portfolioData: any): AIAnalysisResult {
+function generateHeuristicAnalysis(portfolioData: GeminiPortfolioInput): AIAnalysisResult {
   const compacted = compactPortfolioData(portfolioData);
 
   const pea = compacted.pea;
@@ -411,24 +673,24 @@ function generateHeuristicAnalysis(portfolioData: any): AIAnalysisResult {
   const crowdfunding = compacted.crowdfunding;
 
   // PEA Calculations
-  const peaSorted = [...pea].sort((a, b) => b.perf_pct - a.perf_pct);
+  const peaSorted = pea.toSorted((a, b) => b.perf_pct - a.perf_pct);
   const peaTop = peaSorted.slice(0, 3).map((p) => `${p.nom} (+${p.perf_pct.toFixed(1)}% | ${p.pv_mv_latente.toFixed(0)}€)`);
   const peaUnder = peaSorted.filter((p) => p.perf_pct < 0).map((p) => `${p.nom} (${p.perf_pct.toFixed(1)}% | ${p.pv_mv_latente.toFixed(0)}€)`);
   const totalPeaVal = pea.reduce((acc, p) => acc + (p.valeur || 0), 0);
   const totalPeaDiv = pea.reduce((acc, p) => acc + (p.dividendes || 0), 0);
 
   // CTO Calculations
-  const ctoSorted = [...cto].sort((a, b) => b.perf_pct - a.perf_pct);
+  const ctoSorted = cto.toSorted((a, b) => b.perf_pct - a.perf_pct);
   const ctoTop = ctoSorted.slice(0, 3).map((c) => `${c.nom} (+${c.perf_pct.toFixed(1)}% | ${c.valeur.toFixed(0)}€)`);
   const totalCtoVal = cto.reduce((acc, c) => acc + (c.valeur || 0), 0);
 
   // PEA PME Calculations
-  const pmeSorted = [...peaPme].sort((a, b) => b.perf_pct - a.perf_pct);
+  const pmeSorted = peaPme.toSorted((a, b) => b.perf_pct - a.perf_pct);
   const pmeTop = pmeSorted.slice(0, 3).map((m) => `${m.nom} (${m.valeur.toFixed(0)}€)`);
   const totalPmeVal = peaPme.reduce((acc, m) => acc + (m.valeur || 0), 0);
 
   // Revolut Calculations
-  const revSorted = [...revolut].sort((a, b) => b.perf_pct - a.perf_pct);
+  const revSorted = revolut.toSorted((a, b) => b.perf_pct - a.perf_pct);
   const revTop = revSorted.slice(0, 3).map((r) => `${r.nom} (${r.ticker}) (+${r.perf_pct.toFixed(1)}% | ${r.valeur_eur.toFixed(0)}€)`);
   const totalRevVal = revolut.reduce((acc, r) => acc + (r.valeur_eur || 0), 0);
   const totalRevDiv = revolut.reduce((acc, r) => acc + (r.dividendes_eur || 0), 0);
@@ -532,12 +794,16 @@ function generateHeuristicAnalysis(portfolioData: any): AIAnalysisResult {
   };
 }
 
-export async function analyzePortfolio(portfolioData?: any): Promise<AIAnalysisResult> {
+export async function analyzePortfolio(
+  portfolioData?: GeminiPortfolioInput,
+  clientFactory: GeminiClientFactory = createGeminiClient
+): Promise<AIAnalysisResult> {
+  let resolvedPayload: GeminiPortfolioInput = portfolioData ?? {};
   // If no portfolioData provided (autonomous background agent mode), load directly from Google Sheets backend service
-  if (!portfolioData || Object.keys(portfolioData).length === 0) {
+  if (Object.keys(resolvedPayload).length === 0) {
     try {
       const context = await getPortfolioContextForAI();
-      portfolioData = {
+      resolvedPayload = {
         pea: context.peaPositions,
         revolut: context.revolutTransactions,
         cto: context.ctoPositions,
@@ -545,25 +811,28 @@ export async function analyzePortfolio(portfolioData?: any): Promise<AIAnalysisR
       };
     } catch (e) {
       console.warn('[analyzePortfolio] Failed to load autonomous backend context:', e);
-      portfolioData = portfolioData || {};
     }
   }
 
-  const cacheKey = getCacheKey(portfolioData);
+  const runtimeConfig = await getActiveGeminiRuntimeConfig();
+  const cacheKey = getCacheKey(resolvedPayload, runtimeConfig.profileId, runtimeConfig.modelName);
   const now = Date.now();
 
-  // Check cache first
+  // Check cache first (avoid instantiating a Gemini client on cache hit)
   if (analysisCache && analysisCache.key === cacheKey && now - analysisCache.entry.timestamp < CACHE_TTL_MS) {
     return analysisCache.entry.data;
   }
 
   // Compact payload to dramatically reduce tokens while keeping 100% of the positions across all accounts
-  const compactedData = compactPortfolioData(portfolioData);
+  const compactedData = compactPortfolioData(resolvedPayload);
 
-  const ai = getGeminiClient();
+  const runtime = resolveRuntimeClient(runtimeConfig, clientFactory);
+  const ai = runtime.client;
   if (!ai) {
-    console.info('[Gemini] GEMINI_API_KEY absente — bascule sur le moteur heuristique local.');
-    const fallbackResult = generateHeuristicAnalysis(portfolioData);
+    console.info(
+      `[Gemini] Clé API absente pour le profil « ${runtime.profileName} » (${runtime.modelName}) — bascule sur le moteur heuristique local.`
+    );
+    const fallbackResult = generateHeuristicAnalysis(resolvedPayload);
     analysisCache = {
       key: cacheKey,
       entry: { data: fallbackResult, timestamp: now },
@@ -599,8 +868,11 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
 `;
 
   try {
-    const result = await executeWithModelFallback(async (modelName) => {
-      const response = await ai.models.generateContent({
+    const result = await executeWithSingleModel(
+      runtime.modelName,
+      runtime.profileName,
+      async (modelName) => {
+        const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
         config: {
@@ -761,8 +1033,11 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
 
     return result;
   } catch (error) {
-    console.error('All Gemini model calls exhausted or hit quota limit. Using financial heuristic engine...', error);
-    const fallbackResult = generateHeuristicAnalysis(portfolioData);
+    const formatted = formatGeminiRuntimeError(error, runtime.profileName, runtime.modelName);
+    console.error(
+      `[Gemini] ${formatted.message} Repli déterministe sur le moteur heuristique local.`
+    );
+    const fallbackResult = generateHeuristicAnalysis(resolvedPayload);
     analysisCache = {
       key: cacheKey,
       entry: { data: fallbackResult, timestamp: now },
@@ -771,30 +1046,15 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
   }
 }
 
-function buildAskQuestionFallback(compacted: ReturnType<typeof compactPortfolioData>): string {
-  return `### Diagnostic financier multi-comptes
-
-D'après les données consolidées de votre portefeuille :
-- **PEA (${compacted.pea.length} positions)** : Bonne diversification sur les grandes valeurs avec flux de dividendes récurrents.
-- **CTO (${compacted.cto.length} positions)** : Exposition aux ETFs mondiaux, sectoriels et factoriels.
-- **PEA PME (${compacted.pea_pme.length} positions)** : Participation dans des petites et moyennes capitalisations ciblées.
-- **Revolut (${compacted.revolut_actions.length} positions)** : Exposition aux leaders technologiques et de rendement américains et internationaux.
-- **Crypto & Crowdfunding** : Rendement contractuel et potentiel asymétrique.
-
-*Note : L'API d'inférence est indisponible ou sans clé configurée. Vos données restent complètes et synchronisées.*`;
-}
-
 export async function askPortfolioQuestion(
-  portfolioData: any,
+  portfolioData: GeminiPortfolioInput,
   question: string,
-  history: Array<{ role: string; text: string }> = []
+  history: Array<{ role: string; text: string }> = [],
+  clientFactory: GeminiClientFactory = createGeminiClient
 ): Promise<string> {
+  const runtime = await requireActiveGeminiRuntime(clientFactory);
+  const ai = runtime.client;
   const compacted = compactPortfolioData(portfolioData);
-  const ai = getGeminiClient();
-  if (!ai) {
-    console.info('[Gemini] GEMINI_API_KEY absente — réponse heuristique locale pour askPortfolioQuestion.');
-    return buildAskQuestionFallback(compacted);
-  }
   const formattedHistory = history
     .slice(-6) // Keep last 6 exchanges to maintain context while controlling token size
     .map((item) => `${item.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${item.text}`)
@@ -853,8 +1113,10 @@ Instructions impératives :
 - Sois direct, bienveillant, et donne des conseils avisés.
 `;
 
-  try {
-    return await executeWithModelFallback(async (modelName) => {
+  return await executeWithSingleModel(
+    runtime.modelName,
+    runtime.profileName,
+    async (modelName) => {
       const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
@@ -865,11 +1127,8 @@ Instructions impératives :
       });
 
       return response.text || 'Aucune réponse générée.';
-    });
-  } catch (error) {
-    console.error('Error during question answering via Gemini:', error);
-    return buildAskQuestionFallback(compacted);
-  }
+    }
+  );
 }
 
 export interface StockRetirementAuditParams {
@@ -879,22 +1138,13 @@ export interface StockRetirementAuditParams {
   currentHoldingContext?: string;
 }
 
-function buildStockRetirementFallback(stockName: string): string {
-  return `### 🛡️ Diagnostic Action & Stratégie Rente Retraite
-- **Action analysée** : ${stockName}
-- **Objectif Retraite** : Priorité à la solidité du dividende, au payout ratio maîtrisé et à un faible bêta pour préserver le capital.
-*(Le service d'analyse IA est indisponible ou sans clé configurée, veuillez réessayer ultérieurement)*`;
-}
-
 export async function evaluateStockForRetirement(
-  portfolioData: any,
-  params: StockRetirementAuditParams
+  portfolioData: GeminiPortfolioInput,
+  params: StockRetirementAuditParams,
+  clientFactory: GeminiClientFactory = createGeminiClient
 ): Promise<string> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    console.info('[Gemini] GEMINI_API_KEY absente — réponse heuristique locale pour evaluateStockForRetirement.');
-    return buildStockRetirementFallback(params.stockName);
-  }
+  const runtime = await requireActiveGeminiRuntime(clientFactory);
+  const ai = runtime.client;
   const compacted = compactPortfolioData(portfolioData);
   const prompt = `
 Tu es un gérant de portefeuille privé senior et conseiller patrimonial spécialisé dans la préparation et la gestion de la retraite (phase de transition d'accumulation vers la phase de rente et distribution de revenus).
@@ -949,8 +1199,10 @@ Rédige une note d'analyse financière et patrimoniale exhaustive, claire, direc
 Réponds impérativement en français avec un ton expert, bienveillant, transparent et rigoureusement axé sur la sécurité patrimoniale de la retraite.
 `;
 
-  try {
-    return await executeWithModelFallback(async (modelName) => {
+  return await executeWithSingleModel(
+    runtime.modelName,
+    runtime.profileName,
+    async (modelName) => {
       const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
@@ -961,11 +1213,8 @@ Réponds impérativement en français avec un ton expert, bienveillant, transpar
       });
 
       return response.text || 'Audit action et retraite indisponible.';
-    });
-  } catch (error) {
-    console.error('Error in evaluateStockForRetirement:', error);
-    return buildStockRetirementFallback(params.stockName);
-  }
+    }
+  );
 }
 
 export interface ForecastMonthPoint {
@@ -1016,12 +1265,13 @@ export interface NetWorthForecastResult {
 
 export async function generateNetWorthForecast(
   historyPoints: Array<{ date: string; value: number; timestamp?: number }>,
-  portfolioSummary?: any
+  portfolioSummary?: unknown,
+  clientFactory: GeminiClientFactory = createGeminiClient
 ): Promise<NetWorthForecastResult> {
   // Sort and filter points
   const cleanPoints = (historyPoints || [])
     .filter((p) => p && typeof p.value === 'number' && p.value > 0)
-    .sort((a, b) => {
+    .toSorted((a, b) => {
       const tA = a.timestamp || new Date(a.date).getTime() || 0;
       const tB = b.timestamp || new Date(b.date).getTime() || 0;
       return tA - tB;
@@ -1091,15 +1341,21 @@ Réponds impérativement en français au format JSON strict conforme au schéma 
     return (val >= 0 ? '+' : '') + val.toFixed(2);
   }
 
-  const ai = getGeminiClient();
+  const runtime = await resolveActiveGeminiRuntime(clientFactory);
+  const ai = runtime.client;
   if (!ai) {
-    console.info('[Gemini] GEMINI_API_KEY absente — projection actuarielle locale.');
+    console.info(
+      `[Gemini] Clé API absente pour le profil « ${runtime.profileName} » (${runtime.modelName}) — projection actuarielle locale.`
+    );
     return generateActuarialFallbackForecast(currentVal, startVal, deltaEur12M, raw12MPct);
   }
 
   try {
-    return await executeWithModelFallback(async (modelName) => {
-      const response = await ai.models.generateContent({
+    return await executeWithSingleModel(
+      runtime.modelName,
+      runtime.profileName,
+      async (modelName) => {
+        const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
         config: {
@@ -1219,10 +1475,14 @@ Réponds impérativement en français au format JSON strict conforme au schéma 
       });
 
       const text = response.text || '{}';
-      return JSON.parse(text) as NetWorthForecastResult;
-    });
+        return JSON.parse(text) as NetWorthForecastResult;
+      }
+    );
   } catch (error) {
-    console.warn('Gemini forecast generation failed, calculating fallback actuarial projection:', error);
+    const formatted = formatGeminiRuntimeError(error, runtime.profileName, runtime.modelName);
+    console.warn(
+      `[Gemini] ${formatted.message} Repli déterministe sur la projection actuarielle locale.`
+    );
     return generateActuarialFallbackForecast(currentVal, startVal, deltaEur12M, raw12MPct);
   }
 }

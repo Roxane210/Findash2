@@ -4,7 +4,18 @@ import {
   askPortfolioQuestion,
   evaluateStockForRetirement,
   generateNetWorthForecast,
+  GeminiServiceError,
+  invalidateGeminiAnalysisCache,
+  listAvailableGeminiModels,
 } from './geminiService';
+import {
+  createGeminiProfile,
+  deleteGeminiProfile,
+  GeminiConfigStoreError,
+  getPublicGeminiConfig,
+  selectActiveGeminiProfile,
+  updateGeminiProfile,
+} from './geminiConfigStore';
 import {
   getCAC40Data,
   getCryptoMarketData,
@@ -74,6 +85,11 @@ import {
   askGeminiBodySchema,
   evaluateStockRetirementBodySchema,
   projectWealthBodySchema,
+  geminiProfileIdParamsSchema,
+  selectActiveGeminiBodySchema,
+  createGeminiProfileBodySchema,
+  updateGeminiProfileBodySchema,
+  listGeminiModelsBodySchema,
   updateSettingsBodySchema,
 } from './schemas';
 
@@ -744,6 +760,147 @@ apiRouter.get('/market/benchmarks', async (req: Request, res: Response) => {
   }
 });
 
+// --- Gemini API Key & Model Profiles Endpoints ---
+
+function handleGeminiRouteError(
+  res: Response,
+  error: unknown,
+  routeLabel: string,
+  fallbackMessage: string
+) {
+  if (error instanceof GeminiConfigStoreError || error instanceof GeminiServiceError) {
+    return res.status(error.statusCode).json({
+      success: false,
+      error: error.message,
+    });
+  }
+  const safeMessage = error instanceof Error ? error.message : fallbackMessage;
+  console.error(`API ${routeLabel} error: ${safeMessage}`);
+  return res.status(500).json({
+    success: false,
+    error: safeMessage || fallbackMessage,
+  });
+}
+
+apiRouter.get('/gemini/config', async (_req: Request, res: Response) => {
+  try {
+    const config = await getPublicGeminiConfig();
+    res.json({ success: true, config });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'GET /gemini/config',
+      'Erreur lors du chargement de la configuration Gemini.'
+    );
+  }
+});
+
+apiRouter.put('/gemini/active', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, selectActiveGeminiBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const config = await selectActiveGeminiProfile(bodyData.profileId, bodyData.model);
+    invalidateGeminiAnalysisCache();
+    res.json({ success: true, config });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'PUT /gemini/active',
+      'Erreur lors du changement de profil Gemini actif.'
+    );
+  }
+});
+
+apiRouter.post('/gemini/profiles', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, createGeminiProfileBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const config = await createGeminiProfile({
+      name: bodyData.name,
+      apiKey: bodyData.apiKey,
+      model: bodyData.model,
+      activate: bodyData.activate,
+    });
+    if (bodyData.activate) {
+      invalidateGeminiAnalysisCache();
+    }
+    res.status(201).json({ success: true, config });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /gemini/profiles',
+      'Erreur lors de la création du profil Gemini.'
+    );
+  }
+});
+
+apiRouter.patch('/gemini/profiles/:id', async (req: Request, res: Response) => {
+  try {
+    const paramsData = validateOrRespond(res, geminiProfileIdParamsSchema, req.params);
+    if (!paramsData) return;
+    const bodyData = validateOrRespond(res, updateGeminiProfileBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const config = await updateGeminiProfile(paramsData.id, {
+      name: bodyData.name,
+      model: bodyData.model,
+      apiKey: bodyData.apiKey,
+    });
+    invalidateGeminiAnalysisCache();
+    res.json({ success: true, config });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'PATCH /gemini/profiles/:id',
+      'Erreur lors de la mise à jour du profil Gemini.'
+    );
+  }
+});
+
+apiRouter.delete('/gemini/profiles/:id', async (req: Request, res: Response) => {
+  try {
+    const paramsData = validateOrRespond(res, geminiProfileIdParamsSchema, req.params);
+    if (!paramsData) return;
+    const config = await deleteGeminiProfile(paramsData.id);
+    invalidateGeminiAnalysisCache();
+    res.json({ success: true, config });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'DELETE /gemini/profiles/:id',
+      'Erreur lors de la suppression du profil Gemini.'
+    );
+  }
+});
+
+apiRouter.post('/gemini/models', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, listGeminiModelsBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const result = await listAvailableGeminiModels({
+      profileId: bodyData.profileId,
+      apiKey: bodyData.apiKey,
+    });
+    res.json({
+      success: true,
+      models: result.models,
+      source: result.source,
+      ...(result.warning ? { warning: result.warning } : {}),
+    });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /gemini/models',
+      'Erreur lors de la récupération des modèles Gemini.'
+    );
+  }
+});
+
 // --- Gemini AI Endpoints ---
 
 apiRouter.post('/analyze-portfolio', async (req: Request, res: Response) => {
@@ -752,12 +909,13 @@ apiRouter.post('/analyze-portfolio', async (req: Request, res: Response) => {
     if (!bodyData) return;
     const result = await analyzePortfolio(bodyData);
     res.json({ success: true, data: result });
-  } catch (error: any) {
-    console.error('API /analyze-portfolio error:', error);
-    res.status(500).json({
-      success: false,
-      error: error?.message || 'Erreur lors de l\'analyse du portefeuille par Gemini.',
-    });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /analyze-portfolio',
+      "Erreur lors de l'analyse du portefeuille par Gemini."
+    );
   }
 });
 
@@ -768,12 +926,13 @@ apiRouter.post('/ask-gemini', async (req: Request, res: Response) => {
     const { question, portfolioData, history } = bodyData;
     const answer = await askPortfolioQuestion(portfolioData, question, history);
     res.json({ success: true, answer });
-  } catch (error: any) {
-    console.error('API /ask-gemini error:', error);
-    res.status(500).json({
-      success: false,
-      error: error?.message || 'Erreur lors de la réponse par Gemini.',
-    });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /ask-gemini',
+      'Erreur lors de la réponse par Gemini.'
+    );
   }
 });
 
@@ -784,12 +943,13 @@ apiRouter.post('/evaluate-stock-retirement', async (req: Request, res: Response)
     const { portfolioData, params } = bodyData;
     const evaluation = await evaluateStockForRetirement(portfolioData, params);
     res.json({ success: true, evaluation });
-  } catch (error: any) {
-    console.error('API /evaluate-stock-retirement error:', error);
-    res.status(500).json({
-      success: false,
-      error: error?.message || 'Erreur lors de l\'évaluation retraite de l\'action par Gemini.',
-    });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /evaluate-stock-retirement',
+      "Erreur lors de l'évaluation retraite de l'action par Gemini."
+    );
   }
 });
 
@@ -800,12 +960,13 @@ apiRouter.post('/project-wealth', async (req: Request, res: Response) => {
     const { historyPoints, portfolioSummary } = bodyData;
     const forecast = await generateNetWorthForecast(historyPoints, portfolioSummary);
     res.json({ success: true, forecast });
-  } catch (error: any) {
-    console.error('API /project-wealth error:', error);
-    res.status(500).json({
-      success: false,
-      error: error?.message || 'Erreur lors de la génération de la projection de croissance par Gemini.',
-    });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /project-wealth',
+      'Erreur lors de la génération de la projection de croissance par Gemini.'
+    );
   }
 });
 

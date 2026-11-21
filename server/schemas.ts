@@ -5,6 +5,7 @@ import {
   envelopeFiscalOverrideSchema,
   fiscalOverridesSchema,
 } from './settingsStore';
+import { DEFAULT_GEMINI_MODEL } from './geminiConfigStore';
 
 export {
   alertPreferencesSchema,
@@ -210,6 +211,80 @@ export const projectWealthBodySchema = z.object({
     .min(1, 'Historique des points de patrimoine (historyPoints) requis.')
     .max(5000),
   portfolioSummary: z.record(z.string(), z.unknown()).optional(),
+});
+
+// --- Gemini AI Profiles & Models ---
+
+export const geminiProfileIdParamsSchema = z.object({
+  id: z
+    .string({ error: 'Identifiant de profil Gemini requis.' })
+    .trim()
+    .min(1, 'Identifiant de profil Gemini requis.')
+    .max(100, 'Identifiant de profil Gemini trop long.'),
+});
+
+export const selectActiveGeminiBodySchema = z.object({
+  profileId: z
+    .string({ error: 'Identifiant de profil (profileId) requis.' })
+    .trim()
+    .min(1, 'Identifiant de profil (profileId) requis.')
+    .max(100, 'Identifiant de profil trop long.'),
+  model: z
+    .string()
+    .trim()
+    .min(1, 'Identifiant de modèle Gemini invalide.')
+    .max(128, 'Identifiant de modèle Gemini trop long.')
+    .optional(),
+});
+
+export const createGeminiProfileBodySchema = z.object({
+  name: z
+    .string({ error: 'Nom du profil Gemini requis.' })
+    .trim()
+    .min(1, 'Nom du profil Gemini requis.')
+    .max(60, 'Nom du profil trop long (60 caractères max).'),
+  apiKey: z
+    .string({ error: 'Clé API Gemini requise.' })
+    .trim()
+    .min(1, 'Clé API Gemini requise.')
+    .max(512, 'Clé API Gemini trop longue.'),
+  model: z
+    .string()
+    .trim()
+    .min(1, 'Identifiant de modèle Gemini invalide.')
+    .max(128, 'Identifiant de modèle Gemini trop long.')
+    .optional()
+    .default(DEFAULT_GEMINI_MODEL),
+  activate: z.boolean().optional().default(true),
+});
+
+export const updateGeminiProfileBodySchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, 'Le nom du profil ne peut pas être vide.')
+      .max(60, 'Nom du profil trop long (60 caractères max).')
+      .optional(),
+    model: z
+      .string()
+      .trim()
+      .min(1, 'Le modèle Gemini ne peut pas être vide.')
+      .max(128, 'Identifiant de modèle Gemini trop long.')
+      .optional(),
+    apiKey: z.string().trim().max(512, 'Clé API Gemini trop longue.').optional(),
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.model !== undefined ||
+      (data.apiKey !== undefined && data.apiKey.length > 0),
+    'Au moins un champ (name, model ou apiKey non vide) est requis.'
+  );
+
+export const listGeminiModelsBodySchema = z.object({
+  profileId: z.string().trim().min(1).max(100).optional(),
+  apiKey: z.string().trim().min(1).max(512).optional(),
 });
 
 // --- Application Settings & Alert Preferences ---
