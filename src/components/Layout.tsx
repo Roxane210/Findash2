@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -24,6 +24,19 @@ import { GuideModal } from './GuideModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { CommandPalette } from './CommandPalette';
 import { DisplayPreferencesDialog } from './DisplayPreferencesDialog';
+import {
+  createGeminiProfile,
+  deleteGeminiProfile,
+  FALLBACK_GEMINI_CONFIG,
+  fetchGeminiConfig,
+  fetchGeminiModels,
+  GEMINI_CONFIG_UPDATED_EVENT,
+  selectActiveGeminiProfile,
+  updateGeminiProfile,
+  type GeminiConfigPublic,
+} from '../services/geminiConfigClient';
+
+const GeminiConfigModal = lazy(() => import('./GeminiConfigModal'));
 import { APP_VERSION } from '../config/appVersion';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -83,6 +96,37 @@ export default function Layout() {
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isDisplayPrefsOpen, setIsDisplayPrefsOpen] = useState(false);
+  const [isGeminiConfigOpen, setIsGeminiConfigOpen] = useState(false);
+  const [hasOpenedGeminiConfig, setHasOpenedGeminiConfig] = useState(false);
+  const [geminiConfig, setGeminiConfig] = useState<GeminiConfigPublic>(FALLBACK_GEMINI_CONFIG);
+  const [isLoadingGeminiConfig, setIsLoadingGeminiConfig] = useState<boolean>(false);
+  const [geminiConfigError, setGeminiConfigError] = useState<string | null>(null);
+  const [isGeminiSubmitting, setIsGeminiSubmitting] = useState<boolean>(false);
+
+  const loadGeminiConfig = useCallback(async () => {
+    setIsLoadingGeminiConfig(true);
+    try {
+      const serverConfig = await fetchGeminiConfig();
+      setGeminiConfig(serverConfig);
+      setGeminiConfigError(null);
+    } catch (err: unknown) {
+      setGeminiConfigError(
+        err instanceof Error
+          ? err.message
+          : 'Impossible de charger la configuration Gemini depuis le serveur.'
+      );
+    } finally {
+      setIsLoadingGeminiConfig(false);
+    }
+  }, []);
+
+  const activeGeminiProfile =
+    geminiConfig.profiles.find((p) => p.id === geminiConfig.activeProfileId) ??
+    geminiConfig.profiles[0];
+  const activeGeminiLabel = activeGeminiProfile
+    ? `${activeGeminiProfile.name} · ${activeGeminiProfile.model}`
+    : 'Gemini';
+  const activeGeminiHasKey = activeGeminiProfile ? activeGeminiProfile.hasKey : false;
   const [saConfigured, setSaConfigured] = useState<boolean | null>(null);
   const { isPrivate, taxMode, setTaxMode } = usePrivacy();
   const totals = usePortfolioTotals();
@@ -100,6 +144,72 @@ export default function Layout() {
       .then((s) => setSaConfigured(Boolean(s.isConfigured)))
       .catch(() => setSaConfigured(false));
   }, []);
+
+  useEffect(() => {
+    void loadGeminiConfig();
+  }, [loadGeminiConfig]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleConfigUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<GeminiConfigPublic>;
+      if (customEvent.detail) {
+        setGeminiConfig(customEvent.detail);
+        setGeminiConfigError(null);
+      }
+    };
+    window.addEventListener(GEMINI_CONFIG_UPDATED_EVENT, handleConfigUpdated);
+    return () => window.removeEventListener(GEMINI_CONFIG_UPDATED_EVENT, handleConfigUpdated);
+  }, []);
+
+  const handleOpenSearch = useCallback(() => setIsSearchOpen(true), []);
+  const handleOpenDisplayPrefs = useCallback(() => setIsDisplayPrefsOpen(true), []);
+
+  const handleOpenGeminiConfig = useCallback(() => {
+    setHasOpenedGeminiConfig(true);
+    setIsGeminiConfigOpen(true);
+    void loadGeminiConfig();
+  }, [loadGeminiConfig]);
+
+  const handleCloseGeminiConfig = useCallback(() => setIsGeminiConfigOpen(false), []);
+
+  const runGeminiMutation = useCallback(async (action: () => Promise<GeminiConfigPublic>) => {
+    setIsGeminiSubmitting(true);
+    try {
+      const updated = await action();
+      setGeminiConfig(updated);
+      setGeminiConfigError(null);
+    } finally {
+      setIsGeminiSubmitting(false);
+    }
+  }, []);
+
+  const handleSelectGeminiProfile = useCallback(
+    (profileId: string) => runGeminiMutation(() => selectActiveGeminiProfile(profileId)),
+    [runGeminiMutation]
+  );
+
+  const handleUpdateGeminiProfile = useCallback(
+    (profileId: string, patch: { name?: string; model?: string; apiKey?: string }) =>
+      runGeminiMutation(() => updateGeminiProfile(profileId, patch)),
+    [runGeminiMutation]
+  );
+
+  const handleCreateGeminiProfile = useCallback(
+    (input: { name: string; apiKey: string; model: string; activate: boolean }) =>
+      runGeminiMutation(() => createGeminiProfile(input)),
+    [runGeminiMutation]
+  );
+
+  const handleDeleteGeminiProfile = useCallback(
+    (profileId: string) => runGeminiMutation(() => deleteGeminiProfile(profileId)),
+    [runGeminiMutation]
+  );
+
+  const handleLoadGeminiModels = useCallback(
+    (params: { profileId?: string; apiKey?: string }) => fetchGeminiModels(params),
+    []
+  );
 
   // Synchronisation dynamique du titre du document selon la route active (WCAG 2.4.2)
   useEffect(() => {
@@ -417,8 +527,11 @@ export default function Layout() {
       {/* Main Content Area */}
       <div ref={mainAreaRef} className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
         <MarketTicker
-          onOpenSearch={() => setIsSearchOpen(true)}
-          onOpenDisplayPrefs={() => setIsDisplayPrefsOpen(true)}
+          onOpenSearch={handleOpenSearch}
+          onOpenDisplayPrefs={handleOpenDisplayPrefs}
+          onOpenGeminiConfig={handleOpenGeminiConfig}
+          activeGeminiLabel={activeGeminiLabel}
+          activeGeminiHasKey={activeGeminiHasKey}
         />
 
         {saConfigured === false && !isGoogleConnected && !isGoogleLoading && totals.overviewTotal === 0 && (
@@ -525,6 +638,26 @@ export default function Layout() {
         isOpen={isDisplayPrefsOpen}
         onClose={() => setIsDisplayPrefsOpen(false)}
       />
+
+      {/* Gemini API Key & Model Config Modal (lazy-loaded on first open) */}
+      {hasOpenedGeminiConfig && (
+        <Suspense fallback={null}>
+          <GeminiConfigModal
+            isOpen={isGeminiConfigOpen}
+            onClose={handleCloseGeminiConfig}
+            config={geminiConfig}
+            isLoadingConfig={isLoadingGeminiConfig}
+            loadError={geminiConfigError}
+            onRetryLoad={loadGeminiConfig}
+            isSubmitting={isGeminiSubmitting}
+            onSelectProfile={handleSelectGeminiProfile}
+            onUpdateProfile={handleUpdateGeminiProfile}
+            onCreateProfile={handleCreateGeminiProfile}
+            onDeleteProfile={handleDeleteGeminiProfile}
+            onLoadModels={handleLoadGeminiModels}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

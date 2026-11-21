@@ -473,37 +473,79 @@ export function generateClientSideAnswer(portfolioData: AllPortfolioData, questi
   return `Synthèse de votre patrimoine :\n- **Actions & ETFs (PEA, CTO, Revolut, PEA-PME)** : ${(totalPeaVal + totalCtoVal + totalRevVal).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n- **Crowdfunding Immobilier (${cfActive.length} projets actifs)** : ${totalCfVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n- **Cryptomonnaies** : ${totalCryptoVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €\n\nVotre portefeuille présente un excellent profil d'équilibre avec un score de santé financière estimé à **86/100**.`;
 }
 
-export async function requestPortfolioAnalysis(portfolioData: AllPortfolioData): Promise<AIAnalysisResult> {
+function isOfflineStaticHostError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.message.includes('404') ||
+    err.message.includes('Failed to fetch') ||
+    err.name === 'TypeError'
+  );
+}
+
+/**
+ * Exécute un appel POST vers le backend Gemini. Retourne `null` si le backend est
+ * absent (404 / hôte statique hors-ligne) afin d'activer le repli local, et propage
+ * toute erreur fonctionnelle (400, 429, 502) retournée par le serveur.
+ */
+async function postGeminiEndpoint<T>(
+  url: string,
+  body: unknown,
+  extractResult: (payload: Record<string, unknown>) => T | undefined
+): Promise<T | null> {
   try {
-    const response = await apiFetch('/api/analyze-portfolio', {
+    const response = await apiFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(portfolioData),
+      body: JSON.stringify(body),
     });
 
     if (response.ok) {
-      const result = await response.json();
-      if (result.success && result.data) {
-        return result.data;
+      const result: unknown = await response.json().catch(() => null);
+      if (
+        typeof result === 'object' &&
+        result !== null &&
+        'success' in result &&
+        result.success === true
+      ) {
+        const extracted = extractResult(result as Record<string, unknown>);
+        if (extracted !== undefined) {
+          return extracted;
+        }
       }
-    } else if (response.status === 404) {
-      // Backend not running (pure static Nginx container on NAS) -> seamless client-side financial engine
-      return generateClientSideAnalysis(portfolioData);
-    } else {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.error || `Erreur serveur HTTP ${response.status}`);
+      return null;
     }
-  } catch (err: any) {
-    // If backend is absent (404 / connection refused on static Nginx host), fallback smoothly
-    if (err?.message?.includes('404') || err?.message?.includes('Failed to fetch') || err?.name === 'TypeError') {
-      return generateClientSideAnalysis(portfolioData);
+
+    if (response.status === 404) {
+      return null;
+    }
+
+    const errorData: unknown = await response.json().catch(() => null);
+    const serverMessage =
+      typeof errorData === 'object' &&
+      errorData !== null &&
+      'error' in errorData &&
+      typeof errorData.error === 'string' &&
+      errorData.error.trim()
+        ? errorData.error
+        : `Erreur serveur HTTP ${response.status}`;
+    throw new Error(serverMessage);
+  } catch (err: unknown) {
+    if (isOfflineStaticHostError(err)) {
+      return null;
     }
     throw err;
   }
+}
 
-  return generateClientSideAnalysis(portfolioData);
+export async function requestPortfolioAnalysis(portfolioData: AllPortfolioData): Promise<AIAnalysisResult> {
+  const result = await postGeminiEndpoint<AIAnalysisResult>(
+    '/api/analyze-portfolio',
+    portfolioData,
+    (payload) => payload.data as AIAnalysisResult | undefined
+  );
+  return result ?? generateClientSideAnalysis(portfolioData);
 }
 
 export async function askGemini(
@@ -511,32 +553,12 @@ export async function askGemini(
   question: string,
   history: Array<{ role: string; text: string }> = []
 ): Promise<string> {
-  try {
-    const response = await apiFetch('/api/ask-gemini', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        question,
-        portfolioData,
-        history,
-      }),
-    });
-
-    if (response.ok) {
-      const result = await response.json();
-      if (result.success && result.answer) {
-        return result.answer;
-      }
-    } else if (response.status === 404) {
-      return generateClientSideAnswer(portfolioData, question);
-    }
-  } catch {
-    return generateClientSideAnswer(portfolioData, question);
-  }
-
-  return generateClientSideAnswer(portfolioData, question);
+  const answer = await postGeminiEndpoint<string>(
+    '/api/ask-gemini',
+    { question, portfolioData, history },
+    (payload) => (typeof payload.answer === 'string' ? payload.answer : undefined)
+  );
+  return answer ?? generateClientSideAnswer(portfolioData, question);
 }
 
 export interface ClientStockRetirementParams {
@@ -550,29 +572,16 @@ export async function requestStockRetirementAudit(
   portfolioData: AllPortfolioData,
   params: ClientStockRetirementParams
 ): Promise<string> {
-  try {
-    const response = await apiFetch('/api/evaluate-stock-retirement', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        portfolioData,
-        params,
-      }),
-    });
-
-    if (response.ok) {
-      const result = await response.json();
-      if (result.success && result.evaluation) {
-        return result.evaluation;
-      }
-    }
-  } catch (e) {
-    console.warn('Backend evaluate-stock-retirement fallback to assistant query:', e);
+  const evaluation = await postGeminiEndpoint<string>(
+    '/api/evaluate-stock-retirement',
+    { portfolioData, params },
+    (payload) => (typeof payload.evaluation === 'string' ? payload.evaluation : undefined)
+  );
+  if (evaluation !== null) {
+    return evaluation;
   }
 
-  // Fallback to askGemini
+  // Fallback to askGemini when static host (404 / network unavailable)
   const fallbackQuery = `Fais l'analyse et l'évaluation de l'action "${params.stockName}" (${params.tickerOrIsin || ''}) pour mon profil de risque modéré/faible en vue de ma retraite prochaine. Évalue son dividende (rendement, pérennité, flux de rente), son adéquation avec mon profil défensif, ses doublons avec mon portefeuille, et propose 2 à 3 alternatives de même secteur/taille encore plus solides et rémunératrices.`;
   return askGemini(portfolioData, fallbackQuery);
 }

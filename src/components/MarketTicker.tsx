@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -7,51 +7,73 @@ import {
   Eye,
   EyeOff,
   SlidersHorizontal,
+  KeyRound,
 } from 'lucide-react';
 import { fetchMarketSummary, MarketSummary } from '../services/marketApi';
 import { usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 
+const TIME_FORMATTER = new Intl.DateTimeFormat('fr-FR', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+});
+
+const CAC_FORMATTER = new Intl.NumberFormat('fr-FR', {
+  maximumFractionDigits: 2,
+});
+
+const EUR_INTEGER_FORMATTER = new Intl.NumberFormat('fr-FR', {
+  style: 'currency',
+  currency: 'EUR',
+  maximumFractionDigits: 0,
+});
+
 interface MarketTickerProps {
   onOpenSearch: () => void;
   onOpenDisplayPrefs: () => void;
+  onOpenGeminiConfig?: () => void;
+  activeGeminiLabel?: string;
+  activeGeminiHasKey?: boolean;
 }
 
-export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: MarketTickerProps) {
+const MarketTickerComponent: React.FC<MarketTickerProps> = ({
+  onOpenSearch,
+  onOpenDisplayPrefs,
+  onOpenGeminiConfig,
+  activeGeminiLabel = 'Gemini',
+  activeGeminiHasKey = true,
+}) => {
   const [summary, setSummary] = useState<MarketSummary | null>(null);
   const { isPrivate, togglePrivacy, taxMode, setTaxMode } = usePrivacy();
   const { lastSyncedAt, isSyncing, forceSyncAll, syncVersion } = usePortfolioTotals();
 
-  const loadMarketData = async () => {
+  const loadMarketData = useCallback(async () => {
     const data = await fetchMarketSummary();
     if (data) {
       setSummary(data);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadMarketData();
+    void loadMarketData();
     const interval = setInterval(() => {
-      loadMarketData();
+      void loadMarketData();
     }, 60000);
     return () => clearInterval(interval);
-  }, [syncVersion]);
+  }, [syncVersion, loadMarketData]);
 
-  const handleGlobalSync = async () => {
+  const handleGlobalSync = useCallback(async () => {
     await forceSyncAll();
     await loadMarketData();
-  };
+  }, [forceSyncAll, loadMarketData]);
 
   const cac40 = summary?.cac40;
   const btc = summary?.crypto?.BTC;
   const eth = summary?.crypto?.ETH;
   const eurUsd = summary?.eurUsd;
 
-  const formattedTime = new Intl.DateTimeFormat('fr-FR', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).format(lastSyncedAt || new Date());
+  const formattedTime = TIME_FORMATTER.format(lastSyncedAt || new Date());
 
   return (
     <header className="w-full h-12 bg-zinc-950/90 backdrop-blur-md border-b border-zinc-800/80 px-4 md:px-6 flex items-center justify-between gap-4 text-xs shrink-0 z-30">
@@ -68,7 +90,7 @@ export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: Marke
           <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
             <span className="font-medium text-zinc-400">CAC 40</span>
             <span className="font-mono tabular-nums font-semibold text-zinc-100">
-              {new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(cac40.price)}
+              {CAC_FORMATTER.format(cac40.price)}
             </span>
             <span
               className={`inline-flex items-center gap-0.5 font-mono tabular-nums text-[11px] ${
@@ -102,11 +124,7 @@ export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: Marke
             <div className="hidden lg:flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <span className="font-medium text-zinc-400">BTC</span>
               <span className="font-mono tabular-nums text-zinc-200">
-                {new Intl.NumberFormat('fr-FR', {
-                  style: 'currency',
-                  currency: 'EUR',
-                  maximumFractionDigits: 0,
-                }).format(btc.priceEur)}
+                {EUR_INTEGER_FORMATTER.format(btc.priceEur)}
               </span>
               <span
                 className={`font-mono tabular-nums text-[11px] ${
@@ -126,11 +144,7 @@ export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: Marke
             <div className="hidden xl:flex items-center gap-1.5 whitespace-nowrap shrink-0">
               <span className="font-medium text-zinc-400">ETH</span>
               <span className="font-mono tabular-nums text-zinc-200">
-                {new Intl.NumberFormat('fr-FR', {
-                  style: 'currency',
-                  currency: 'EUR',
-                  maximumFractionDigits: 0,
-                }).format(eth.priceEur)}
+                {EUR_INTEGER_FORMATTER.format(eth.priceEur)}
               </span>
               <span
                 className={`font-mono tabular-nums text-[11px] ${
@@ -212,6 +226,36 @@ export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: Marke
           </span>
         </button>
 
+        {/* Gemini API Key & Model Config */}
+        {onOpenGeminiConfig && (
+          <button
+            type="button"
+            onClick={onOpenGeminiConfig}
+            aria-label={`Configurer la clé API et le modèle Gemini (${activeGeminiLabel}${
+              activeGeminiHasKey ? '' : ' — aucune clé configurée'
+            })`}
+            className={`min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeGeminiHasKey
+                ? 'border-zinc-800 hover:border-emerald-500/40 text-zinc-300 hover:text-zinc-100'
+                : 'border-amber-500/40 hover:border-amber-400/60 text-amber-200 hover:text-amber-100'
+            }`}
+            title={
+              activeGeminiHasKey
+                ? `Clé API & Modèle Gemini actifs : ${activeGeminiLabel}`
+                : `Aucune clé API configurée sur « ${activeGeminiLabel} » — cliquez pour configurer`
+            }
+          >
+            <KeyRound
+              className={`w-3.5 h-3.5 shrink-0 ${
+                activeGeminiHasKey ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            />
+            <span className="hidden lg:inline text-[11px] font-medium max-w-[165px] truncate">
+              {activeGeminiLabel}
+            </span>
+          </button>
+        )}
+
         {/* Display Preferences (Theme & Density) */}
         <button
           type="button"
@@ -248,4 +292,6 @@ export default function MarketTicker({ onOpenSearch, onOpenDisplayPrefs }: Marke
       </div>
     </header>
   );
-}
+};
+
+export default memo(MarketTickerComponent);
