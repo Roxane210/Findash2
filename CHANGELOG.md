@@ -6,6 +6,20 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [3.7.1] - 2026-11-27
+
+### 🐛 Correction — Taux de change EUR / USD unifié dans l'onglet Cryptomonnaies
+
+- **Source unique du taux EUR / USD (`src/services/marketApi.ts`, `src/components/MarketTicker.tsx`)** :
+  - Partage en mémoire de `MarketSummary` (`getCachedMarketSummary` / `subscribeMarketSummary`) afin que l'onglet Crypto et le bandeau supérieur affichent et utilisent en permanence le même taux `eurUsd.rate`.
+  - Recalcul dynamique de `eurUsd.rate` dans le repli CoinGecko côté navigateur.
+- **Calculs Crypto alignés (`src/services/cryptoCalculator.ts`, `src/pages/Crypto.tsx`, `tests/cryptoCalculator.test.ts`)** :
+  - Extraction de `computeCryptoPortfolio` donnant la priorité absolue au taux EUR / USD du bandeau pour recalculer les cours et valorisations en euros depuis les montants USD.
+  - Suppression du taux figé (`1.167005`) et de l'ajustement forcé (`51 253,55 €`).
+  - Ajout de 4 tests unitaires dédiés (`tests/cryptoCalculator.test.ts`).
+
+---
+
 ## [3.3.0] - 2026-11-15
 
 ### 🚀 Fiscalité PEA 5 Ans, Lecture Batch Google Sheets, Automatisation Cron/Webhooks & Outils d'Analyse Avancés

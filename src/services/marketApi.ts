@@ -122,12 +122,36 @@ const FALLBACK_MARKET_SUMMARY: MarketSummary = {
   updatedAt: new Date().toISOString(),
 };
 
+let latestMarketSummary: MarketSummary | null = null;
+const marketSummaryListeners = new Set<(summary: MarketSummary) => void>();
+
+export function getCachedMarketSummary(): MarketSummary | null {
+  return latestMarketSummary;
+}
+
+export function subscribeMarketSummary(
+  listener: (summary: MarketSummary) => void
+): () => void {
+  marketSummaryListeners.add(listener);
+  return () => {
+    marketSummaryListeners.delete(listener);
+  };
+}
+
+function publishMarketSummary(summary: MarketSummary): MarketSummary {
+  latestMarketSummary = summary;
+  for (const listener of marketSummaryListeners) {
+    listener(summary);
+  }
+  return summary;
+}
+
 export async function fetchMarketSummary(): Promise<MarketSummary | null> {
   try {
     const res = await apiFetch('/api/market/summary');
     if (res.ok) {
       const json = await res.json();
-      if (json.success && json.data) return json.data;
+      if (json.success && json.data) return publishMarketSummary(json.data);
     }
   } catch {
     // Silently fall through to fallback (happens on static Nginx host)
@@ -165,17 +189,28 @@ export async function fetchMarketSummary(): Promise<MarketSummary | null> {
           change24h: cData.solana.eur_24h_change || updatedCrypto.SOL.change24h,
         };
       }
-      return {
+      const btcUsd = updatedCrypto.BTC.priceUsd;
+      const btcEur = updatedCrypto.BTC.priceEur;
+      const derivedEurUsdRate =
+        btcUsd > 0 && btcEur > 0
+          ? Math.round((btcUsd / btcEur) * 10000) / 10000
+          : FALLBACK_MARKET_SUMMARY.eurUsd.rate;
+
+      return publishMarketSummary({
         ...FALLBACK_MARKET_SUMMARY,
         crypto: updatedCrypto,
+        eurUsd: {
+          ...FALLBACK_MARKET_SUMMARY.eurUsd,
+          rate: derivedEurUsdRate,
+        },
         updatedAt: new Date().toISOString(),
-      };
+      });
     }
   } catch {
     // Fall back to default static market data
   }
 
-  return FALLBACK_MARKET_SUMMARY;
+  return publishMarketSummary(FALLBACK_MARKET_SUMMARY);
 }
 
 export async function fetchCAC40(): Promise<CAC40Data | null> {

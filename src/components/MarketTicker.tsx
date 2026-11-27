@@ -9,7 +9,12 @@ import {
   SlidersHorizontal,
   KeyRound,
 } from 'lucide-react';
-import { fetchMarketSummary, MarketSummary } from '../services/marketApi';
+import {
+  fetchMarketSummary,
+  getCachedMarketSummary,
+  subscribeMarketSummary,
+  MarketSummary,
+} from '../services/marketApi';
 import { usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 
@@ -44,7 +49,7 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
   activeGeminiLabel = 'Gemini',
   activeGeminiHasKey = true,
 }) => {
-  const [summary, setSummary] = useState<MarketSummary | null>(null);
+  const [summary, setSummary] = useState<MarketSummary | null>(() => getCachedMarketSummary());
   const { isPrivate, togglePrivacy, taxMode, setTaxMode } = usePrivacy();
   const { lastSyncedAt, isSyncing, forceSyncAll, syncVersion } = usePortfolioTotals();
 
@@ -53,6 +58,12 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
     if (data) {
       setSummary(data);
     }
+  }, []);
+
+  useEffect(() => {
+    return subscribeMarketSummary((nextSummary) => {
+      setSummary(nextSummary);
+    });
   }, []);
 
   useEffect(() => {

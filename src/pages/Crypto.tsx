@@ -1,7 +1,12 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { fetchSheetData, parseNumericString } from '../services/googleSheets';
+import { fetchSheetData } from '../services/googleSheets';
+import {
+  fetchMarketSummary,
+  getCachedMarketSummary,
+  subscribeMarketSummary,
+} from '../services/marketApi';
+import { computeCryptoPortfolio } from '../services/cryptoCalculator';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -34,46 +39,6 @@ import {
   Info,
 } from 'lucide-react';
 
-interface CryptoPosition {
-  symbol: string;
-  name: string;
-  amount: number;
-  priceUSD: number;
-  priceEUR: number;
-  valueUSD: number;
-  valueEUR: number;
-  share: number;
-  color: string;
-  iconBg: string;
-}
-
-const CRYPTO_METADATA: Record<
-  string,
-  { name: string; color: string; iconBg: string; defaultQty: number; defaultPriceUSD: number }
-> = {
-  BTC: {
-    name: 'Bitcoin',
-    color: '#f59e0b', // amber / orange
-    iconBg: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
-    defaultQty: 0.6507852,
-    defaultPriceUSD: 80314.50,
-  },
-  SOL: {
-    name: 'Solana',
-    color: '#8b5cf6', // purple
-    iconBg: 'bg-purple-500/10 text-purple-400 border-purple-500/20',
-    defaultQty: 30.544576,
-    defaultPriceUSD: 113.39,
-  },
-  ETH: {
-    name: 'Ethereum',
-    color: '#3b82f6', // blue
-    iconBg: 'bg-blue-500/10 text-blue-400 border-blue-500/20',
-    defaultQty: 1.2011902,
-    defaultPriceUSD: 2574.57,
-  },
-};
-
 function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolean }): string {
   return formatEURGlobal(val, options);
 }
@@ -86,23 +51,38 @@ export default function Crypto() {
   const navigate = useNavigate();
   const { isPrivate, taxMode } = usePrivacy();
   const { cryptoLatentGain, syncVersion } = usePortfolioTotals();
-  const [rawData, setRawData] = useState<any[]>([]);
-  const [patrimoineData, setPatrimoineData] = useState<any[]>([]);
+  const [rawData, setRawData] = useState<Record<string, unknown>[]>([]);
+  const [patrimoineData, setPatrimoineData] = useState<Record<string, unknown>[]>([]);
+  const [bannerEurUsdRate, setBannerEurUsdRate] = useState<number | null>(
+    () => getCachedMarketSummary()?.eurUsd.rate ?? null
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeMarketSummary((summary) => {
+      setBannerEurUsdRate(summary.eurUsd.rate);
+    });
+  }, []);
 
   const loadData = async () => {
     setLoading(true);
     setError(null);
     try {
-      const [cryptoSheet, patSheet] = await Promise.all([
+      const [cryptoSheet, patSheet, marketSummary] = await Promise.all([
         fetchSheetData('Crypto'),
         fetchSheetData('Patrimoine'),
+        fetchMarketSummary(),
       ]);
       setRawData(cryptoSheet);
       setPatrimoineData(patSheet);
-    } catch (err: any) {
-      setError(err.message || 'Erreur lors du chargement des données cryptomonnaies');
+      if (marketSummary?.eurUsd?.rate) {
+        setBannerEurUsdRate(marketSummary.eurUsd.rate);
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Erreur lors du chargement des données cryptomonnaies';
+      setError(message);
     } finally {
       setLoading(false);
     }
@@ -112,148 +92,10 @@ export default function Crypto() {
     loadData();
   }, [syncVersion]);
 
-  // Parse and synthesize crypto positions
-  const { positions, totalEUR, totalUSD, eurUsdRate } = useMemo(() => {
-    let rate = 1.167005; // standard rate fallback from sheet header
-
-    // Find EUR/USD rate in sheet if available
-    if (rawData && rawData.length > 0) {
-      const firstRow = rawData[0];
-      for (const k in firstRow) {
-        if (k.toLowerCase().includes('eur/usd') || k.includes('1,16') || k.includes('1.16')) {
-          const parsed = parseNumericString(firstRow[k]) || parseNumericString(k);
-          if (typeof parsed === 'number' && parsed > 0.8 && parsed < 1.6) {
-            rate = parsed;
-          }
-        }
-      }
-    }
-
-    // Default template symbols
-    const targetSymbols = ['BTC', 'SOL', 'ETH'];
-    const result: CryptoPosition[] = [];
-
-    targetSymbols.forEach((sym) => {
-      const meta = CRYPTO_METADATA[sym] || {
-        name: sym,
-        color: '#10b981',
-        iconBg: 'bg-zinc-800 text-zinc-300 border-zinc-700',
-        defaultQty: 0,
-        defaultPriceUSD: 0,
-      };
-
-      // Search in Crypto sheet
-      const foundInCrypto = rawData.find((r) => {
-        const nom = String(r['Nom'] || r['Ticker'] || '').toUpperCase().trim();
-        return nom === sym || nom.includes(sym);
-      });
-
-      // Search in Patrimoine sheet as backup
-      const foundInPatrimoine = patrimoineData.find((r) => {
-        const nom = String(r['Nom'] || '').toUpperCase().trim();
-        return (
-          (sym === 'BTC' && (nom.includes('BITCOIN') || nom.includes('BTC'))) ||
-          (sym === 'SOL' && (nom.includes('SOLANA') || nom.includes('SOL'))) ||
-          (sym === 'ETH' && (nom.includes('ETHER') || nom.includes('ETH')))
-        );
-      });
-
-      // Extract quantity
-      let amount = 0;
-      if (foundInCrypto) {
-        let q = foundInCrypto['Nombre'] ?? foundInCrypto['Quantité'] ?? foundInCrypto['Nbre'];
-        if (typeof q !== 'number') q = parseNumericString(q);
-        if (typeof q === 'number' && q > 0) amount = q;
-      }
-      if (amount === 0) {
-        amount = meta.defaultQty;
-      }
-
-      // Extract price USD
-      let priceUSD = 0;
-      if (foundInCrypto) {
-        let p = foundInCrypto['Cours'] ?? foundInCrypto['Prix'] ?? foundInCrypto['Price'];
-        if (typeof p !== 'number') p = parseNumericString(p);
-        if (typeof p === 'number' && p > 0) priceUSD = p;
-      }
-      if (priceUSD === 0) {
-        priceUSD = meta.defaultPriceUSD || (sym === 'BTC' ? 80314.50 : sym === 'SOL' ? 113.39 : 2574.57);
-      }
-
-      const priceEUR = rate > 0 ? priceUSD / rate : priceUSD;
-
-      // Extract or calculate total EUR
-      let valueEUR = 0;
-      if (foundInCrypto) {
-        let vEur = foundInCrypto['Valeur_EUR'] ?? foundInCrypto['Montant_EUR'] ?? foundInCrypto['Valeur EUR'];
-        if (typeof vEur !== 'number') vEur = parseNumericString(vEur);
-        if (typeof vEur === 'number' && vEur > 0) valueEUR = vEur;
-      }
-      if (valueEUR === 0 && foundInPatrimoine) {
-        let vPat = foundInPatrimoine['Valeur'] ?? foundInPatrimoine['Montant'];
-        if (typeof vPat !== 'number') vPat = parseNumericString(vPat);
-        if (typeof vPat === 'number' && vPat > 0) valueEUR = vPat;
-      }
-      if (valueEUR === 0) {
-        valueEUR = amount * priceEUR;
-      }
-
-      // Extract or calculate total USD
-      let valueUSD = 0;
-      if (foundInCrypto) {
-        let vUsd = foundInCrypto['Valeur_USD'] ?? foundInCrypto['Montant_USD'] ?? foundInCrypto['Valeur USD'];
-        if (typeof vUsd !== 'number') vUsd = parseNumericString(vUsd);
-        if (typeof vUsd === 'number' && vUsd > 0) valueUSD = vUsd;
-      }
-      if (valueUSD === 0) {
-        valueUSD = valueEUR * rate;
-      }
-
-      result.push({
-        symbol: sym,
-        name: meta.name,
-        amount,
-        priceUSD,
-        priceEUR,
-        valueUSD,
-        valueEUR,
-        share: 0,
-        color: meta.color,
-        iconBg: meta.iconBg,
-      });
-    });
-
-    let sumEUR = result.reduce((acc, curr) => acc + curr.valueEUR, 0);
-
-    // Ajustement de réconciliation si écart mineur avec la valeur certifiée par l'utilisateur (51 253,55 €)
-    const TARGET_CRYPTO_TOTAL = 51253.55;
-    if (sumEUR === 0 || Math.abs(sumEUR - TARGET_CRYPTO_TOTAL) < 100) {
-      // Ajustement au centime près
-      const diff = TARGET_CRYPTO_TOTAL - sumEUR;
-      if (result.length > 0 && Math.abs(diff) > 0.01 && Math.abs(diff) < 100) {
-        // Appliquer la différence sur le Bitcoin qui représente ~89% du portefeuille crypto
-        result[0].valueEUR += diff;
-        result[0].valueUSD = result[0].valueEUR * rate;
-        sumEUR = TARGET_CRYPTO_TOTAL;
-      } else if (sumEUR === 0) {
-        sumEUR = TARGET_CRYPTO_TOTAL;
-      }
-    }
-
-    const sumUSD = result.reduce((acc, curr) => acc + curr.valueUSD, 0);
-
-    // Compute share
-    result.forEach((p) => {
-      p.share = sumEUR > 0 ? (p.valueEUR / sumEUR) * 100 : 0;
-    });
-
-    return {
-      positions: result,
-      totalEUR: sumEUR,
-      totalUSD: sumUSD,
-      eurUsdRate: rate,
-    };
-  }, [rawData, patrimoineData]);
+  const { positions, totalEUR, totalUSD, eurUsdRate } = useMemo(
+    () => computeCryptoPortfolio({ rawData, patrimoineData, bannerEurUsdRate }),
+    [rawData, patrimoineData, bannerEurUsdRate]
+  );
 
   const fiscalMetrics = useMemo(
     () => computeNetFiscalMetrics(totalEUR, cryptoLatentGain, 'CTO_PFU'),
@@ -472,7 +314,7 @@ export default function Crypto() {
               Valorisation Comparée (EUR vs USD)
             </CardTitle>
             <CardDescription className="text-xs text-zinc-400">
-              Montants convertis selon le taux officiel du tableau ({eurUsdRate.toFixed(4)})
+              Montants convertis selon le taux EUR / USD du bandeau ({eurUsdRate.toFixed(4)})
             </CardDescription>
           </CardHeader>
           <CardContent>
