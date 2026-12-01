@@ -124,11 +124,93 @@ const MONTHS_PER_YEAR = 12;
 const MIN_TRAJECTORIES = 10;
 const MAX_TRAJECTORIES = 2000;
 
+export interface BirthDateAgeBreakdown {
+  readonly years: AgeYears;
+  readonly months: number;
+  readonly totalMonths: number;
+}
+
+/**
+ * Calcule l'âge exact (années révolues + mois restants 0..11) à partir d'une date de naissance ISO `YYYY-MM-DD`
+ * sans dérive de fuseau horaire (lecture directe des champs calendaires).
+ */
+export function parseBirthDateToAge(
+  birthDateIso: string,
+  referenceDate: Date = new Date()
+): BirthDateAgeBreakdown | null {
+  const trimmed = birthDateIso.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+
+  const birthYear = Number(match[1]);
+  const birthMonth = Number(match[2]);
+  const birthDay = Number(match[3]);
+
+  if (
+    !Number.isInteger(birthYear) ||
+    !Number.isInteger(birthMonth) ||
+    !Number.isInteger(birthDay) ||
+    birthMonth < 1 ||
+    birthMonth > 12 ||
+    birthDay < 1 ||
+    birthDay > 31
+  ) {
+    return null;
+  }
+
+  // Vérification calendaire stricte (ex. rejette le 30 février)
+  const checkUtc = new Date(Date.UTC(birthYear, birthMonth - 1, birthDay));
+  if (
+    checkUtc.getUTCFullYear() !== birthYear ||
+    checkUtc.getUTCMonth() + 1 !== birthMonth ||
+    checkUtc.getUTCDate() !== birthDay
+  ) {
+    return null;
+  }
+
+  const refYear = referenceDate.getFullYear();
+  const refMonth = referenceDate.getMonth() + 1;
+  const refDay = referenceDate.getDate();
+
+  let totalMonths = (refYear - birthYear) * 12 + (refMonth - birthMonth);
+  if (refDay < birthDay) {
+    totalMonths -= 1;
+  }
+
+  if (totalMonths < 18 * 12 || totalMonths > 100 * 12) {
+    return null;
+  }
+
+  const years = Math.floor(totalMonths / 12);
+  const months = totalMonths % 12;
+  return {
+    years: asAgeYears(years),
+    months,
+    totalMonths,
+  };
+}
+
+/**
+ * Formate un âge en années et mois (ex. « 62 ans et 6 mois » ou « 62 ans »).
+ */
+export function formatAgeYearsMonths(years: number, months = 0): string {
+  const safeYears = Math.max(0, Math.floor(years));
+  const safeMonths = Math.max(0, Math.min(11, Math.floor(months)));
+  if (safeMonths === 0) {
+    return `${safeYears} an${safeYears > 1 ? 's' : ''}`;
+  }
+  return `${safeYears} an${safeYears > 1 ? 's' : ''} et ${safeMonths} mois`;
+}
+
 export interface RetirementSimulationInput {
-  /** Âge actuel de l'investisseur. */
+  /** Âge actuel de l'investisseur (années entières). */
   readonly currentAge: number;
-  /** Paramètre 1 : Âge cible de départ à la retraite. */
+  /** Mois supplémentaires de l'âge actuel (0 à 11, défaut : 0). */
+  readonly currentAgeMonths?: number;
+  /** Paramètre 1 : Âge cible de départ à la retraite (années entières). */
   readonly retirementAge: number;
+  /** Mois supplémentaires de l'âge cible de départ à la retraite (0 à 11, défaut : 0). */
+  readonly retirementAgeMonths?: number;
   /** Âge horizon de fin de simulation (défaut : 90 ans). */
   readonly lifeExpectancyAge?: number;
   /** Capital initial mobilisé aujourd'hui (EUR). */
@@ -157,7 +239,10 @@ export interface RetirementSimulationInput {
 
 export interface NormalizedRetirementInput {
   readonly currentAge: AgeYears;
+  readonly currentAgeMonths: number;
   readonly retirementAge: AgeYears;
+  readonly retirementAgeMonths: number;
+  readonly monthsToRetirement: number;
   readonly lifeExpectancyAge: AgeYears;
   readonly initialCapitalEur: EurAmount;
   readonly monthlyContributionEur: EurAmount;
@@ -207,6 +292,7 @@ export interface ScenarioComparisonDeltas {
   readonly medianTerminalCapitalDeltaEur: EurAmount;
   readonly estimatedMonthlyPassiveIncomeDeltaEur: EurAmount;
   readonly retirementAgeDeltaYears: number;
+  readonly retirementAgeDeltaMonths: number;
 }
 
 export interface ScenarioComparisonResult {
@@ -246,16 +332,40 @@ export function normalizeRetirementInput(
   input: RetirementSimulationInput
 ): NormalizedRetirementInput {
   const rawCurrentAge = assertFiniteNumber(input.currentAge, 'currentAge');
+  const rawCurrentMonths =
+    input.currentAgeMonths === undefined
+      ? 0
+      : assertFiniteNumber(input.currentAgeMonths, 'currentAgeMonths');
   const rawRetirementAge = assertFiniteNumber(input.retirementAge, 'retirementAge');
-  const currentAgeNum = clampInt(rawCurrentAge, 18, 100);
-  const retirementAgeNum = clampInt(rawRetirementAge, currentAgeNum, 100);
+  const rawRetirementMonths =
+    input.retirementAgeMonths === undefined
+      ? 0
+      : assertFiniteNumber(input.retirementAgeMonths, 'retirementAgeMonths');
 
-  const defaultHorizon = Math.max(DEFAULT_LIFE_EXPECTANCY_AGE, retirementAgeNum + 1);
+  const currentTotalMonths = clampInt(
+    Math.floor(rawCurrentAge) * MONTHS_PER_YEAR + rawCurrentMonths,
+    18 * MONTHS_PER_YEAR,
+    100 * MONTHS_PER_YEAR
+  );
+  const retirementTotalMonths = clampInt(
+    Math.floor(rawRetirementAge) * MONTHS_PER_YEAR + rawRetirementMonths,
+    currentTotalMonths,
+    100 * MONTHS_PER_YEAR
+  );
+
+  const currentAgeNum = Math.floor(currentTotalMonths / MONTHS_PER_YEAR);
+  const currentAgeMonths = currentTotalMonths % MONTHS_PER_YEAR;
+  const retirementAgeNum = Math.floor(retirementTotalMonths / MONTHS_PER_YEAR);
+  const retirementAgeMonths = retirementTotalMonths % MONTHS_PER_YEAR;
+  const monthsToRetirement = retirementTotalMonths - currentTotalMonths;
+
+  const minHorizonAge = Math.min(110, Math.max(retirementAgeNum + (retirementAgeMonths > 0 ? 1 : 0), currentAgeNum + 1));
+  const defaultHorizon = Math.max(DEFAULT_LIFE_EXPECTANCY_AGE, minHorizonAge);
   const rawLifeExpectancy =
     input.lifeExpectancyAge === undefined
       ? defaultHorizon
       : assertFiniteNumber(input.lifeExpectancyAge, 'lifeExpectancyAge');
-  const lifeExpectancyNum = clampInt(rawLifeExpectancy, retirementAgeNum, 110);
+  const lifeExpectancyNum = clampInt(rawLifeExpectancy, minHorizonAge, 110);
 
   const initialCapitalEur = toNonNegativeEurAmount(
     assertFiniteNumber(input.initialCapitalEur, 'initialCapitalEur')
@@ -304,7 +414,10 @@ export function normalizeRetirementInput(
 
   return {
     currentAge: asAgeYears(currentAgeNum),
+    currentAgeMonths,
     retirementAge: asAgeYears(retirementAgeNum),
+    retirementAgeMonths,
+    monthsToRetirement,
     lifeExpectancyAge: asAgeYears(lifeExpectancyNum),
     initialCapitalEur,
     monthlyContributionEur,
@@ -433,10 +546,14 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
   const assumption = RETURN_PROFILE_ASSUMPTIONS[normalized.returnProfile];
   const dynamics = buildStepDynamics(assumption, normalized.reinvestDividends);
 
-  const totalYears = normalized.lifeExpectancyAge - normalized.currentAge;
-  const retirementYearOffset = normalized.retirementAge - normalized.currentAge;
-  const totalMonths = totalYears * MONTHS_PER_YEAR;
-  const retirementMonth = retirementYearOffset * MONTHS_PER_YEAR;
+  const currentTotalMonths =
+    normalized.currentAge * MONTHS_PER_YEAR + normalized.currentAgeMonths;
+  const totalMonths = Math.max(
+    MONTHS_PER_YEAR,
+    normalized.lifeExpectancyAge * MONTHS_PER_YEAR - currentTotalMonths
+  );
+  const totalYears = Math.ceil(totalMonths / MONTHS_PER_YEAR);
+  const retirementMonth = Math.min(totalMonths, normalized.monthsToRetirement);
   const shockMonth =
     normalized.stressTest === 'none' || totalMonths === 0
       ? -1
@@ -458,6 +575,7 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
   for (let year = 0; year <= totalYears; year += 1) {
     yearlySnapshots.push(new Float64Array(trajectoriesCount));
   }
+  const retirementCapitalSnapshots = new Float64Array(trajectoriesCount);
 
   const nextUniform = createMulberry32(normalized.seed);
   const nextNormal = createBoxMullerNormal(nextUniform);
@@ -466,6 +584,9 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
   for (let trajectory = 0; trajectory < trajectoriesCount; trajectory += 1) {
     let capital: number = normalized.initialCapitalEur;
     yearlySnapshots[0][trajectory] = capital;
+    if (retirementMonth === 0) {
+      retirementCapitalSnapshots[trajectory] = capital;
+    }
 
     for (let month = 1; month <= totalMonths; month += 1) {
       const z = nextNormal();
@@ -486,8 +607,14 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
         capital = applyStressTestShock(capital, normalized.stressTest, normalized.stressTestAmountEur);
       }
 
+      if (month === retirementMonth) {
+        retirementCapitalSnapshots[trajectory] = capital;
+      }
+
       if (month % MONTHS_PER_YEAR === 0) {
         yearlySnapshots[month / MONTHS_PER_YEAR][trajectory] = capital;
+      } else if (month === totalMonths) {
+        yearlySnapshots[totalYears][trajectory] = capital;
       }
     }
 
@@ -504,7 +631,7 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
     series.push({
       age: asAgeYears(normalized.currentAge + year),
       yearOffset: year,
-      phase: year < retirementYearOffset ? 'accumulation' : 'retraite',
+      phase: year * MONTHS_PER_YEAR < retirementMonth ? 'accumulation' : 'retraite',
       p10Eur: toNonNegativeEurAmount(computeSortedPercentile(values, 0.1)),
       p25Eur: toNonNegativeEurAmount(computeSortedPercentile(values, 0.25)),
       p50Eur: toNonNegativeEurAmount(computeSortedPercentile(values, 0.5)),
@@ -513,21 +640,30 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
     });
   }
 
-  const retirementPoint = series[retirementYearOffset] ?? series[series.length - 1];
+  retirementCapitalSnapshots.sort();
+  const retirementP10Eur = toNonNegativeEurAmount(
+    computeSortedPercentile(retirementCapitalSnapshots, 0.1)
+  );
+  const retirementP50Eur = toNonNegativeEurAmount(
+    computeSortedPercentile(retirementCapitalSnapshots, 0.5)
+  );
+  const retirementP90Eur = toNonNegativeEurAmount(
+    computeSortedPercentile(retirementCapitalSnapshots, 0.9)
+  );
   const terminalPoint = series[series.length - 1];
 
   const inflationFactorAtRetirement = Math.pow(
     1 + normalized.annualInflationRate,
-    retirementYearOffset
+    retirementMonth / MONTHS_PER_YEAR
   );
   const realMedianCapitalAtRetirement =
-    retirementPoint.p50Eur / Math.max(1, inflationFactorAtRetirement);
+    retirementP50Eur / Math.max(1, inflationFactorAtRetirement);
 
   const estimatedMonthlyPassiveIncomeEur = toNonNegativeEurAmount(
     (realMedianCapitalAtRetirement * SAFE_WITHDRAWAL_ANNUAL_RATE) / MONTHS_PER_YEAR
   );
   const estimatedNominalMonthlyPassiveIncomeEur = toNonNegativeEurAmount(
-    (retirementPoint.p50Eur * SAFE_WITHDRAWAL_ANNUAL_RATE) / MONTHS_PER_YEAR
+    (retirementP50Eur * SAFE_WITHDRAWAL_ANNUAL_RATE) / MONTHS_PER_YEAR
   );
   const incomeCoverageRatioPct =
     normalized.targetMonthlyIncomeEur > 0
@@ -550,9 +686,9 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
     confidenceScorePct,
     confidentTrajectoriesCount,
     series,
-    medianCapitalAtRetirementEur: retirementPoint.p50Eur,
-    p10CapitalAtRetirementEur: retirementPoint.p10Eur,
-    p90CapitalAtRetirementEur: retirementPoint.p90Eur,
+    medianCapitalAtRetirementEur: retirementP50Eur,
+    p10CapitalAtRetirementEur: retirementP10Eur,
+    p90CapitalAtRetirementEur: retirementP90Eur,
     medianTerminalCapitalEur: terminalPoint.p50Eur,
     estimatedMonthlyPassiveIncomeEur,
     estimatedNominalMonthlyPassiveIncomeEur,
@@ -600,6 +736,11 @@ export function compareRetirementScenarios(
     variantInput.seed === undefined ? { ...variantInput, seed: base.seed } : variantInput;
   const variant = simulateRetirement(alignedVariantInput);
 
+  const baseRetMonths = base.input.retirementAge * MONTHS_PER_YEAR + base.input.retirementAgeMonths;
+  const variantRetMonths =
+    variant.input.retirementAge * MONTHS_PER_YEAR + variant.input.retirementAgeMonths;
+  const retirementAgeDeltaMonths = variantRetMonths - baseRetMonths;
+
   const deltas: ScenarioComparisonDeltas = {
     confidenceScoreDeltaPct: round1(variant.confidenceScorePct - base.confidenceScorePct),
     medianCapitalAtRetirementDeltaEur: asEurAmount(
@@ -611,7 +752,8 @@ export function compareRetirementScenarios(
     estimatedMonthlyPassiveIncomeDeltaEur: asEurAmount(
       variant.estimatedMonthlyPassiveIncomeEur - base.estimatedMonthlyPassiveIncomeEur
     ),
-    retirementAgeDeltaYears: variant.input.retirementAge - base.input.retirementAge,
+    retirementAgeDeltaYears: Math.trunc(retirementAgeDeltaMonths / MONTHS_PER_YEAR),
+    retirementAgeDeltaMonths,
   };
 
   return {

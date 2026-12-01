@@ -7,6 +7,8 @@ import {
   compareRetirementScenarios,
   DEFAULT_MONTE_CARLO_SEED,
   DEFAULT_MONTE_CARLO_TRAJECTORIES,
+  formatAgeYearsMonths,
+  parseBirthDateToAge,
   RETURN_PROFILE_ASSUMPTIONS,
   simulateRetirement,
   type RetirementSimulationInput,
@@ -211,6 +213,48 @@ describe('Moteur Retraite Monte-Carlo (retirementSimulator.ts)', () => {
           initialCapitalEur: Number.NaN,
         }),
       RangeError
+    );
+  });
+
+  it('calcule exactement l’âge depuis la date de naissance et simule en années et mois', () => {
+    const refDate = new Date(2026, 11, 1); // 1er décembre 2026
+    const beforeBirthday = parseBirthDateToAge('1982-12-15', refDate);
+    assert.ok(beforeBirthday !== null);
+    assert.equal(beforeBirthday.years, 43);
+    assert.equal(beforeBirthday.months, 11);
+
+    const afterBirthday = parseBirthDateToAge('1982-09-15', refDate);
+    assert.ok(afterBirthday !== null);
+    assert.equal(afterBirthday.years, 44);
+    assert.equal(afterBirthday.months, 2);
+
+    assert.equal(parseBirthDateToAge('1982-02-30', refDate), null);
+    assert.equal(parseBirthDateToAge('2020-01-01', refDate), null);
+    assert.equal(formatAgeYearsMonths(62, 6), '62 ans et 6 mois');
+    assert.equal(formatAgeYearsMonths(64, 0), '64 ans');
+
+    const exact62y0m = simulateRetirement({
+      ...BASE_INPUT,
+      currentAge: afterBirthday.years,
+      currentAgeMonths: afterBirthday.months,
+      retirementAge: 62,
+      retirementAgeMonths: 0,
+    });
+    const exact62y6m = simulateRetirement({
+      ...BASE_INPUT,
+      currentAge: afterBirthday.years,
+      currentAgeMonths: afterBirthday.months,
+      retirementAge: 62,
+      retirementAgeMonths: 6,
+    });
+
+    assert.equal(exact62y6m.input.monthsToRetirement - exact62y0m.input.monthsToRetirement, 6);
+    assert.equal(
+      exact62y6m.totalContributedEur - exact62y0m.totalContributedEur,
+      6 * BASE_INPUT.monthlyContributionEur
+    );
+    assert.ok(
+      exact62y6m.medianCapitalAtRetirementEur > exact62y0m.medianCapitalAtRetirementEur
     );
   });
 });

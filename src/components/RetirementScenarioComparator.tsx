@@ -13,6 +13,7 @@ import {
   RETURN_PROFILE_ASSUMPTIONS,
   RETURN_PROFILE_KEYS,
   compareRetirementScenarios,
+  formatAgeYearsMonths,
   type RetirementSimulationInput,
   type ReturnProfile,
   type ScenarioComparisonResult,
@@ -96,11 +97,20 @@ function buildPresetVariantInput(
   baseInput: RetirementSimulationInput,
   frozenVariant: RetirementSimulationInput | null
 ): { readonly input: RetirementSimulationInput; readonly title: string } {
+  const currentTotalMonths = baseInput.currentAge * 12 + (baseInput.currentAgeMonths ?? 0);
+  const baseRetirementTotalMonths =
+    baseInput.retirementAge * 12 + (baseInput.retirementAgeMonths ?? 0);
   if (presetId === 'earlier3y') {
-    const earlierAge = Math.max(baseInput.currentAge + 1, baseInput.retirementAge - 3);
+    const earlierTotalMonths = Math.max(currentTotalMonths + 1, baseRetirementTotalMonths - 36);
+    const earlierYears = Math.floor(earlierTotalMonths / 12);
+    const earlierMonths = earlierTotalMonths % 12;
     return {
-      input: { ...baseInput, retirementAge: earlierAge },
-      title: `Départ à ${earlierAge} ans`,
+      input: {
+        ...baseInput,
+        retirementAge: earlierYears,
+        retirementAgeMonths: earlierMonths,
+      },
+      title: `Départ à ${formatAgeYearsMonths(earlierYears, earlierMonths)}`,
     };
   }
   if (presetId === 'contributionPlus300') {
@@ -139,10 +149,13 @@ function formatPtsDelta(deltaPts: number): string {
   return '0,0 pt';
 }
 
-function formatYearsDelta(deltaYears: number): string {
-  if (deltaYears > 0) return `+${deltaYears} an${deltaYears > 1 ? 's' : ''}`;
-  if (deltaYears < 0) return `${deltaYears} an${Math.abs(deltaYears) > 1 ? 's' : ''}`;
-  return '0 an';
+function formatMonthsDelta(deltaMonths: number): string {
+  if (deltaMonths === 0) return '0 mois';
+  const sign = deltaMonths > 0 ? '+' : '-';
+  const abs = Math.abs(deltaMonths);
+  const years = Math.floor(abs / 12);
+  const months = abs % 12;
+  return `${sign}${formatAgeYearsMonths(years, months)}`;
 }
 
 function getDeltaToneClass(delta: number): string {
@@ -246,7 +259,7 @@ const RetirementScenarioComparatorBase: React.FC<RetirementScenarioComparatorPro
         <div className="rounded-lg bg-zinc-900/70 border border-white/5 px-3 py-2">
           <dt className="text-[11px] text-zinc-400">Départ retraite</dt>
           <dd className="font-mono tabular-nums font-semibold text-zinc-100 mt-0.5">
-            {input.retirementAge} ans
+            {formatAgeYearsMonths(input.retirementAge, input.retirementAgeMonths ?? 0)}
           </dd>
         </div>
         <div className="rounded-lg bg-zinc-900/70 border border-white/5 px-3 py-2">
@@ -301,24 +314,49 @@ const RetirementScenarioComparatorBase: React.FC<RetirementScenarioComparatorPro
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label htmlFor={variantAgeId} className="block text-[11px] text-zinc-400 mb-1">
-                Âge départ B
+                Âge départ B (ans / mois)
               </label>
-              <input
-                id={variantAgeId}
-                type="number"
-                min={Math.max(19, resolvedVariant.input.currentAge + 1)}
-                max={80}
-                value={resolvedVariant.input.retirementAge}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (Number.isFinite(val)) {
-                    updateFrozenField({
-                      retirementAge: Math.min(80, Math.max(resolvedVariant.input.currentAge + 1, Math.round(val))),
-                    });
-                  }
-                }}
-                className="w-full min-h-[38px] px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  id={variantAgeId}
+                  type="number"
+                  min={resolvedVariant.input.currentAge}
+                  max={90}
+                  inputMode="numeric"
+                  value={resolvedVariant.input.retirementAge}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      const nextYears = Math.min(
+                        90,
+                        Math.max(resolvedVariant.input.currentAge, Math.round(val))
+                      );
+                      updateFrozenField({
+                        retirementAge: nextYears,
+                        lifeExpectancyAge: Math.max(90, nextYears + 5),
+                      });
+                    }
+                  }}
+                  className="w-full min-h-[38px] px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100"
+                />
+                <input
+                  type="number"
+                  aria-label="Mois supplémentaires départ B"
+                  min={0}
+                  max={11}
+                  inputMode="numeric"
+                  value={resolvedVariant.input.retirementAgeMonths ?? 0}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateFrozenField({
+                        retirementAgeMonths: Math.min(11, Math.max(0, Math.round(val))),
+                      });
+                    }
+                  }}
+                  className="w-14 min-h-[38px] px-2 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100"
+                />
+              </div>
             </div>
 
             <div>
@@ -455,7 +493,7 @@ const RetirementScenarioComparatorBase: React.FC<RetirementScenarioComparatorPro
 
         <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-zinc-400">
           <span>
-            Départ : {formatYearsDelta(comparison.deltas.retirementAgeDeltaYears)}
+            Départ : {formatMonthsDelta(comparison.deltas.retirementAgeDeltaMonths)}
           </span>
           <span aria-hidden="true">·</span>
           <span>Calcul : {comparison.totalComputationDurationMs.toFixed(1)} ms</span>

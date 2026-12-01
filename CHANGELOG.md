@@ -6,6 +6,18 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.0.1] - 2026-12-01
+
+### ✨ Améliorations — Précision mensuelle & Date de naissance sur « Trajectoire & Retraite »
+
+- **Date de naissance & âge réel (`src/services/retirementSimulator.ts`, `src/pages/TrajectoireRetraite.tsx`)** :
+  - Ajout d'un champ **Date de naissance** (enregistré localement sans dérive de fuseau horaire via `parseBirthDateToAge`) recalculant automatiquement votre âge exact en années et mois dans toutes les projections Monte-Carlo (avec repli manuel en années/mois si non renseignée).
+- **Âge de départ à la retraite libre en années et mois (`src/pages/TrajectoireRetraite.tsx`, `src/components/RetirementScenarioComparator.tsx`)** :
+  - Remplacement du pas annuel borné à 75 ans par un curseur mensuel libre jusqu'à 90 ans complété par deux champs directs **Années** + **Mois** (`0..11`), et simulation Monte-Carlo exacte au mois près (`monthsToRetirement`).
+  - Prise en charge des années et mois dans le comparateur 2 scénarios (preset *-3 ans*, *Scénario B figé* et écart en années/mois).
+
+---
+
 ## [4.0.0] - 2026-12-01
 
 ### 🚀 Copilote Patrimonial 2.0 — Vue d'ensemble 3 étages, Poches Espèces PEA, Conseiller « Préparer mon versement » & Trajectoire Retraite

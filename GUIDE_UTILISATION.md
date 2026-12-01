@@ -90,9 +90,9 @@ La page d'accueil est organisée en **3 étages clairs** :
 
 Accessible depuis l'unique nouvel onglet **« Trajectoire & Retraite »** du menu latéral :
 
-1. **Point de départ réel** : la simulation démarre automatiquement avec votre patrimoine personnel actuel (en *Brut* ou *Net* selon votre interrupteur en haut d'écran, **hors PEA Enfants**).
+1. **Point de départ réel** : renseignez votre **date de naissance** (enregistrée localement) pour calculer automatiquement votre âge exact en années et mois ; la simulation démarre avec votre patrimoine personnel actuel (en *Brut* ou *Net* selon votre interrupteur en haut d'écran, **hors PEA Enfants**).
 2. **6 contrôles interactifs instantanés** (recalcul en moins de 100 ms sans appel réseau) :
-   - **Âge de départ à la retraite** (et ajustement de votre âge actuel),
+   - **Âge de départ à la retraite** librement ajustable en **années et mois** (curseur au mois près jusqu'à 90 ans + saisie directe *Années* et *Mois*),
    - **Apport mensuel issu des revenus (€ / mois)**,
    - **Réinvestissement des dividendes** (*Oui / Non*),
    - **Revenu mensuel souhaité à la retraite (€ / mois)**,

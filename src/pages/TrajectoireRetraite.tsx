@@ -29,6 +29,8 @@ import {
   DEFAULT_LIFE_EXPECTANCY_AGE,
   DEFAULT_MONTE_CARLO_TRAJECTORIES,
   DEFAULT_STRESS_TEST_YEAR_OFFSET,
+  formatAgeYearsMonths,
+  parseBirthDateToAge,
   RETURN_PROFILE_ASSUMPTIONS,
   RETURN_PROFILE_KEYS,
   simulateRetirement,
@@ -38,10 +40,36 @@ import {
   type StressTestKind,
 } from '../services/retirementSimulator';
 
+const BIRTH_DATE_STORAGE_KEY = 'findash_trajectoire_birth_date_v1';
+const MAX_RETIREMENT_AGE_YEARS = 90;
+const MAX_RETIREMENT_TOTAL_MONTHS = MAX_RETIREMENT_AGE_YEARS * 12;
 const DEFAULT_RETIREMENT_AGE = 64;
+const DEFAULT_RETIREMENT_TOTAL_MONTHS = DEFAULT_RETIREMENT_AGE * 12;
 const DEFAULT_MONTHLY_CONTRIBUTION_EUR = 1000;
 const DEFAULT_TARGET_MONTHLY_INCOME_EUR = 3000;
 const DEFAULT_MAJOR_PURCHASE_EUR = 30_000;
+
+function loadStoredBirthDate(): string {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return '';
+  try {
+    return localStorage.getItem(BIRTH_DATE_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveStoredBirthDate(value: string): void {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    if (value) {
+      localStorage.setItem(BIRTH_DATE_STORAGE_KEY, value);
+    } else {
+      localStorage.removeItem(BIRTH_DATE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const MAJOR_PURCHASE_PRESETS = [15_000, 30_000, 50_000] as const;
 const SHOCK_YEAR_OFFSETS = [1, 3, 5, 10] as const;
@@ -89,7 +117,9 @@ function getConfidenceVisualMeta(
 
 interface TrajectoireChartProps {
   readonly series: ReadonlyArray<RetirementPercentilePoint>;
-  readonly retirementAge: number;
+  readonly retirementAgeLabel: string;
+  readonly retirementAgeYears: number;
+  readonly horizonAge: number;
   readonly shockAge: number | null;
   readonly isPrivate: boolean;
   readonly formatMoney: (
@@ -100,7 +130,9 @@ interface TrajectoireChartProps {
 
 const TrajectoireProjectionChart = memo(function TrajectoireProjectionChart({
   series,
-  retirementAge,
+  retirementAgeLabel,
+  retirementAgeYears,
+  horizonAge,
   shockAge,
   isPrivate,
   formatMoney,
@@ -123,7 +155,7 @@ const TrajectoireProjectionChart = memo(function TrajectoireProjectionChart({
             <span>Cône de projection Monte-Carlo (P10 / P50 / P90)</span>
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5 pretty-text">
-            Évolution simulée de votre capital personnel jusqu&apos;à {DEFAULT_LIFE_EXPECTANCY_AGE} ans avec retraits indexés sur 2 % d&apos;inflation.
+            Évolution simulée de votre capital personnel jusqu&apos;à {horizonAge} ans avec retraits indexés sur 2 % d&apos;inflation.
           </p>
         </div>
 
@@ -246,12 +278,12 @@ const TrajectoireProjectionChart = memo(function TrajectoireProjectionChart({
             />
 
             <ReferenceLine
-              x={retirementAge}
+              x={retirementAgeYears}
               stroke="#10b981"
               strokeDasharray="4 4"
               strokeWidth={1.5}
               label={{
-                value: `Retraite ${retirementAge} ans`,
+                value: `Retraite ${retirementAgeLabel}`,
                 position: 'top',
                 fill: '#34d399',
                 fontSize: 11,
@@ -337,8 +369,13 @@ export default function TrajectoireRetraite() {
       ? Math.round(totals.advisorPreferences.defaultMonthlyIncomeContributionEur)
       : DEFAULT_MONTHLY_CONTRIBUTION_EUR;
 
-  const [currentAge, setCurrentAge] = useState<number>(DEFAULT_CURRENT_AGE);
-  const [retirementAge, setRetirementAge] = useState<number>(DEFAULT_RETIREMENT_AGE);
+  const [birthDate, setBirthDate] = useState<string>(() => loadStoredBirthDate());
+  const [birthDateError, setBirthDateError] = useState<string | null>(null);
+  const [manualCurrentAgeYears, setManualCurrentAgeYears] = useState<number>(DEFAULT_CURRENT_AGE);
+  const [manualCurrentAgeMonths, setManualCurrentAgeMonths] = useState<number>(0);
+  const [retirementTotalMonths, setRetirementTotalMonths] = useState<number>(
+    DEFAULT_RETIREMENT_TOTAL_MONTHS
+  );
   const [monthlyContributionOverride, setMonthlyContributionOverride] = useState<number | null>(null);
   const [reinvestDividends, setReinvestDividends] = useState<boolean>(true);
   const [targetMonthlyIncomeEur, setTargetMonthlyIncomeEur] = useState<number>(
@@ -352,13 +389,49 @@ export default function TrajectoireRetraite() {
   );
   const [customInitialCapitalEur, setCustomInitialCapitalEur] = useState<number | null>(null);
 
+  const parsedBirthAge = useMemo(
+    () => (birthDate.trim().length > 0 ? parseBirthDateToAge(birthDate) : null),
+    [birthDate]
+  );
+
+  const currentAge = parsedBirthAge ? parsedBirthAge.years : manualCurrentAgeYears;
+  const currentAgeMonths = parsedBirthAge ? parsedBirthAge.months : manualCurrentAgeMonths;
+  const currentTotalMonths = currentAge * 12 + currentAgeMonths;
+  const currentAgeFormatted = formatAgeYearsMonths(currentAge, currentAgeMonths);
+
   const effectiveInitialCapitalEur = customInitialCapitalEur ?? livePersonalCapitalEur;
   const monthlyContributionEur = monthlyContributionOverride ?? defaultAdvisorContribution;
-  const effectiveRetirementAge = Math.max(currentAge + 1, retirementAge);
+  const minRetirementTotalMonths = Math.min(MAX_RETIREMENT_TOTAL_MONTHS, currentTotalMonths + 1);
+  const effectiveRetirementTotalMonths = Math.min(
+    MAX_RETIREMENT_TOTAL_MONTHS,
+    Math.max(minRetirementTotalMonths, retirementTotalMonths)
+  );
+  const effectiveRetirementAge = Math.floor(effectiveRetirementTotalMonths / 12);
+  const effectiveRetirementMonths = effectiveRetirementTotalMonths % 12;
+  const effectiveRetirementAgeLabel = formatAgeYearsMonths(
+    effectiveRetirementAge,
+    effectiveRetirementMonths
+  );
+  const remainingTotalMonths = Math.max(1, effectiveRetirementTotalMonths - currentTotalMonths);
+  const remainingYears = Math.floor(remainingTotalMonths / 12);
+  const remainingMonths = remainingTotalMonths % 12;
+  const remainingFormatted = formatAgeYearsMonths(remainingYears, remainingMonths);
+  const dynamicHorizonAge = Math.min(
+    110,
+    Math.max(
+      DEFAULT_LIFE_EXPECTANCY_AGE,
+      effectiveRetirementAge + (effectiveRetirementMonths > 0 ? 1 : 0) + 5
+    )
+  );
 
   const controlsHeadingId = useId();
+  const birthDateId = useId();
+  const birthDateHintId = useId();
   const currentAgeId = useId();
+  const currentAgeMonthsId = useId();
   const retirementAgeId = useId();
+  const retirementAgeYearsId = useId();
+  const retirementAgeMonthsId = useId();
   const retirementAgeHintId = useId();
   const contributionSliderId = useId();
   const contributionInputId = useId();
@@ -367,25 +440,73 @@ export default function TrajectoireRetraite() {
   const targetIncomeInputId = useId();
   const customCapitalId = useId();
 
-  const handleCurrentAgeChange = useCallback((nextAgeRaw: number) => {
-    if (!Number.isFinite(nextAgeRaw)) return;
-    const clamped = Math.min(74, Math.max(18, Math.round(nextAgeRaw)));
-    setCurrentAge(clamped);
-    setRetirementAge((prev) => Math.max(clamped + 1, prev));
+  const handleBirthDateChange = useCallback((nextValue: string) => {
+    setBirthDate(nextValue);
+    setBirthDateError(null);
+    if (!nextValue.trim()) {
+      saveStoredBirthDate('');
+      return;
+    }
+    const parsed = parseBirthDateToAge(nextValue);
+    if (parsed) {
+      saveStoredBirthDate(nextValue.trim());
+      setRetirementTotalMonths((prev) =>
+        Math.min(MAX_RETIREMENT_TOTAL_MONTHS, Math.max(parsed.totalMonths + 1, prev))
+      );
+    }
   }, []);
 
-  const handleRetirementAgeChange = useCallback(
-    (nextRetAgeRaw: number) => {
-      if (!Number.isFinite(nextRetAgeRaw)) return;
-      const clamped = Math.min(75, Math.max(currentAge + 1, Math.round(nextRetAgeRaw)));
-      setRetirementAge(clamped);
+  const handleBirthDateBlur = useCallback(() => {
+    const trimmed = birthDate.trim();
+    if (!trimmed) {
+      setBirthDateError(null);
+      return;
+    }
+    const parsed = parseBirthDateToAge(trimmed);
+    if (!parsed) {
+      setBirthDateError('Date invalide ou âge hors plage (18 à 100 ans).');
+    } else {
+      setBirthDateError(null);
+      saveStoredBirthDate(trimmed);
+    }
+  }, [birthDate]);
+
+  const handleClearBirthDate = useCallback(() => {
+    setBirthDate('');
+    setBirthDateError(null);
+    saveStoredBirthDate('');
+  }, []);
+
+  const handleManualCurrentAgeChange = useCallback(
+    (nextYearsRaw: number, nextMonthsRaw: number) => {
+      if (!Number.isFinite(nextYearsRaw) || !Number.isFinite(nextMonthsRaw)) return;
+      const clampedTotal = Math.min(
+        MAX_RETIREMENT_TOTAL_MONTHS - 1,
+        Math.max(18 * 12, Math.round(nextYearsRaw) * 12 + Math.min(11, Math.max(0, Math.round(nextMonthsRaw))))
+      );
+      setManualCurrentAgeYears(Math.floor(clampedTotal / 12));
+      setManualCurrentAgeMonths(clampedTotal % 12);
+      setRetirementTotalMonths((prev) => Math.max(clampedTotal + 1, prev));
     },
-    [currentAge]
+    []
+  );
+
+  const handleRetirementTotalMonthsChange = useCallback(
+    (nextTotalMonthsRaw: number) => {
+      if (!Number.isFinite(nextTotalMonthsRaw)) return;
+      const clamped = Math.min(
+        MAX_RETIREMENT_TOTAL_MONTHS,
+        Math.max(minRetirementTotalMonths, Math.round(nextTotalMonthsRaw))
+      );
+      setRetirementTotalMonths(clamped);
+    },
+    [minRetirementTotalMonths]
   );
 
   const handleResetDefaults = useCallback(() => {
-    setCurrentAge(DEFAULT_CURRENT_AGE);
-    setRetirementAge(DEFAULT_RETIREMENT_AGE);
+    setManualCurrentAgeYears(DEFAULT_CURRENT_AGE);
+    setManualCurrentAgeMonths(0);
+    setRetirementTotalMonths(DEFAULT_RETIREMENT_TOTAL_MONTHS);
     setMonthlyContributionOverride(null);
     setReinvestDividends(true);
     setTargetMonthlyIncomeEur(DEFAULT_TARGET_MONTHLY_INCOME_EUR);
@@ -399,8 +520,10 @@ export default function TrajectoireRetraite() {
   const simulationInput: RetirementSimulationInput = useMemo(
     () => ({
       currentAge,
+      currentAgeMonths,
       retirementAge: effectiveRetirementAge,
-      lifeExpectancyAge: DEFAULT_LIFE_EXPECTANCY_AGE,
+      retirementAgeMonths: effectiveRetirementMonths,
+      lifeExpectancyAge: dynamicHorizonAge,
       initialCapitalEur: effectiveInitialCapitalEur,
       monthlyContributionEur,
       reinvestDividends,
@@ -413,7 +536,10 @@ export default function TrajectoireRetraite() {
     }),
     [
       currentAge,
+      currentAgeMonths,
       effectiveRetirementAge,
+      effectiveRetirementMonths,
+      dynamicHorizonAge,
       effectiveInitialCapitalEur,
       monthlyContributionEur,
       reinvestDividends,
@@ -449,8 +575,8 @@ export default function TrajectoireRetraite() {
   const shockAge = useMemo(() => {
     if (stressTest === 'none') return null;
     const candidate = currentAge + simulationResult.input.stressTestYearOffset;
-    return candidate <= DEFAULT_LIFE_EXPECTANCY_AGE ? candidate : null;
-  }, [stressTest, currentAge, simulationResult.input.stressTestYearOffset]);
+    return candidate <= dynamicHorizonAge ? candidate : null;
+  }, [stressTest, currentAge, simulationResult.input.stressTestYearOffset, dynamicHorizonAge]);
 
   const incomeCoverageToneClass =
     simulationResult.incomeCoverageRatioPct >= 100
@@ -546,7 +672,7 @@ export default function TrajectoireRetraite() {
         <div className="bg-zinc-900/60 border border-white/10 rounded-xl p-5 space-y-2.5 shadow-sm backdrop-blur-sm">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              Capital médian à {effectiveRetirementAge} ans (P50)
+              Capital médian à {effectiveRetirementAgeLabel} (P50)
             </span>
             <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
           </div>
@@ -604,7 +730,7 @@ export default function TrajectoireRetraite() {
           </div>
 
           <div className="text-[11px] text-zinc-400 font-mono tabular-nums pt-1 border-t border-white/5">
-            Équivalent nominal à {effectiveRetirementAge} ans :{' '}
+            Équivalent nominal à {effectiveRetirementAgeLabel} :{' '}
             <span className="text-zinc-200 font-semibold">
               {formatMoney(simulationResult.estimatedNominalMonthlyPassiveIncomeEur, { decimals: 0 })} / mois
             </span>
@@ -673,54 +799,170 @@ export default function TrajectoireRetraite() {
             </div>
           </div>
 
-          {/* Control 1: Retirement Age + Discreet Current Age */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+          {/* Profile: Birth Date & Exact Current Age */}
+          <div className="rounded-xl bg-zinc-950/60 border border-white/5 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor={birthDateId} className="text-xs font-semibold text-zinc-200">
+                Date de naissance (âge réel)
+              </label>
+              <span
+                aria-live="polite"
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums font-semibold ${
+                  parsedBirthAge
+                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                    : 'bg-zinc-800 text-zinc-300 border border-zinc-700'
+                }`}
+              >
+                Âge actuel : {currentAgeFormatted}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                id={birthDateId}
+                name="birthDate"
+                type="date"
+                value={birthDate}
+                aria-invalid={birthDateError ? 'true' : undefined}
+                aria-describedby={birthDateHintId}
+                onChange={(e) => handleBirthDateChange(e.target.value)}
+                onBlur={handleBirthDateBlur}
+                className="flex-1 min-w-[160px] min-h-[44px] px-3 py-1.5 text-sm font-mono tabular-nums rounded-lg bg-zinc-900 border border-zinc-700 text-zinc-100"
+              />
+              {birthDate && (
+                <button
+                  type="button"
+                  onClick={handleClearBirthDate}
+                  className="min-h-[44px] px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 transition-colors cursor-pointer"
+                >
+                  Effacer
+                </button>
+              )}
+            </div>
+
+            {birthDateError ? (
+              <p id={birthDateHintId} role="status" className="text-[11px] text-rose-400">
+                {birthDateError}
+              </p>
+            ) : (
+              <p id={birthDateHintId} className="text-[11px] text-zinc-400">
+                {parsedBirthAge
+                  ? 'Enregistrée localement. Tous les calculs démarrent à votre âge exact en années et mois.'
+                  : 'Renseignez votre date de naissance ou ajustez votre âge actuel manuellement ci-dessous.'}
+              </p>
+            )}
+
+            {!parsedBirthAge && (
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/5 text-xs">
+                <span className="text-[11px] text-zinc-400">Âge manuel :</span>
+                <label htmlFor={currentAgeId} className="sr-only">
+                  Âge actuel en années
+                </label>
+                <input
+                  id={currentAgeId}
+                  name="currentAgeYears"
+                  type="number"
+                  min={18}
+                  max={89}
+                  inputMode="numeric"
+                  value={currentAge}
+                  onChange={(e) => handleManualCurrentAgeChange(Number(e.target.value), currentAgeMonths)}
+                  className="w-16 min-h-[36px] px-2 py-1 text-xs font-mono tabular-nums text-center rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100"
+                />
+                <span className="text-zinc-400">ans</span>
+                <label htmlFor={currentAgeMonthsId} className="sr-only">
+                  Âge actuel en mois supplémentaires
+                </label>
+                <input
+                  id={currentAgeMonthsId}
+                  name="currentAgeMonths"
+                  type="number"
+                  min={0}
+                  max={11}
+                  inputMode="numeric"
+                  value={currentAgeMonths}
+                  onChange={(e) => handleManualCurrentAgeChange(currentAge, Number(e.target.value))}
+                  className="w-14 min-h-[36px] px-2 py-1 text-xs font-mono tabular-nums text-center rounded-md bg-zinc-900 border border-zinc-700 text-zinc-100"
+                />
+                <span className="text-zinc-400">mois</span>
+              </div>
+            )}
+          </div>
+
+          {/* Control 1: Retirement Age in Years & Months */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label htmlFor={retirementAgeId} className="text-xs font-semibold text-zinc-200">
                 1. Âge de départ à la retraite
               </label>
               <span className="text-sm font-bold font-mono tabular-nums text-emerald-400">
-                {effectiveRetirementAge} ans{' '}
+                {effectiveRetirementAgeLabel}{' '}
                 <span className="text-xs font-normal text-zinc-400">
-                  (dans {effectiveRetirementAge - currentAge} an{effectiveRetirementAge - currentAge > 1 ? 's' : ''})
+                  (dans {remainingFormatted})
                 </span>
               </span>
             </div>
 
             <input
               id={retirementAgeId}
-              name="retirementAge"
+              name="retirementAgeMonthsTotal"
               type="range"
-              min={Math.min(74, currentAge + 1)}
-              max={75}
+              min={minRetirementTotalMonths}
+              max={MAX_RETIREMENT_TOTAL_MONTHS}
               step={1}
-              value={effectiveRetirementAge}
+              value={effectiveRetirementTotalMonths}
               aria-describedby={retirementAgeHintId}
-              aria-valuetext={`${effectiveRetirementAge} ans, soit dans ${effectiveRetirementAge - currentAge} ans`}
-              onChange={(e) => handleRetirementAgeChange(Number(e.target.value))}
+              aria-valuetext={`${effectiveRetirementAgeLabel}, soit dans ${remainingFormatted}`}
+              onChange={(e) => handleRetirementTotalMonthsChange(Number(e.target.value))}
               className="w-full min-h-[36px] cursor-pointer accent-emerald-500"
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
               <span id={retirementAgeHintId} className="font-mono tabular-nums">
-                {Math.min(74, currentAge + 1)} – 75 ans
+                Libre de {formatAgeYearsMonths(Math.floor(minRetirementTotalMonths / 12), minRetirementTotalMonths % 12)} à {MAX_RETIREMENT_AGE_YEARS} ans (pas de 1 mois)
               </span>
               <div className="flex items-center gap-1.5">
-                <label htmlFor={currentAgeId} className="text-[11px] text-zinc-400">
-                  Âge actuel :
+                <label htmlFor={retirementAgeYearsId} className="sr-only">
+                  Âge de départ en années
                 </label>
                 <input
-                  id={currentAgeId}
-                  name="currentAge"
+                  id={retirementAgeYearsId}
+                  name="retirementAgeYears"
                   type="number"
-                  min={18}
-                  max={74}
+                  min={currentAge}
+                  max={MAX_RETIREMENT_AGE_YEARS}
                   inputMode="numeric"
-                  value={currentAge}
-                  onChange={(e) => handleCurrentAgeChange(Number(e.target.value))}
-                  className="w-16 px-2 py-1 text-xs font-mono tabular-nums text-center rounded-md bg-zinc-950 border border-zinc-700 text-zinc-100"
+                  value={effectiveRetirementAge}
+                  onChange={(e) => {
+                    const y = Number(e.target.value);
+                    if (Number.isFinite(y)) {
+                      handleRetirementTotalMonthsChange(Math.round(y) * 12 + effectiveRetirementMonths);
+                    }
+                  }}
+                  className="w-16 min-h-[36px] px-2 py-1 text-xs font-mono tabular-nums text-center rounded-md bg-zinc-950 border border-zinc-700 text-zinc-100"
                 />
                 <span>ans</span>
+                <label htmlFor={retirementAgeMonthsId} className="sr-only">
+                  Mois supplémentaires de l&apos;âge de départ
+                </label>
+                <input
+                  id={retirementAgeMonthsId}
+                  name="retirementAgeMonths"
+                  type="number"
+                  min={0}
+                  max={11}
+                  inputMode="numeric"
+                  value={effectiveRetirementMonths}
+                  onChange={(e) => {
+                    const m = Number(e.target.value);
+                    if (Number.isFinite(m)) {
+                      const clampedM = Math.min(11, Math.max(0, Math.round(m)));
+                      handleRetirementTotalMonthsChange(effectiveRetirementAge * 12 + clampedM);
+                    }
+                  }}
+                  className="w-14 min-h-[36px] px-2 py-1 text-xs font-mono tabular-nums text-center rounded-md bg-zinc-950 border border-zinc-700 text-zinc-100"
+                />
+                <span>mois</span>
               </div>
             </div>
           </div>
@@ -1019,7 +1261,9 @@ export default function TrajectoireRetraite() {
         <div className="xl:col-span-7">
           <TrajectoireProjectionChart
             series={simulationResult.series}
-            retirementAge={effectiveRetirementAge}
+            retirementAgeLabel={effectiveRetirementAgeLabel}
+            retirementAgeYears={effectiveRetirementAge}
+            horizonAge={dynamicHorizonAge}
             shockAge={shockAge}
             isPrivate={isPrivate}
             formatMoney={formatMoney}
