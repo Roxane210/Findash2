@@ -5,13 +5,35 @@ import {
   envelopeFiscalOverrideSchema,
   fiscalOverridesSchema,
 } from './settingsStore';
+import {
+  advisorInvestmentIdeaSchema,
+  advisorOrientationSchema,
+  advisorPreferencesPatchSchema,
+  advisorPreferencesSchema,
+  investmentAllocationCardSchema,
+  investmentPlanRequestSchema,
+  investmentPlanResponseSchema,
+  investmentRefineRequestSchema,
+  peaCashPocketsPatchSchema,
+  peaCashPocketsSchema,
+} from '../src/services/peaCashDomain';
 import { DEFAULT_GEMINI_MODEL } from './geminiConfigStore';
 
 export {
+  advisorInvestmentIdeaSchema,
+  advisorOrientationSchema,
+  advisorPreferencesPatchSchema,
+  advisorPreferencesSchema,
   alertPreferencesSchema,
   appSettingsSchema,
   envelopeFiscalOverrideSchema,
   fiscalOverridesSchema,
+  investmentAllocationCardSchema,
+  investmentPlanRequestSchema,
+  investmentPlanResponseSchema,
+  investmentRefineRequestSchema,
+  peaCashPocketsPatchSchema,
+  peaCashPocketsSchema,
 };
 
 export interface SchemaValidationError {
@@ -302,8 +324,14 @@ export const updateSettingsBodySchema = z
   .object({
     fiscalOverrides: fiscalOverridesSchema.optional(),
     alertPreferences: alertPreferencesPatchSchema.optional(),
+    peaCashPockets: peaCashPocketsPatchSchema.optional(),
+    advisorPreferences: advisorPreferencesPatchSchema.optional(),
   })
   .refine(
-    (data) => data.fiscalOverrides !== undefined || data.alertPreferences !== undefined,
-    'Au moins un champ (fiscalOverrides ou alertPreferences) est requis.'
+    (data) =>
+      data.fiscalOverrides !== undefined ||
+      data.alertPreferences !== undefined ||
+      data.peaCashPockets !== undefined ||
+      data.advisorPreferences !== undefined,
+    'Au moins un champ (fiscalOverrides, alertPreferences, peaCashPockets ou advisorPreferences) est requis.'
   );

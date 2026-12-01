@@ -1,16 +1,22 @@
-# FinDash (Appli-Patrimoine) — v3.6.0
+# FinDash (Appli-Patrimoine) — v4.0.0
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), conçue pour consolider, analyser, simuler la fiscalité et archiver en temps réel l'ensemble d'un patrimoine financier multi-comptes à partir d'un classeur maître **Google Sheets** 100 % confidentiel (**16 références d'onglets**).
 
-### ✨ Nouveautés v3.6.0 — Complétion des 5 Piliers du Benchmark Convivialité
+### ✨ Nouveautés v4.0.0 — Copilote Patrimonial 2.0
 
-En continuité du socle **Google Stitch** ([`DESIGN.md`](./DESIGN.md)) et de la cible `ES2023` introduits en v3.5.0, le Design Draft EGM [`design_draft_v3.6.0_benchmark_complete.md`](./docs/architecture/design_draft_v3.6.0_benchmark_complete.md) finalise les **5 piliers du benchmark convivialité** (Finary, Kubera, Ghostfolio, Wealthfolio) :
+En continuité du socle **Google Stitch** ([`DESIGN.md`](./DESIGN.md)), du sélecteur multi-profils Gemini (`v3.7.0`) et de l'architecture **EGM** ([`design_draft_v4.0.0_copilote_patrimonial.md`](./docs/architecture/design_draft_v4.0.0_copilote_patrimonial.md)), **FinDash v4.0.0** transforme l'application en un copilote patrimonial complet autour de 3 piliers, avec **un seul nouvel onglet** :
 
-1. **Mini-Sparkline SVG Héros (`Overview.tsx` & `wealthInsights.ts`)** : courbe vectorielle SVG multi-horizons (`Dernier`, `1M`, `YTD`, `1A`, `Max`) issue de `sparklinePoints` (plafonnée à 24 points chronologiques), coloration sémantique (`emerald` / `rose`) et compatibilité Mode Discret.
-2. **Actions Rapides `Ctrl+K` Relevé & Simulateur (`CommandPalette.tsx`)** : palette `⌘K` / `Ctrl+K` portée à **7 Actions Rapides** avec accès direct à `Figer le patrimoine` (`/?snapshot=1`, ouverture automatique de `SnapshotPatrimoineModal`) et `Simuler mon prochain versement` (`/actions-globales#simulateur-versement`).
-3. **Jauge FIRE 4 % sur Accueil & Dividendes (`PatrimoineHealthBanner.tsx`, `Overview.tsx`, `DividendsPEA.tsx`, `PortfolioTotalsContext.tsx`)** : alimentation par les dividendes glissants sur 12 mois (`trailing12MonthsDividends`), **cible mensuelle libre** synchronisée (`localStorage` + événement `findash:passive-target-updated`), décomposition mensuelle Dividendes vs Crowdfunding (`monthlyDividendsEur` / `monthlyCrowdfundingEur`) et équivalent **Capital FIRE règle des 4 %** (`impliedFireCapital4PctEur` / `targetFireCapital4PctEur`).
-4. **Seuils de concentration durcis à 20 % / 35 % (`computePatrimoineHealthDiagnostic`)** : `<= 20 %` (`optimal`), `> 20 %` et `<= 35 %` (`attention`, mentionnant le seuil de 20 %), `> 35 %` (`alerte`).
-5. **Simulateur multi-enveloppes Accueil + lien Actions (`OverviewEnvelopeContributionCard` & `ActionsConsolidees.tsx`)** : répartition au centime exact (`simulateEnvelopeContributionAllocation`) d'un nouvel apport entre 5 grandes poches (`Bourse & PEA 50 %`, `Immobilier 20 %`, `Épargne & Cash 15 %`, `Crowdfunding 10 %`, `Cryptos 5 %`) directement sur `/`, avec lien vers le simulateur ligne à ligne `/actions-globales#simulateur-versement` (`NextContributionSimulatorCard`).
+1. **Vue d'ensemble allégée en 3 étages & « Bilan Vivant » (`/` — `Overview.tsx`, `SmartAlertsBar.tsx`, `BilanVivantTable.tsx`, `bilanVivantEngine.ts`)** :
+   - **Étage 1 (En-tête épuré)** : Patrimoine total Brut / Net fiscal incluant le matelas espèces bloqué dans les PEA / PEA-PME (sans double comptage sur `PEA France`), variation multi-horizons, mini-sparkline et bouton d'action principal **« Préparer mon versement »**.
+   - **Étage 2 (Barre d'alertes intelligentes)** : 3 points d'attention maximum (capacité du mois dont cash PEA mobilisable, opportunité `EUR/USD` en direct, concentration / retards Crowdfunding), sans jamais émettre de faux avertissement géographique France/Europe sur les enveloppes PEA / PEA-PME.
+   - **Étage 3 (Bilan Vivant & Match Marché)** : tableau synthétique de chaque poche (*Valeur dont cash PEA*, *Poids %*, *TRI annualisé*, *Match direct vs MSCI World / CAC 40 / Bitcoin*) suivi des graphiques principaux et du bloc isolé *PEA Enfants*.
+2. **Poches Espèces PEA & Conseiller « Préparer mon versement » (`/ai-analysis` — `PeaCashPocketsForm.tsx`, `AdvisorProposalCards.tsx`, `AIAnalysis.tsx`, `peaCashDomain.ts`)** :
+   - Formulaire simple de saisie et persistance serveur (`GET`/`PUT /api/settings`) des **5 poches espèces** (`PEA`, `PEA_FRANCE`, `PEA_PME`, `PEA_CASSIO`, `PEA_ORPHEE`), comptabilisées en « Bloqué » jusqu'à investissement (hors PEA Enfants strictement isolés).
+   - **5 cartes de capacité auto-pré-remplies** (*apport mensuel + dividendes + cash PEA mobilisable*, plus une enveloppe dédiée *PEA Enfants*) et **4 réglages en 1 clic** (*Orientation*, *Conjoncture & EUR/USD*, *Renforcement / 1 à 2 nouvelles idées*, *Éligibilité PEA/PEA-PME*).
+   - Nouveaux endpoints protégés **`POST /api/ai/investment-plan`** et **`POST /api/ai/investment-refine`** (validés par Zod v4, citations *Boursorama*, *Simply Wall St*, *Motley Fool*, avec repli déterministe complet si aucune clé Gemini n'est configurée).
+3. **Unique nouvel onglet « Trajectoire & Retraite » (`/trajectoire` — `TrajectoireRetraite.tsx`, `RetirementScenarioComparator.tsx`, `retirementSimulator.ts`)** :
+   - Simulateur **Monte-Carlo déterministe seedé** (**500 trajectoires**, PRNG Mulberry32 + Box-Muller, calcul `< 100 ms` côté navigateur) initialisé sur le patrimoine personnel réel (hors *PEA Enfants*).
+   - **6 contrôles interactifs** dont le bouton **« Tester un imprévu »** (*Krach -30 %*, *Gros achat -30 000 €*), **Score de Confiance (%)**, cône `P10 / P50 / P90` et **comparateur côte à côte de 2 scénarios** (*ex. Actuel vs Départ 3 ans plus tôt*).
 
 ---
 
@@ -20,18 +26,18 @@ Ce dépôt applique la gouvernance documentaire **Elephant-Goldfish Model (EGM)*
 
 | Répertoire / Contrat | Rôle architectural |
 | :--- | :--- |
-| [`server/README.md`](./server/README.md) | Backend Express (`/api/*` et `/api/agent/*`), authentification HMAC-SHA256, validation Zod (`schemas.ts`), Google Sheets API v4, cotations Yahoo/CoinGecko, Gemini AI, Cron & Webhooks anti-SSRF. |
-| [`src/README.md`](./src/README.md) | Point d'entrée Frontend React 19, routage SPA, thème adaptatif clair/sombre (`light-dark()`) « Banque Privée » et orchestration des fournisseurs de contexte. |
-| [`src/services/README.md`](./src/services/README.md) | Moteur analytique pur ES2023 et clients API : parseurs financiers typés sans `any`, XIRR (Newton-Raphson + dichotomie), fiscalité 5 ans PEA / PFU 30 %, diagnostics 20 %/35 %, jauge FIRE 4 % & simulateurs multi-enveloppes/lignes (`wealthInsights.ts`), cache SWR client et session en mémoire vive. |
-| [`src/context/README.md`](./src/context/README.md) | États globaux React mémoïsés : consolidation patrimoniale (`PortfolioTotalsContext` avec `trailing12MonthsDividends`), authentification (`AppAuthContext`), mode discret (`PrivacyContext`), préférences thème/densité (`UiPreferencesContext`) et OAuth Google (`GoogleAuthContext`). |
-| [`src/components/README.md`](./src/components/README.md) | Composants UI réutilisables, barre de commande `⌘K` / `Ctrl+K` (7 actions rapides & ARIA), modales natives `<dialog>` (`NativeDialog`), bandeau diagnostic & jauge FIRE (`mode="full" \| "fire-only"`), simulateur versement et tiroir d'actifs (`AssetDetailDrawer`). |
-| [`src/pages/README.md`](./src/pages/README.md) | Les 15 vues fonctionnelles du dashboard (Synthèse avec Sparkline Héros, `?snapshot=1` et `OverviewEnvelopeContributionCard`, Actions consolidées `#simulateur-versement`, Échéancier, Historique, PEA, PEA France, PEA-PME, CTO, Revolut, Dividendes avec jauge FIRE 4 %, Crypto, Crowdfunding, PEA Enfants, Sources Sheets, Analyse IA). |
-| [`docs/README.md`](./docs/README.md) | Dossier d'audit comptable et technique Google Sheets (`AUDIT_GOOGLE_SHEETS_FINDASH.md` / `.pdf`) et décisions d'architecture (`docs/architecture/`, dont [`design_draft_v3.6.0_benchmark_complete.md`](./docs/architecture/design_draft_v3.6.0_benchmark_complete.md)). |
+| [`server/README.md`](./server/README.md) | Backend Express (`/api/*` et `/api/agent/*`), authentification HMAC-SHA256, validation Zod v4 (`schemas.ts`), persistance `settingsStore.ts` (`peaCashPockets`, `advisorPreferences`) & `geminiConfigStore.ts`, Conseiller IA (`POST /api/ai/investment-plan`, `POST /api/ai/investment-refine`), Google Sheets API v4, cotations, Cron & Webhooks anti-SSRF. |
+| [`src/README.md`](./src/README.md) | Point d'entrée Frontend React 19, routage SPA (16 écrans dont `/trajectoire`), thème adaptatif clair/sombre (`light-dark()`) « Banque Privée » et orchestration des fournisseurs de contexte. |
+| [`src/services/README.md`](./src/services/README.md) | Moteurs purs ES2023 (`peaCashDomain.ts`, `bilanVivantEngine.ts`, `retirementSimulator.ts`, `wealthInsights.ts`, `financeAnalytics.ts`) et clients API (`settingsClient.ts`, `advisorClient.ts`, `geminiConfigClient.ts`), XIRR, fiscalité 5 ans PEA / PFU 30 % et cache SWR client. |
+| [`src/context/README.md`](./src/context/README.md) | États globaux React mémoïsés : consolidation patrimoniale (`PortfolioTotalsContext` incluant les poches espèces PEA sans double comptage et `nav-trajectoire`), authentification (`AppAuthContext`), mode discret (`PrivacyContext`), préférences thème/densité (`UiPreferencesContext`) et OAuth Google (`GoogleAuthContext`). |
+| [`src/components/README.md`](./src/components/README.md) | Composants UI réutilisables, barre latérale (`Layout.tsx` avec unique nouvel onglet `/trajectoire`), `SmartAlertsBar`, `BilanVivantTable`, `PeaCashPocketsForm`, `AdvisorProposalCards`, `RetirementScenarioComparator`, palette `⌘K`, modales `<dialog>` (`NativeDialog`, `GeminiConfigModal`). |
+| [`src/pages/README.md`](./src/pages/README.md) | Les 16 vues fonctionnelles du dashboard (Synthèse 3 étages `/`, Conseiller `/ai-analysis`, Trajectoire & Retraite `/trajectoire`, Actions consolidées, Échéancier, Historique, PEA, PEA France, PEA-PME, CTO, Revolut, Dividendes, Crypto, Crowdfunding, PEA Enfants, Sources Sheets). |
+| [`docs/README.md`](./docs/README.md) | Dossier d'audit comptable et technique Google Sheets (`AUDIT_GOOGLE_SHEETS_FINDASH.md` / `.pdf`), fiches produit (`docs/ideas/`) et Design Drafts EGM (`docs/architecture/`, dont [`design_draft_v4.0.0_copilote_patrimonial.md`](./docs/architecture/design_draft_v4.0.0_copilote_patrimonial.md)). |
 | [`scripts/README.md`](./scripts/README.md) | Outils d'automatisation et générateur PDF vectoriel A4 (`generateAuditPdf.ts`). |
 
 Documentation complémentaire à la racine :
 - [`DESIGN.md`](./DESIGN.md) — Charte graphique et tokens **Google Stitch** (`stitch.withgoogle.com`), principes *Zoom-Out-Zoom-In*, anatomie des composants et templates de prompts.
-- [`GUIDE_UTILISATION.md`](./GUIDE_UTILISATION.md) — Guide complet d'utilisation, configuration IAM Google Sheets, règles fiscales et déploiement NAS / Portainer.
+- [`GUIDE_UTILISATION.md`](./GUIDE_UTILISATION.md) — Guide complet orienté utilisateur pour le Copilote Patrimonial 2.0, les poches espèces PEA, la configuration Google Sheets et le déploiement NAS / Portainer.
 - [`AGENTS.md`](./AGENTS.md) — Règles d'orchestration multi-modèles et standards Web (`modern-web-guidance` & `web-baseline`).
 - [`CHANGELOG.md`](./CHANGELOG.md) — Historique détaillé des versions.
 
@@ -39,13 +45,14 @@ Documentation complémentaire à la racine :
 
 ## 🔒 Invariants Métier & Sécurité
 
-1. **Isolation patrimoniale stricte** :
-   - **Zéro double comptage `PEA France` (Conjoint)** : L'onglet `Patrimoine` contient déjà la ligne `"PEA France"` (titres + espèces). Le journal `PEA_France` sert uniquement à ventiler les lignes d'actions et à déduire la poche espèces (`max(0, Patrimoine["PEA France"] - Valorisation_Live_Actions)`).
-   - **Exclusion des comptes enfants (`PEA_Cassio`, `PEA_Orphee`)** : Suivis exclusivement dans `/pea-enfants`, jamais additionnés au patrimoine personnel/foyer ni aux snapshots `Historique`.
+1. **Comptabilité exacte & isolation patrimoniale stricte** :
+   - **Poches espèces `PEA` & `PEA_PME`** : ajoutées en `Bloqué` dans `overviewTotal`, `netOverviewTotal` et `patrimoineSnapshotItems` jusqu'à leur investissement (zéro impôt latent supplémentaire sur les liquidités).
+   - **Zéro double comptage `PEA France` (Conjoint)** : `Patrimoine["PEA France"]` inclut déjà actions + cash réconcilié (`sheetReconciledCash`). Seul un éventuel surplus `peaFranceBlockedSurplus = max(0, peaCashPockets.PEA_FRANCE - sheetReconciledCash)` est ajouté en `Bloqué`.
+   - **Exclusion des comptes enfants (`PEA_Cassio`, `PEA_Orphee`)** : leurs actions comme leurs poches espèces (`PEA_CASSIO`, `PEA_ORPHEE`) sont strictement exclues du patrimoine personnel/foyer et isolées dans `/pea-enfants` + l'enveloppe séparée *PEA Enfants* du Conseiller.
 2. **Sécurité de bout en bout** :
-   - Aucun secret ni clé API n'est codé en dur dans le code source (lecture exclusive via variables d'environnement).
-   - Authentification par cookie `HttpOnly` (`SameSite=Lax`) signé `HMAC-SHA256` et jeton conservé uniquement en mémoire vive côté navigateur (aucune écriture dans `localStorage`).
-   - Validation systématique des entrées HTTP via **Zod** (`server/schemas.ts`) et limite de charge utile JSON fixée à `1mb`.
+   - Aucun secret ni clé API n'est codé en dur dans le code source ; les profils Gemini sont isolés dans `data/findash-gemini-profiles.json` (`mode: 0o600`) et ne fuitent jamais vers le client ni via `/api/settings`.
+   - Authentification par cookie `HttpOnly` (`SameSite=Lax`) signé `HMAC-SHA256` et jeton conservé uniquement en mémoire vive côté navigateur.
+   - Validation systématique des entrées HTTP via **Zod v4** (`server/schemas.ts`) et limite de charge utile JSON fixée à `1mb`.
    - Appels sortants protégés par `AbortSignal.timeout(10000)` et validation anti-SSRF sur les webhooks.
 
 ---
@@ -62,7 +69,7 @@ npm run dev
 # Vérification du typage strict TypeScript (0 erreur)
 npm run lint
 
-# Exécution de la suite de tests automatisés (invariants comptables & fiscaux)
+# Exécution de la suite de tests automatisés (comptabilité PEA, Bilan Vivant, Monte-Carlo, API Conseiller)
 npm test
 
 # Build de production Frontend (génère dist/)

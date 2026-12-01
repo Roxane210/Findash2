@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { apiFetch } from './appAuth';
 import {
+  ALERT_PREFERENCES_CONFIG_KEY,
   DEFAULT_ALERT_PREFERENCES,
+  ENVELOPE_FISCAL_CONFIG_KEY,
   hydrateEnvelopeFiscalOverridesFromCache,
   loadAlertPreferences,
   loadEnvelopeFiscalOverrides,
@@ -11,6 +13,25 @@ import {
   type EnvelopeFiscalOverride,
   type EnvelopeFiscalOverridesMap,
 } from './financeAnalytics';
+import {
+  DEFAULT_ADVISOR_PREFERENCES,
+  DEFAULT_PEA_CASH_POCKETS,
+  advisorPreferencesPatchSchema,
+  advisorPreferencesSchema,
+  peaCashPocketsPatchSchema,
+  peaCashPocketsSchema,
+  type AdvisorOrientation,
+  type AdvisorPreferences,
+  type PeaCashPocketKey,
+  type PeaCashPocketsMap,
+} from './peaCashDomain';
+
+export const PEA_CASH_POCKETS_STORAGE_KEY = 'findash_pea_cash_pockets_v1';
+export const ADVISOR_PREFERENCES_STORAGE_KEY = 'findash_advisor_preferences_v1';
+
+export const FISCAL_CONFIG_UPDATED_EVENT = 'findash:fiscal-config-updated';
+export const PEA_CASH_UPDATED_EVENT = 'findash:pea-cash-updated';
+export const SETTINGS_UPDATED_EVENT = 'findash:settings-updated';
 
 const ENVELOPE_FISCAL_KEYS: ReadonlyArray<EnvelopeFiscalKey> = [
   'PEA',
@@ -45,20 +66,34 @@ const clientFiscalOverridesMapSchema = z.object({
 });
 
 const clientAlertPreferencesSchema = z.object({
-  peaMaturityAlertMonths: z.number().int().min(0).max(120).default(DEFAULT_ALERT_PREFERENCES.peaMaturityAlertMonths),
+  peaMaturityAlertMonths: z
+    .number()
+    .int()
+    .min(0)
+    .max(120)
+    .default(DEFAULT_ALERT_PREFERENCES.peaMaturityAlertMonths),
   crowdfundingOverdueDaysThreshold: z
     .number()
     .int()
     .min(0)
     .max(3650)
     .default(DEFAULT_ALERT_PREFERENCES.crowdfundingOverdueDaysThreshold),
-  dailyDropAlertPct: z.number().finite().min(0).max(100).default(DEFAULT_ALERT_PREFERENCES.dailyDropAlertPct),
-  webhookOverdueAlertEnabled: z.boolean().default(DEFAULT_ALERT_PREFERENCES.webhookOverdueAlertEnabled),
+  dailyDropAlertPct: z
+    .number()
+    .finite()
+    .min(0)
+    .max(100)
+    .default(DEFAULT_ALERT_PREFERENCES.dailyDropAlertPct),
+  webhookOverdueAlertEnabled: z
+    .boolean()
+    .default(DEFAULT_ALERT_PREFERENCES.webhookOverdueAlertEnabled),
 });
 
 const clientAppSettingsSchema = z.object({
   fiscalOverrides: clientFiscalOverridesMapSchema.default({}),
   alertPreferences: clientAlertPreferencesSchema.default({ ...DEFAULT_ALERT_PREFERENCES }),
+  peaCashPockets: peaCashPocketsSchema.default({ ...DEFAULT_PEA_CASH_POCKETS }),
+  advisorPreferences: advisorPreferencesSchema.default({ ...DEFAULT_ADVISOR_PREFERENCES }),
   updatedAt: z.string().min(1).default('1970-01-01T00:00:00.000Z'),
 });
 
@@ -73,18 +108,143 @@ const settingsResponseEnvelopeSchema = z.union([
 export interface AppSettingsData {
   fiscalOverrides: EnvelopeFiscalOverridesMap;
   alertPreferences: AlertPreferences;
+  peaCashPockets: PeaCashPocketsMap;
+  advisorPreferences: AdvisorPreferences;
   updatedAt: string;
+}
+
+export type PeaCashPocketsPatch = Partial<Record<PeaCashPocketKey, number>>;
+
+export interface AdvisorPreferencesPatch {
+  defaultMonthlyIncomeContributionEur?: number;
+  defaultChildMonthlyContributionEur?: number;
+  orientation?: AdvisorOrientation;
+  useLiveMarketContext?: boolean;
+  reinforceExistingOnly?: boolean;
+  allowNewIdeasCount?: 0 | 1 | 2;
+  respectPeaEligibility?: true;
 }
 
 export interface SaveAppSettingsPayload {
   fiscalOverrides?: EnvelopeFiscalOverridesMap;
   alertPreferences?: Partial<AlertPreferences>;
+  peaCashPockets?: PeaCashPocketsPatch;
+  advisorPreferences?: AdvisorPreferencesPatch;
 }
 
-function getLocalSettingsSnapshot(): AppSettingsData {
+export interface FetchServerSettingsOptions {
+  /**
+   * Lorsqu'il est `false`, hydrate `localStorage` silencieusement sans émettre de `CustomEvent`.
+   * Utile pour les contextes globaux qui consomment directement la valeur retournée.
+   */
+  emitEvents?: boolean;
+}
+
+export interface PeaCashUpdatedEventDetail {
+  peaCashPockets: PeaCashPocketsMap;
+  advisorPreferences: AdvisorPreferences;
+}
+
+export class SettingsValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SettingsValidationError';
+  }
+}
+
+function canUseLocalStorage(): boolean {
+  return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
+}
+
+function writeJsonToLocalStorage(key: string, value: unknown): void {
+  if (!canUseLocalStorage()) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or restricted context errors
+  }
+}
+
+function dispatchWindowEvent<T>(eventName: string, detail?: T): void {
+  if (typeof window === 'undefined') return;
+  if (detail !== undefined) {
+    window.dispatchEvent(new CustomEvent<T>(eventName, { detail }));
+  } else {
+    window.dispatchEvent(new CustomEvent(eventName));
+  }
+}
+
+/**
+ * Lit de façon synchrone les 5 poches espèces PEA depuis `localStorage` avec validation Zod.
+ */
+export function loadLocalPeaCashPockets(): PeaCashPocketsMap {
+  if (!canUseLocalStorage()) {
+    return { ...DEFAULT_PEA_CASH_POCKETS };
+  }
+  try {
+    const raw = localStorage.getItem(PEA_CASH_POCKETS_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_PEA_CASH_POCKETS };
+    }
+    const parsedJson: unknown = JSON.parse(raw);
+    const validated = peaCashPocketsSchema.safeParse(parsedJson);
+    return validated.success ? validated.data : { ...DEFAULT_PEA_CASH_POCKETS };
+  } catch {
+    return { ...DEFAULT_PEA_CASH_POCKETS };
+  }
+}
+
+/**
+ * Persiste localement les 5 poches espèces PEA dans `localStorage`.
+ */
+export function saveLocalPeaCashPockets(pockets: PeaCashPocketsMap): void {
+  const validated = peaCashPocketsSchema.safeParse(pockets);
+  writeJsonToLocalStorage(
+    PEA_CASH_POCKETS_STORAGE_KEY,
+    validated.success ? validated.data : { ...DEFAULT_PEA_CASH_POCKETS }
+  );
+}
+
+/**
+ * Lit de façon synchrone les préférences du conseiller d'investissement depuis `localStorage`.
+ */
+export function loadLocalAdvisorPreferences(): AdvisorPreferences {
+  if (!canUseLocalStorage()) {
+    return { ...DEFAULT_ADVISOR_PREFERENCES };
+  }
+  try {
+    const raw = localStorage.getItem(ADVISOR_PREFERENCES_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_ADVISOR_PREFERENCES };
+    }
+    const parsedJson: unknown = JSON.parse(raw);
+    const validated = advisorPreferencesSchema.safeParse(parsedJson);
+    return validated.success ? validated.data : { ...DEFAULT_ADVISOR_PREFERENCES };
+  } catch {
+    return { ...DEFAULT_ADVISOR_PREFERENCES };
+  }
+}
+
+/**
+ * Persiste localement les préférences du conseiller d'investissement dans `localStorage`.
+ */
+export function saveLocalAdvisorPreferences(preferences: AdvisorPreferences): void {
+  const validated = advisorPreferencesSchema.safeParse(preferences);
+  writeJsonToLocalStorage(
+    ADVISOR_PREFERENCES_STORAGE_KEY,
+    validated.success ? validated.data : { ...DEFAULT_ADVISOR_PREFERENCES }
+  );
+}
+
+/**
+ * Retourne un instantané synchrone des réglages depuis `localStorage` (affichage immédiat / mode hors-ligne).
+ */
+export function getLocalSettingsSnapshot(): AppSettingsData {
   return {
     fiscalOverrides: loadEnvelopeFiscalOverrides(),
     alertPreferences: loadAlertPreferences(),
+    peaCashPockets: loadLocalPeaCashPockets(),
+    advisorPreferences: loadLocalAdvisorPreferences(),
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -121,6 +281,42 @@ function mergeLocalFiscalOverrides(
   return next;
 }
 
+function mergePeaCashPockets(
+  current: PeaCashPocketsMap,
+  patch?: PeaCashPocketsPatch
+): PeaCashPocketsMap {
+  if (!patch) {
+    return peaCashPocketsSchema.parse(current);
+  }
+  const parsedPatch = peaCashPocketsPatchSchema.safeParse(patch);
+  if (!parsedPatch.success) {
+    const firstIssue = parsedPatch.error.issues[0];
+    throw new SettingsValidationError(firstIssue?.message ?? 'Poches espèces PEA invalides.');
+  }
+  return peaCashPocketsSchema.parse({
+    ...current,
+    ...parsedPatch.data,
+  });
+}
+
+function mergeAdvisorPreferences(
+  current: AdvisorPreferences,
+  patch?: AdvisorPreferencesPatch
+): AdvisorPreferences {
+  if (!patch) {
+    return advisorPreferencesSchema.parse(current);
+  }
+  const parsedPatch = advisorPreferencesPatchSchema.safeParse(patch);
+  if (!parsedPatch.success) {
+    const firstIssue = parsedPatch.error.issues[0];
+    throw new SettingsValidationError(firstIssue?.message ?? 'Préférences conseiller invalides.');
+  }
+  return advisorPreferencesSchema.parse({
+    ...current,
+    ...parsedPatch.data,
+  });
+}
+
 function extractSettingsPayload(rawJson: unknown): AppSettingsData | null {
   const parsed = settingsResponseEnvelopeSchema.safeParse(rawJson);
   if (!parsed.success) {
@@ -130,16 +326,56 @@ function extractSettingsPayload(rawJson: unknown): AppSettingsData | null {
   return {
     fiscalOverrides: settings.fiscalOverrides,
     alertPreferences: settings.alertPreferences,
+    peaCashPockets: settings.peaCashPockets,
+    advisorPreferences: settings.advisorPreferences,
     updatedAt: settings.updatedAt,
   };
 }
 
+function hydrateAllCachesSilently(settings: AppSettingsData): void {
+  writeJsonToLocalStorage(ENVELOPE_FISCAL_CONFIG_KEY, settings.fiscalOverrides);
+  writeJsonToLocalStorage(ALERT_PREFERENCES_CONFIG_KEY, settings.alertPreferences);
+  saveLocalPeaCashPockets(settings.peaCashPockets);
+  saveLocalAdvisorPreferences(settings.advisorPreferences);
+}
+
+function hydrateAllCachesWithEvents(
+  settings: AppSettingsData,
+  options: { emitPeaCashEvent: boolean }
+): void {
+  hydrateEnvelopeFiscalOverridesFromCache(settings.fiscalOverrides);
+  saveAlertPreferences(settings.alertPreferences);
+  saveLocalPeaCashPockets(settings.peaCashPockets);
+  saveLocalAdvisorPreferences(settings.advisorPreferences);
+
+  if (options.emitPeaCashEvent) {
+    dispatchWindowEvent<PeaCashUpdatedEventDetail>(PEA_CASH_UPDATED_EVENT, {
+      peaCashPockets: settings.peaCashPockets,
+      advisorPreferences: settings.advisorPreferences,
+    });
+  }
+  dispatchWindowEvent<AppSettingsData>(SETTINGS_UPDATED_EVENT, settings);
+}
+
+function readServerErrorString(raw: unknown, fallback: string): string {
+  if (typeof raw === 'object' && raw !== null && 'error' in raw && typeof raw.error === 'string') {
+    const trimmed = raw.error.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+  }
+  return fallback;
+}
+
 /**
  * Récupère les réglages consolidés depuis `GET /api/settings`, hydrate le cache local
- * (`ENVELOPE_FISCAL_CONFIG_KEY` + préférences d'alertes) et retombe proprement sur les
- * valeurs locales si le serveur est indisponible.
+ * (`fiscalOverrides`, `alertPreferences`, `peaCashPockets`, `advisorPreferences`) et retombe
+ * proprement sur les valeurs locales si le serveur est indisponible.
  */
-export async function fetchServerSettings(): Promise<AppSettingsData> {
+export async function fetchServerSettings(
+  options?: FetchServerSettingsOptions
+): Promise<AppSettingsData> {
+  const emitEvents = options?.emitEvents ?? true;
   try {
     const response = await apiFetch('/api/settings', {
       method: 'GET',
@@ -156,61 +392,85 @@ export async function fetchServerSettings(): Promise<AppSettingsData> {
       return getLocalSettingsSnapshot();
     }
 
-    hydrateEnvelopeFiscalOverridesFromCache(serverSettings.fiscalOverrides);
-    saveAlertPreferences(serverSettings.alertPreferences);
+    if (emitEvents) {
+      const prevPocketsJson = JSON.stringify(loadLocalPeaCashPockets());
+      const prevAdvisorJson = JSON.stringify(loadLocalAdvisorPreferences());
+      const peaCashOrAdvisorChanged =
+        prevPocketsJson !== JSON.stringify(serverSettings.peaCashPockets) ||
+        prevAdvisorJson !== JSON.stringify(serverSettings.advisorPreferences);
+
+      hydrateAllCachesWithEvents(serverSettings, { emitPeaCashEvent: peaCashOrAdvisorChanged });
+    } else {
+      hydrateAllCachesSilently(serverSettings);
+    }
+
     return serverSettings;
   } catch {
     return getLocalSettingsSnapshot();
   }
 }
 
-class SettingsValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SettingsValidationError';
-  }
-}
-
 /**
- * Enregistre les réglages sur `PUT /api/settings` avec mise à jour optimiste locale
- * et émission de l'événement `findash:fiscal-config-updated`.
+ * Enregistre les réglages sur `PUT /api/settings` avec validation Zod, mise à jour optimiste
+ * `localStorage` et émission des événements `findash:fiscal-config-updated` et `findash:pea-cash-updated`.
  */
 export async function saveServerSettings(payload: SaveAppSettingsPayload): Promise<AppSettingsData> {
-  const currentOverrides = loadEnvelopeFiscalOverrides();
-  const currentAlerts = loadAlertPreferences();
+  const previousSnapshot = getLocalSettingsSnapshot();
 
-  const optimisticOverrides = mergeLocalFiscalOverrides(currentOverrides, payload.fiscalOverrides);
+  const optimisticOverrides = mergeLocalFiscalOverrides(
+    previousSnapshot.fiscalOverrides,
+    payload.fiscalOverrides
+  );
   const optimisticAlerts: AlertPreferences = {
-    ...currentAlerts,
+    ...previousSnapshot.alertPreferences,
     ...(payload.alertPreferences ?? {}),
   };
+  const optimisticPockets = mergePeaCashPockets(
+    previousSnapshot.peaCashPockets,
+    payload.peaCashPockets
+  );
+  const optimisticAdvisorPrefs = mergeAdvisorPreferences(
+    previousSnapshot.advisorPreferences,
+    payload.advisorPreferences
+  );
 
-  hydrateEnvelopeFiscalOverridesFromCache(optimisticOverrides);
-  saveAlertPreferences(optimisticAlerts);
+  const hasPeaOrAdvisorUpdate =
+    payload.peaCashPockets !== undefined || payload.advisorPreferences !== undefined;
 
   const optimisticSnapshot: AppSettingsData = {
     fiscalOverrides: optimisticOverrides,
     alertPreferences: optimisticAlerts,
+    peaCashPockets: optimisticPockets,
+    advisorPreferences: optimisticAdvisorPrefs,
     updatedAt: new Date().toISOString(),
+  };
+
+  hydrateAllCachesWithEvents(optimisticSnapshot, { emitPeaCashEvent: hasPeaOrAdvisorUpdate });
+
+  const requestBody: SaveAppSettingsPayload = {
+    ...(payload.fiscalOverrides !== undefined ? { fiscalOverrides: payload.fiscalOverrides } : {}),
+    ...(payload.alertPreferences !== undefined ? { alertPreferences: payload.alertPreferences } : {}),
+    ...(payload.peaCashPockets !== undefined
+      ? { peaCashPockets: peaCashPocketsPatchSchema.parse(payload.peaCashPockets) }
+      : {}),
+    ...(payload.advisorPreferences !== undefined
+      ? { advisorPreferences: advisorPreferencesPatchSchema.parse(payload.advisorPreferences) }
+      : {}),
   };
 
   try {
     const response = await apiFetch('/api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(requestBody),
     });
 
     if (response.status === 400) {
+      hydrateAllCachesWithEvents(previousSnapshot, { emitPeaCashEvent: hasPeaOrAdvisorUpdate });
       const errorJson: unknown = await response.json().catch(() => null);
-      const message =
-        errorJson &&
-        typeof errorJson === 'object' &&
-        'error' in errorJson &&
-        typeof (errorJson as { error?: unknown }).error === 'string'
-          ? (errorJson as { error: string }).error
-          : 'Paramètres de réglages invalides.';
-      throw new SettingsValidationError(message);
+      throw new SettingsValidationError(
+        readServerErrorString(errorJson, 'Paramètres de réglages invalides.')
+      );
     }
 
     if (!response.ok) {
@@ -223,8 +483,7 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
       return optimisticSnapshot;
     }
 
-    hydrateEnvelopeFiscalOverridesFromCache(serverSettings.fiscalOverrides);
-    saveAlertPreferences(serverSettings.alertPreferences);
+    hydrateAllCachesWithEvents(serverSettings, { emitPeaCashEvent: hasPeaOrAdvisorUpdate });
     return serverSettings;
   } catch (err: unknown) {
     if (err instanceof SettingsValidationError) {

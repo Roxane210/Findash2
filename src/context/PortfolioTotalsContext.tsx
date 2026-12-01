@@ -21,6 +21,22 @@ import {
   parsePatrimoineBlocked,
   resolvePatrimoineType,
 } from '../services/patrimoineParser';
+import {
+  DEFAULT_ADVISOR_PREFERENCES,
+  DEFAULT_PEA_CASH_POCKETS,
+  advisorPreferencesSchema,
+  computePeaCashAccounting,
+  peaCashPocketsSchema,
+  type AdvisorPreferences,
+  type PeaCashPocketsMap,
+} from '../services/peaCashDomain';
+import {
+  FISCAL_CONFIG_UPDATED_EVENT,
+  PEA_CASH_UPDATED_EVENT,
+  fetchServerSettings,
+  loadLocalAdvisorPreferences,
+  loadLocalPeaCashPockets,
+} from '../services/settingsClient';
 
 const PORTFOLIO_TOTALS_CACHE_KEY = 'findash_portfolio_totals_v3';
 
@@ -56,7 +72,18 @@ export interface PortfolioTotals {
   consolidatedEquitiesHousehold: number;
   peaCassioTotal: number;
   peaOrpheeTotal: number;
+  peaCassioAccountTotal: number;
+  peaOrpheeAccountTotal: number;
   childrenCombinedTotal: number;
+  peaCashPockets: PeaCashPocketsMap;
+  personalPeaCashTotal: number;
+  householdBlockedCashAddedEur: number;
+  peaFranceBlockedSurplus: number;
+  effectivePeaFranceCash: number;
+  peaCassioCash: number;
+  peaOrpheeCash: number;
+  childrenPeaCashTotal: number;
+  advisorPreferences: AdvisorPreferences;
   cryptoTotal: number;
   cryptoLatentGain: number;
   crowdfundingTotal: number;
@@ -73,6 +100,7 @@ export interface PortfolioTotals {
   syncVersion: number;
   isLoading: boolean;
   refresh: () => Promise<void>;
+  refreshPeaCash: () => Promise<void>;
   forceSyncAll: () => Promise<void>;
 }
 
@@ -80,6 +108,7 @@ const currentCalYear = new Date().getFullYear();
 
 const STATIC_NAV_SEARCH_ITEMS: GlobalSearchItem[] = [
   { id: 'nav-overview', title: "Vue d'ensemble", subtitle: 'Synthèse du patrimoine global & allocation', category: 'Navigation', path: '/' },
+  { id: 'nav-trajectoire', title: 'Trajectoire & Retraite', subtitle: 'Simulateur Monte-Carlo, Score de Confiance & scénarios', category: 'Navigation', path: '/trajectoire' },
   { id: 'nav-actions-globales', title: 'Toutes mes Actions & ETF', subtitle: 'Consolidation multi-courtiers, secteurs, doublons & Top 10', category: 'Navigation', path: '/actions-globales' },
   { id: 'nav-echeancier', title: 'Échéancier & Radar Retards', subtitle: 'Calendrier mensuel des dividendes & échéances Crowdfunding', category: 'Navigation', path: '/echeancier' },
   { id: 'nav-history', title: 'Historique & Arrêtés', subtitle: 'Évolution temporelle, benchmarks & archives détaillées', category: 'Navigation', path: '/history' },
@@ -117,7 +146,18 @@ const zeroTotals: PortfolioTotals = {
   consolidatedEquitiesHousehold: 0,
   peaCassioTotal: 0,
   peaOrpheeTotal: 0,
+  peaCassioAccountTotal: 0,
+  peaOrpheeAccountTotal: 0,
   childrenCombinedTotal: 0,
+  peaCashPockets: { ...DEFAULT_PEA_CASH_POCKETS },
+  personalPeaCashTotal: 0,
+  householdBlockedCashAddedEur: 0,
+  peaFranceBlockedSurplus: 0,
+  effectivePeaFranceCash: 0,
+  peaCassioCash: 0,
+  peaOrpheeCash: 0,
+  childrenPeaCashTotal: 0,
+  advisorPreferences: { ...DEFAULT_ADVISOR_PREFERENCES },
   cryptoTotal: 0,
   cryptoLatentGain: 0,
   crowdfundingTotal: 0,
@@ -134,6 +174,7 @@ const zeroTotals: PortfolioTotals = {
   syncVersion: 0,
   isLoading: true,
   refresh: async () => {},
+  refreshPeaCash: async () => {},
   forceSyncAll: async () => {},
 };
 
@@ -141,20 +182,94 @@ function readInitialCachedTotals(): PortfolioTotals {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
     return zeroTotals;
   }
+  const localPockets = loadLocalPeaCashPockets();
+  const localAdvisorPrefs = loadLocalAdvisorPreferences();
+
   try {
     const raw = localStorage.getItem(PORTFOLIO_TOTALS_CACHE_KEY);
-    if (!raw) return zeroTotals;
-    const parsed = JSON.parse(raw);
+    if (!raw) {
+      const accounting = computePeaCashAccounting({
+        baseOverviewTotal: 0,
+        peaCashPockets: localPockets,
+      });
+      return {
+        ...zeroTotals,
+        peaCashPockets: accounting.pockets,
+        personalPeaCashTotal: accounting.householdMobilizableCashEur,
+        householdBlockedCashAddedEur: accounting.householdBlockedCashAddedEur,
+        peaFranceBlockedSurplus: accounting.peaFranceBlockedSurplus,
+        effectivePeaFranceCash: accounting.effectivePeaFranceCash,
+        peaCassioCash: accounting.peaCassioCash,
+        peaOrpheeCash: accounting.peaOrpheeCash,
+        peaCassioAccountTotal: accounting.peaCassioAccountTotal,
+        peaOrpheeAccountTotal: accounting.peaOrpheeAccountTotal,
+        childrenPeaCashTotal: accounting.childrenCashTotal,
+        childrenCombinedTotal: accounting.childrenCombinedTotal,
+        advisorPreferences: localAdvisorPrefs,
+      };
+    }
+    const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return zeroTotals;
-    const rawTrailing12m = Number(parsed.trailing12MonthsDividends ?? 0);
+    const record = parsed as Record<string, unknown>;
+    const rawTrailing12m = Number(record.trailing12MonthsDividends ?? 0);
+    const cachedPocketsParsed = peaCashPocketsSchema.safeParse(record.peaCashPockets);
+    const effectivePockets =
+      localPockets.PEA > 0 ||
+      localPockets.PEA_FRANCE > 0 ||
+      localPockets.PEA_PME > 0 ||
+      localPockets.PEA_CASSIO > 0 ||
+      localPockets.PEA_ORPHEE > 0
+        ? localPockets
+        : cachedPocketsParsed.success
+        ? cachedPocketsParsed.data
+        : localPockets;
+    const cachedAdvisorParsed = advisorPreferencesSchema.safeParse(record.advisorPreferences);
+    const hasStoredAdvisorPrefs = localStorage.getItem('findash_advisor_preferences_v1') !== null;
+    const effectiveAdvisor = hasStoredAdvisorPrefs
+      ? localAdvisorPrefs
+      : cachedAdvisorParsed.success
+      ? cachedAdvisorParsed.data
+      : localAdvisorPrefs;
+    const peaCassioStocks = Number(record.peaCassioTotal ?? 0);
+    const peaOrpheeStocks = Number(record.peaOrpheeTotal ?? 0);
+    const safeCassioStocks = Number.isFinite(peaCassioStocks) ? Math.max(0, peaCassioStocks) : 0;
+    const safeOrpheeStocks = Number.isFinite(peaOrpheeStocks) ? Math.max(0, peaOrpheeStocks) : 0;
+    const sheetPeaFranceCash = Number(record.peaFranceCash ?? 0);
+    const safeSheetPeaFranceCash = Number.isFinite(sheetPeaFranceCash)
+      ? Math.max(0, sheetPeaFranceCash)
+      : 0;
+    const peaFranceBlockedSurplus = Math.max(0, effectivePockets.PEA_FRANCE - safeSheetPeaFranceCash);
+    const effectivePeaFranceCash = Math.max(safeSheetPeaFranceCash, effectivePockets.PEA_FRANCE);
+    const peaCassioCash = effectivePockets.PEA_CASSIO;
+    const peaOrpheeCash = effectivePockets.PEA_ORPHEE;
+    const peaCassioAccountTotal = safeCassioStocks + peaCassioCash;
+    const peaOrpheeAccountTotal = safeOrpheeStocks + peaOrpheeCash;
+
     return {
       ...zeroTotals,
-      ...parsed,
+      ...(record as Partial<PortfolioTotals>),
+      peaCashPockets: effectivePockets,
+      personalPeaCashTotal:
+        effectivePockets.PEA + effectivePockets.PEA_PME + effectivePeaFranceCash,
+      householdBlockedCashAddedEur:
+        effectivePockets.PEA + effectivePockets.PEA_PME + peaFranceBlockedSurplus,
+      peaFranceBlockedSurplus,
+      effectivePeaFranceCash,
+      peaCassioCash,
+      peaOrpheeCash,
+      peaCassioAccountTotal,
+      peaOrpheeAccountTotal,
+      childrenPeaCashTotal: peaCassioCash + peaOrpheeCash,
+      childrenCombinedTotal: peaCassioAccountTotal + peaOrpheeAccountTotal,
+      advisorPreferences: effectiveAdvisor,
       trailing12MonthsDividends: Number.isFinite(rawTrailing12m) ? Math.max(0, rawTrailing12m) : 0,
-      lastSyncedAt: parsed.lastSyncedAt ? new Date(parsed.lastSyncedAt) : getLastGlobalSyncTime(),
+      lastSyncedAt:
+        typeof record.lastSyncedAt === 'string'
+          ? new Date(record.lastSyncedAt)
+          : getLastGlobalSyncTime(),
       searchIndex: STATIC_NAV_SEARCH_ITEMS,
-      patrimoineSnapshotItems: Array.isArray(parsed.patrimoineSnapshotItems)
-        ? parsed.patrimoineSnapshotItems
+      patrimoineSnapshotItems: Array.isArray(record.patrimoineSnapshotItems)
+        ? (record.patrimoineSnapshotItems as SnapshotPatrimoineItem[])
         : [],
       isLoading: true,
       isUsingCachedFallback: true,
@@ -188,7 +303,18 @@ function persistTotalsSnapshot(t: Partial<PortfolioTotals>): void {
       consolidatedEquitiesHousehold: t.consolidatedEquitiesHousehold || 0,
       peaCassioTotal: t.peaCassioTotal || 0,
       peaOrpheeTotal: t.peaOrpheeTotal || 0,
+      peaCassioAccountTotal: t.peaCassioAccountTotal || 0,
+      peaOrpheeAccountTotal: t.peaOrpheeAccountTotal || 0,
       childrenCombinedTotal: t.childrenCombinedTotal || 0,
+      peaCashPockets: t.peaCashPockets ?? { ...DEFAULT_PEA_CASH_POCKETS },
+      personalPeaCashTotal: t.personalPeaCashTotal || 0,
+      householdBlockedCashAddedEur: t.householdBlockedCashAddedEur || 0,
+      peaFranceBlockedSurplus: t.peaFranceBlockedSurplus || 0,
+      effectivePeaFranceCash: t.effectivePeaFranceCash || 0,
+      peaCassioCash: t.peaCassioCash || 0,
+      peaOrpheeCash: t.peaOrpheeCash || 0,
+      childrenPeaCashTotal: t.childrenPeaCashTotal || 0,
+      advisorPreferences: t.advisorPreferences ?? { ...DEFAULT_ADVISOR_PREFERENCES },
       cryptoTotal: t.cryptoTotal || 0,
       cryptoLatentGain: t.cryptoLatentGain || 0,
       crowdfundingTotal: t.crowdfundingTotal || 0,
@@ -212,29 +338,35 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
 
-  const calculateTotals = useCallback(async (force = false) => {
-    try {
-      const [
-        batchSheets,
-        peaCassioPortfolio,
-        peaOrpheePortfolio,
-      ] = await Promise.all([
-        fetchMultipleSheetsData(
-          [
-            'Patrimoine',
-            'Travail_PEA',
-            'Travail_CTO_PEAPME',
-            'Revolut_action_data',
-            'Crypto',
-            'Crowdfunding',
-            'Actions PEA',
-            'Actions_CTO_PEA_PME',
-          ],
-          force
-        ),
-        loadChildPEAPortfolio('PEA_Cassio', force).catch(() => null),
-        loadChildPEAPortfolio('PEA_Orphee', force).catch(() => null),
-      ]);
+  const calculateTotals = useCallback(
+    async (force = false, options?: { syncServerSettings?: boolean }) => {
+      const shouldSyncSettings = options?.syncServerSettings ?? force;
+      try {
+        const [
+          batchSheets,
+          peaCassioPortfolio,
+          peaOrpheePortfolio,
+          serverSettings,
+        ] = await Promise.all([
+          fetchMultipleSheetsData(
+            [
+              'Patrimoine',
+              'Travail_PEA',
+              'Travail_CTO_PEAPME',
+              'Revolut_action_data',
+              'Crypto',
+              'Crowdfunding',
+              'Actions PEA',
+              'Actions_CTO_PEA_PME',
+            ],
+            force
+          ),
+          loadChildPEAPortfolio('PEA_Cassio', force).catch(() => null),
+          loadChildPEAPortfolio('PEA_Orphee', force).catch(() => null),
+          shouldSyncSettings
+            ? fetchServerSettings({ emitEvents: false }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
 
       const patrimoine = batchSheets['Patrimoine'] || [];
       const peaData = batchSheets['Travail_PEA'] || [];
@@ -287,12 +419,12 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       }
       const peaLatentGain = peaTotal - peaInvested;
 
-      // 2. Overview Total & Snapshot Items from Patrimoine
+      // 2. Overview Total & Snapshot Items from Patrimoine (base Sheets avant poches espèces v4.0)
       // STRICT RULE: Never double-count PEA France (already present as row "PEA France" in Patrimoine)
       // STRICT RULE: Never include PEA_Cassio or PEA_Orphee in personal/household net worth
-      let overviewTotal = 0;
+      let baseOverviewTotal = 0;
       let reportedPeaFranceInPatrimoine = 0;
-      const patrimoineSnapshotItems: SnapshotPatrimoineItem[] = [];
+      const basePatrimoineSnapshotItems: SnapshotPatrimoineItem[] = [];
 
       if (patrimoine.length > 0) {
         patrimoine.forEach((r: any) => {
@@ -320,16 +452,16 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             const { isDebt } = detectPatrimoineCategory(rawNom, rawType, val);
 
             if (isDebt) {
-              overviewTotal -= Math.abs(val);
-              patrimoineSnapshotItems.push({
+              baseOverviewTotal -= Math.abs(val);
+              basePatrimoineSnapshotItems.push({
                 name: rawNom,
                 value: -Math.abs(val),
                 isBlocked,
                 type: rawType,
               });
             } else {
-              overviewTotal += val;
-              patrimoineSnapshotItems.push({
+              baseOverviewTotal += val;
+              basePatrimoineSnapshotItems.push({
                 name: rawNom,
                 value: val,
                 isBlocked,
@@ -347,8 +479,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       ).catch(() => null);
 
       const peaFranceStocksTotal = peaFrancePortfolio?.stocksLiveTotal || 0;
-      const peaFranceCash = peaFrancePortfolio?.estimatedCash || 0;
-      const peaFranceAccountTotal =
+      const peaFranceBaseAccountTotal =
         peaFrancePortfolio?.accountTotalValue || reportedPeaFranceInPatrimoine || 0;
       const peaFranceLatentGain = peaFrancePortfolio?.latentGainTotal || 0;
 
@@ -653,23 +784,48 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
 
       const trailing12MonthsDividends = Math.max(trailing12mRaw, currentYearDividends);
 
-      const hasLiveData = overviewTotal > 0 || peaTotal > 0 || ctoTotal > 0 || revolutTotal > 0;
+      const activePeaCashPockets = serverSettings?.peaCashPockets ?? loadLocalPeaCashPockets();
+      const activeAdvisorPreferences =
+        serverSettings?.advisorPreferences ?? loadLocalAdvisorPreferences();
+
+      const hasLiveData = baseOverviewTotal > 0 || peaTotal > 0 || ctoTotal > 0 || revolutTotal > 0;
       if (!hasLiveData) {
         // Si aucun onglet n'a pu être lu (ex: hors ligne complet), conserver les valeurs en cache si disponibles
-        setTotals((prev) => ({
-          ...prev,
-          isUsingCachedFallback: prev.overviewTotal > 0,
-          isLoading: false,
-        }));
+        setTotals((prev) => {
+          const offlineAccounting = computePeaCashAccounting({
+            baseOverviewTotal: prev.overviewTotal,
+            estimatedLatentTaxTotal: prev.estimatedLatentTaxTotal,
+            peaCashPockets: activePeaCashPockets,
+            peaCassioStocksTotal: prev.peaCassioTotal,
+            peaOrpheeStocksTotal: prev.peaOrpheeTotal,
+          });
+          return {
+            ...prev,
+            peaCashPockets: offlineAccounting.pockets,
+            personalPeaCashTotal: offlineAccounting.householdMobilizableCashEur,
+            householdBlockedCashAddedEur: offlineAccounting.householdBlockedCashAddedEur,
+            peaFranceBlockedSurplus: offlineAccounting.peaFranceBlockedSurplus,
+            effectivePeaFranceCash: offlineAccounting.effectivePeaFranceCash,
+            peaCassioCash: offlineAccounting.peaCassioCash,
+            peaOrpheeCash: offlineAccounting.peaOrpheeCash,
+            peaCassioAccountTotal: offlineAccounting.peaCassioAccountTotal,
+            peaOrpheeAccountTotal: offlineAccounting.peaOrpheeAccountTotal,
+            childrenPeaCashTotal: offlineAccounting.childrenCashTotal,
+            childrenCombinedTotal: offlineAccounting.childrenCombinedTotal,
+            advisorPreferences: activeAdvisorPreferences,
+            isUsingCachedFallback: prev.overviewTotal > 0,
+            isLoading: false,
+          };
+        });
         return;
       }
 
-      // 8. Exact 5-year PEA Maturity & PFU Fiscal Engine
-      const fiscalOverrides = loadEnvelopeFiscalOverrides();
+      // 8. Exact 5-year PEA Maturity & PFU Fiscal Engine (sur les positions investies, sans impôt latent sur espèces)
+      const fiscalOverrides = serverSettings?.fiscalOverrides ?? loadEnvelopeFiscalOverrides();
       const peaProfile = computeEnvelopeFiscalProfile('PEA', peaTotal, peaLatentGain, fiscalOverrides);
       const peaFranceProfile = computeEnvelopeFiscalProfile(
         'PEA_FRANCE',
-        peaFranceAccountTotal,
+        peaFranceBaseAccountTotal,
         peaFranceLatentGain,
         fiscalOverrides
       );
@@ -713,21 +869,32 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         peaFranceProfile.taxSavingsAtMaturity +
         peaPmeProfile.taxSavingsAtMaturity;
 
-      const netOverviewTotal = Math.max(0, overviewTotal - estimatedLatentTaxTotal);
+      // 8b. Comptabilité normative v4.0 des 5 poches espèces PEA (zéro double comptage, enfants isolés)
+      const peaCashAccounting = computePeaCashAccounting({
+        baseOverviewTotal,
+        estimatedLatentTaxTotal,
+        peaCashPockets: activePeaCashPockets,
+        reportedPeaFranceInPatrimoine,
+        peaFranceStocksTotal,
+        sheetReconciledCash: peaFrancePortfolio ? peaFrancePortfolio.estimatedCash : undefined,
+        peaCassioStocksTotal: peaCassioTotal,
+        peaOrpheeStocksTotal: peaOrpheeTotal,
+        basePatrimoineSnapshotItems,
+      });
 
       const consolidatedEquitiesPersonal = peaTotal + ctoTotal + peaPmeTotal + revolutTotal;
       const consolidatedEquitiesHousehold = consolidatedEquitiesPersonal + peaFranceStocksTotal;
 
       const nextPayload: Partial<PortfolioTotals> = {
-        overviewTotal,
-        netOverviewTotal,
+        overviewTotal: peaCashAccounting.overviewTotal,
+        netOverviewTotal: peaCashAccounting.netOverviewTotal,
         estimatedLatentTaxTotal,
         estimatedMaturityTaxSavingsTotal,
         peaTotal,
         peaLatentGain,
-        peaFranceAccountTotal,
+        peaFranceAccountTotal: peaCashAccounting.peaFranceAccountTotal,
         peaFranceStocksTotal,
-        peaFranceCash,
+        peaFranceCash: peaCashAccounting.sheetReconciledCash,
         peaFranceLatentGain,
         ctoTotal,
         ctoLatentGain,
@@ -739,7 +906,18 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         consolidatedEquitiesHousehold,
         peaCassioTotal,
         peaOrpheeTotal,
-        childrenCombinedTotal,
+        peaCassioAccountTotal: peaCashAccounting.peaCassioAccountTotal,
+        peaOrpheeAccountTotal: peaCashAccounting.peaOrpheeAccountTotal,
+        childrenCombinedTotal: peaCashAccounting.childrenCombinedTotal,
+        peaCashPockets: peaCashAccounting.pockets,
+        personalPeaCashTotal: peaCashAccounting.householdMobilizableCashEur,
+        householdBlockedCashAddedEur: peaCashAccounting.householdBlockedCashAddedEur,
+        peaFranceBlockedSurplus: peaCashAccounting.peaFranceBlockedSurplus,
+        effectivePeaFranceCash: peaCashAccounting.effectivePeaFranceCash,
+        peaCassioCash: peaCashAccounting.peaCassioCash,
+        peaOrpheeCash: peaCashAccounting.peaOrpheeCash,
+        childrenPeaCashTotal: peaCashAccounting.childrenCashTotal,
+        advisorPreferences: activeAdvisorPreferences,
         cryptoTotal,
         cryptoLatentGain,
         crowdfundingTotal,
@@ -748,7 +926,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         currentYearDividends,
         trailing12MonthsDividends,
         calendarYear,
-        patrimoineSnapshotItems,
+        patrimoineSnapshotItems: [...peaCashAccounting.patrimoineSnapshotItems],
         lastSyncedAt: getLastGlobalSyncTime(),
         isUsingCachedFallback: false,
       };
@@ -775,7 +953,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     setIsSyncing(true);
     try {
       await forceGlobalSync();
-      await calculateTotals(true);
+      await calculateTotals(true, { syncServerSettings: true });
       setSyncVersion((v) => v + 1);
     } finally {
       setIsSyncing(false);
@@ -783,22 +961,32 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
   }, [calculateTotals]);
 
   useEffect(() => {
-    calculateTotals(false);
+    void calculateTotals(false, { syncServerSettings: true });
     const unsub = subscribeGlobalSync(() => {
       setSyncVersion((v) => v + 1);
-      calculateTotals(false);
+      void calculateTotals(false, { syncServerSettings: false });
     });
-    const onFiscalUpdated = () => {
-      calculateTotals(false);
+    const onConfigUpdated = () => {
+      void calculateTotals(false, { syncServerSettings: false });
     };
-    window.addEventListener('findash:fiscal-config-updated', onFiscalUpdated);
+    window.addEventListener(FISCAL_CONFIG_UPDATED_EVENT, onConfigUpdated);
+    window.addEventListener(PEA_CASH_UPDATED_EVENT, onConfigUpdated);
     return () => {
       unsub();
-      window.removeEventListener('findash:fiscal-config-updated', onFiscalUpdated);
+      window.removeEventListener(FISCAL_CONFIG_UPDATED_EVENT, onConfigUpdated);
+      window.removeEventListener(PEA_CASH_UPDATED_EVENT, onConfigUpdated);
     };
   }, [calculateTotals]);
 
-  const refresh = useCallback(() => calculateTotals(false), [calculateTotals]);
+  const refresh = useCallback(
+    () => calculateTotals(false, { syncServerSettings: false }),
+    [calculateTotals]
+  );
+
+  const refreshPeaCash = useCallback(
+    () => calculateTotals(false, { syncServerSettings: true }),
+    [calculateTotals]
+  );
 
   const contextValue = useMemo<PortfolioTotals>(
     () => ({
@@ -806,9 +994,10 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       isSyncing,
       syncVersion,
       refresh,
+      refreshPeaCash,
       forceSyncAll,
     }),
-    [totals, isSyncing, syncVersion, refresh, forceSyncAll]
+    [totals, isSyncing, syncVersion, refresh, refreshPeaCash, forceSyncAll]
   );
 
   return (

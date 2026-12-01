@@ -29,6 +29,7 @@ const ActionsConsolidees = lazy(() => import('./pages/ActionsConsolidees'));
 const PEAFrance = lazy(() => import('./pages/PEAFrance'));
 const PEAEnfants = lazy(() => import('./pages/PEAEnfants'));
 const Echeancier = lazy(() => import('./pages/Echeancier'));
+const TrajectoireRetraite = lazy(() => import('./pages/TrajectoireRetraite'));
 
 function AuthenticatedWorkspace() {
   const { isLoading, authEnabled, isAuthenticated, isPreviewLocked } = useAppAuth();
@@ -57,6 +58,7 @@ function AuthenticatedWorkspace() {
               <Routes>
                 <Route path="/" element={<Layout />}>
                   <Route index element={<Overview />} />
+                  <Route path="trajectoire" element={<TrajectoireRetraite />} />
                   <Route path="actions-globales" element={<ActionsConsolidees />} />
                   <Route path="echeancier" element={<Echeancier />} />
                   <Route path="history" element={<History />} />

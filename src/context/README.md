@@ -10,21 +10,25 @@ Le répertoire `src/context/` centralise les quatre fournisseurs de contexte Rea
 
 | Fichier | Provider & Hook | Responsabilité & Invariants |
 | :--- | :--- | :--- |
-| `PortfolioTotalsContext.tsx` | `PortfolioTotalsProvider`, `usePortfolioTotals`, `PortfolioTotals`, `GlobalSearchItem` | Consolide en arrière-plan les 16 onglets Google Sheets via `fetchMultipleSheetsData`, calcule `overviewTotal` (Brut) et `netOverviewTotal` (Net de fiscalité latente 17,2 % / 30 %), l'index de recherche `⌘K` (`searchIndex`), les éléments d'arrêté (`patrimoineSnapshotItems`) et les compteurs de retards Crowdfunding. **Invariant Performance v3.3.1** : la valeur du Provider et le callback `refresh` sont mémoïsés via `useMemo` et `useCallback`. |
+| `PortfolioTotalsContext.tsx` | `PortfolioTotalsProvider`, `usePortfolioTotals`, `PortfolioTotals`, `GlobalSearchItem` | Consolide en arrière-plan les onglets Google Sheets via `fetchMultipleSheetsData` et les réglages serveur (`fetchServerSettings({ emitEvents: false })` + fallback synchrone `localStorage`), intègre les 5 poches espèces PEA via `computePeaCashAccounting` (`peaCashDomain.ts`), calcule `overviewTotal` (Brut), `netOverviewTotal` (Net de fiscalité latente 17,2 % / 30 % sans impôt sur espèces), l'index de recherche `⌘K` (`searchIndex` incluant `/trajectoire`), les éléments d'arrêté (`patrimoineSnapshotItems` incluant les poches espèces bloquées) et les compteurs de retards Crowdfunding. **Invariant Performance v3.3.1 / v4.0.0** : la valeur du Provider et les callbacks `refresh`, `refreshPeaCash`, `forceSyncAll` sont mémoïsés via `useMemo` et `useCallback`, et les événements `findash:fiscal-config-updated` / `findash:pea-cash-updated` recalculent immédiatement depuis le cache local sans boucle réseau. |
 | `AppAuthContext.tsx` | `AppAuthProvider`, `useAppAuth` | Gère le cycle de vie de l'authentification par mot de passe (`APP_PASSWORD`), l'écoute de l'événement `findash:unauthorized` (déconnexion automatique sur HTTP 401) et le verrouillage de l'interface avant toute requête de données. |
 | `PrivacyContext.tsx` | `PrivacyProvider`, `usePrivacy` | Gère le **Mode Discret** (`isPrivate`), le mode de valorisation fiscale **Brut / Net** (`isNetOfTax` / `fiscalMode`) et les fonctions de formatage monétaire masquables (`formatCurrency`, `formatUSD`). |
 | `GoogleAuthContext.tsx` | `GoogleAuthProvider`, `useGoogleAuth` | Gère la session OAuth 2.0 navigateur optionnelle pour l'explorateur Google Drive et l'export d'un bilan patrimonial vers un nouveau classeur Google Sheets. |
 
 ---
 
-## 3. Invariants Comptables & Performance
+## 3. Invariants Comptables & Performance (v4.0.0)
 
-1. **Isolation stricte dans `PortfolioTotalsContext`** :
-   - La ligne `"PEA"` de `Patrimoine` est dynamiquement remplacée par la valorisation temps réel de `Travail_PEA`.
-   - La ligne `"PEA France"` de `Patrimoine` est conservée telle quelle dans `overviewTotal` (zéro double comptage avec `PEA_France`).
-   - Les comptes enfants (`PEA_Cassio`, `PEA_Orphee`) sont isolés dans `peaCassioTotal`, `peaOrpheeTotal` et `childrenCombinedTotal`, et ne sont jamais additionnés à `overviewTotal`.
-2. **Mémoïsation de la valeur du contexte (Standard Addy Osmani)** :
-   - `PortfolioTotalsProvider` utilise `useMemo` pour construire l'objet de contexte et `useCallback` pour `refresh` et `forceSyncAll`, évitant tout re-rendu superflu de l'arbre React lorsque les dépendances ne changent pas.
+1. **Isolation stricte & poches espèces PEA dans `PortfolioTotalsContext`** (`computePeaCashAccounting` de `peaCashDomain.ts`) :
+   - La ligne `"PEA"` de `Patrimoine` est dynamiquement remplacée par la valorisation titres temps réel de `Travail_PEA`.
+   - **Règle (a) `PEA` & `PEA_PME`** : les poches espèces `peaCashPockets.PEA` et `peaCashPockets.PEA_PME` sont ajoutées à `overviewTotal` et insérées dans `patrimoineSnapshotItems` en `isBlocked: true` (`type: 'Cash PEA'`) sans impôt latent additionnel.
+   - **Règle (b) `PEA_FRANCE` sans double comptage** : la ligne `"PEA France"` de `Patrimoine` est conservée dans `overviewTotal` ; seul l'éventuel surplus `peaFranceBlockedSurplus = max(0, manual - sheetReconciledCash)` est ajouté à `overviewTotal` et `patrimoineSnapshotItems` (`isBlocked: true`), tandis que `effectivePeaFranceCash = max(sheetReconciledCash, manual)` expose le cash mobilisable total.
+   - **Règle (c) Isolation Enfants (`PEA_Cassio`, `PEA_Orphee`)** : `peaCassioTotal`, `peaOrpheeTotal`, `peaCassioCash`, `peaOrpheeCash`, `peaCassioAccountTotal`, `peaOrpheeAccountTotal`, `childrenPeaCashTotal` et `childrenCombinedTotal` sont strictement exclus de `overviewTotal`, `netOverviewTotal` et `patrimoineSnapshotItems`.
+2. **Expositions v4.0 sur `PortfolioTotals`** :
+   - `peaCashPockets`, `personalPeaCashTotal` (cash mobilisable foyer : `PEA + PEA_PME + effectivePeaFranceCash`), `householdBlockedCashAddedEur` (cash foyer ajouté aux feuilles : `PEA + PEA_PME + peaFranceBlockedSurplus`), `peaFranceBlockedSurplus`, `effectivePeaFranceCash`, `peaCassioCash`, `peaOrpheeCash`, `peaCassioAccountTotal`, `peaOrpheeAccountTotal`, `childrenPeaCashTotal`, `advisorPreferences`, `refreshPeaCash`.
+3. **Mémoïsation de la valeur du contexte & réactivité optimiste (Standard Addy Osmani)** :
+   - `PortfolioTotalsProvider` utilise `useMemo` pour construire l'objet de contexte et `useCallback` pour `refresh`, `refreshPeaCash` et `forceSyncAll`.
+   - L'écoute de `findash:fiscal-config-updated` et `findash:pea-cash-updated` déclenche un recalcul immédiat depuis le cache synchrone `localStorage` (`syncServerSettings: false`), évitant toute course avec `PUT /api/settings` et toute boucle d'événements.
 
 ---
 

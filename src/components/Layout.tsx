@@ -18,6 +18,7 @@ import {
   Users,
   HeartHandshake,
   Lock,
+  Compass,
 } from 'lucide-react';
 import MarketTicker from './MarketTicker';
 import { GuideModal } from './GuideModal';
@@ -55,6 +56,7 @@ interface SidebarNavItem {
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': "Vue d'ensemble",
+  '/trajectoire': 'Trajectoire & Retraite',
   '/actions-globales': 'Actions & ETF',
   '/echeancier': 'Échéancier & Radar',
   '/history': 'Historique & Arrêtés',
@@ -300,6 +302,11 @@ export default function Layout() {
           path: '/',
           icon: LayoutDashboard,
           amount: displayedOverviewTotal,
+        },
+        {
+          name: 'Trajectoire & Retraite',
+          path: '/trajectoire',
+          icon: Compass,
         },
         {
           name: 'Actions & ETF',

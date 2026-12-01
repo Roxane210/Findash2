@@ -3,10 +3,12 @@ import {
   analyzePortfolio,
   askPortfolioQuestion,
   evaluateStockForRetirement,
+  generateInvestmentPlan,
   generateNetWorthForecast,
   GeminiServiceError,
   invalidateGeminiAnalysisCache,
   listAvailableGeminiModels,
+  refineInvestmentPlan,
 } from './geminiService';
 import {
   createGeminiProfile,
@@ -60,12 +62,17 @@ import {
   getAppSettings,
   updateAppSettings,
   type AppSettingsData,
+  type AppSettingsPatch,
 } from './settingsStore';
 import {
   computeEnvelopeFiscalProfile,
   DEFAULT_ENVELOPE_FISCAL_SPECS,
   type AlertPreferences,
 } from '../src/services/financeAnalytics';
+import {
+  type InvestmentPlanRequest,
+  type InvestmentRefineRequest,
+} from '../src/services/peaCashDomain';
 import { APP_VERSION } from '../src/config/appVersion';
 import { z } from 'zod';
 import {
@@ -91,6 +98,8 @@ import {
   updateGeminiProfileBodySchema,
   listGeminiModelsBodySchema,
   updateSettingsBodySchema,
+  investmentPlanRequestSchema,
+  investmentRefineRequestSchema,
 } from './schemas';
 
 function sendValidationError(
@@ -430,16 +439,18 @@ apiRouter.put('/settings', async (req: Request, res: Response) => {
     const bodyData = validateOrRespond(res, updateSettingsBodySchema, req.body ?? {});
     if (!bodyData) return;
 
-    const patch: Partial<AppSettingsData> = {};
+    const patch: AppSettingsPatch = {};
     if (bodyData.fiscalOverrides !== undefined) {
       patch.fiscalOverrides = bodyData.fiscalOverrides;
     }
     if (bodyData.alertPreferences !== undefined) {
-      const current = await getAppSettings();
-      patch.alertPreferences = {
-        ...current.alertPreferences,
-        ...bodyData.alertPreferences,
-      };
+      patch.alertPreferences = bodyData.alertPreferences;
+    }
+    if (bodyData.peaCashPockets !== undefined) {
+      patch.peaCashPockets = bodyData.peaCashPockets;
+    }
+    if (bodyData.advisorPreferences !== undefined) {
+      patch.advisorPreferences = bodyData.advisorPreferences;
     }
 
     const settings = await updateAppSettings(patch);
@@ -966,6 +977,42 @@ apiRouter.post('/project-wealth', async (req: Request, res: Response) => {
       error,
       'POST /project-wealth',
       'Erreur lors de la génération de la projection de croissance par Gemini.'
+    );
+  }
+});
+
+// --- FinDash v4.0 — Conseiller d'Investissement IA ---
+
+apiRouter.post('/ai/investment-plan', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, investmentPlanRequestSchema, req.body ?? {});
+    if (!bodyData) return;
+    // Zod v4 + strictNullChecks:false infère les champs transformés en optionnels dans z.output ;
+    // validateOrRespond garantit à l'exécution la conformité complète à InvestmentPlanRequest.
+    const plan = await generateInvestmentPlan(bodyData as InvestmentPlanRequest);
+    res.json({ success: true, plan });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /ai/investment-plan',
+      "Erreur lors de la génération du plan d'investissement."
+    );
+  }
+});
+
+apiRouter.post('/ai/investment-refine', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, investmentRefineRequestSchema, req.body ?? {});
+    if (!bodyData) return;
+    const plan = await refineInvestmentPlan(bodyData as InvestmentRefineRequest);
+    res.json({ success: true, plan });
+  } catch (error: unknown) {
+    handleGeminiRouteError(
+      res,
+      error,
+      'POST /ai/investment-refine',
+      "Erreur lors du raffinement du plan d'investissement."
     );
   }
 });

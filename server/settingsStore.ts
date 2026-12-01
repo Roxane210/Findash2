@@ -9,6 +9,14 @@ import {
   type EnvelopeFiscalOverride,
   type EnvelopeFiscalOverridesMap,
 } from '../src/services/financeAnalytics';
+import {
+  DEFAULT_ADVISOR_PREFERENCES,
+  DEFAULT_PEA_CASH_POCKETS,
+  advisorPreferencesSchema,
+  peaCashPocketsSchema,
+  type AdvisorPreferences,
+  type PeaCashPocketsMap,
+} from '../src/services/peaCashDomain';
 
 export const ENVELOPE_FISCAL_KEYS = [
   'PEA',
@@ -69,6 +77,8 @@ export const alertPreferencesSchema = z.object({
 export const appSettingsSchema = z.object({
   fiscalOverrides: fiscalOverridesSchema.default({}),
   alertPreferences: alertPreferencesSchema.default({ ...DEFAULT_ALERT_PREFERENCES }),
+  peaCashPockets: peaCashPocketsSchema.default({ ...DEFAULT_PEA_CASH_POCKETS }),
+  advisorPreferences: advisorPreferencesSchema.default({ ...DEFAULT_ADVISOR_PREFERENCES }),
   updatedAt: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), 'Horodatage ISO updatedAt invalide.')
@@ -78,12 +88,24 @@ export const appSettingsSchema = z.object({
 export interface AppSettingsData {
   fiscalOverrides: EnvelopeFiscalOverridesMap;
   alertPreferences: AlertPreferences;
+  peaCashPockets: PeaCashPocketsMap;
+  advisorPreferences: AdvisorPreferences;
   updatedAt: string;
+}
+
+export interface AppSettingsPatch {
+  fiscalOverrides?: EnvelopeFiscalOverridesMap;
+  alertPreferences?: Partial<AlertPreferences>;
+  peaCashPockets?: Partial<PeaCashPocketsMap>;
+  advisorPreferences?: Partial<AdvisorPreferences>;
+  updatedAt?: string;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettingsData = {
   fiscalOverrides: {},
   alertPreferences: { ...DEFAULT_ALERT_PREFERENCES },
+  peaCashPockets: { ...DEFAULT_PEA_CASH_POCKETS },
+  advisorPreferences: { ...DEFAULT_ADVISOR_PREFERENCES },
   updatedAt: '1970-01-01T00:00:00.000Z',
 };
 
@@ -101,8 +123,24 @@ function cloneDefaultSettings(): AppSettingsData {
   return {
     fiscalOverrides: {},
     alertPreferences: { ...DEFAULT_APP_SETTINGS.alertPreferences },
+    peaCashPockets: { ...DEFAULT_APP_SETTINGS.peaCashPockets },
+    advisorPreferences: { ...DEFAULT_APP_SETTINGS.advisorPreferences },
     updatedAt: DEFAULT_APP_SETTINGS.updatedAt,
   };
+}
+
+function mergeDefinedFields<T extends object>(current: T, incoming?: Partial<T>): T {
+  if (!incoming) {
+    return { ...current };
+  }
+  const next: T = { ...current };
+  for (const key of Object.keys(incoming) as Array<keyof T>) {
+    const value = incoming[key];
+    if (value !== undefined) {
+      next[key] = value;
+    }
+  }
+  return next;
 }
 
 function sanitizeFiscalOverrides(overrides: EnvelopeFiscalOverridesMap): EnvelopeFiscalOverridesMap {
@@ -187,6 +225,8 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
   return {
     fiscalOverrides: sanitizeFiscalOverrides(validation.data.fiscalOverrides),
     alertPreferences: { ...validation.data.alertPreferences },
+    peaCashPockets: { ...validation.data.peaCashPockets },
+    advisorPreferences: { ...validation.data.advisorPreferences },
     updatedAt: validation.data.updatedAt,
   };
 }
@@ -222,15 +262,14 @@ export async function getAppSettings(): Promise<AppSettingsData> {
 /**
  * Fusionne un patch partiel avec les réglages existants, valide par Zod et écrit atomiquement sur disque.
  */
-export async function updateAppSettings(patch: Partial<AppSettingsData>): Promise<AppSettingsData> {
+export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSettingsData> {
   const runUpdate = async (): Promise<AppSettingsData> => {
     const current = await readSettingsFromDisk();
-    const candidate: AppSettingsData = {
+    const candidate = {
       fiscalOverrides: mergeFiscalOverrides(current.fiscalOverrides, patch.fiscalOverrides),
-      alertPreferences: {
-        ...current.alertPreferences,
-        ...(patch.alertPreferences ?? {}),
-      },
+      alertPreferences: mergeDefinedFields(current.alertPreferences, patch.alertPreferences),
+      peaCashPockets: mergeDefinedFields(current.peaCashPockets, patch.peaCashPockets),
+      advisorPreferences: mergeDefinedFields(current.advisorPreferences, patch.advisorPreferences),
       updatedAt:
         typeof patch.updatedAt === 'string' && patch.updatedAt.trim().length > 0
           ? patch.updatedAt
@@ -241,6 +280,8 @@ export async function updateAppSettings(patch: Partial<AppSettingsData>): Promis
     const normalized: AppSettingsData = {
       fiscalOverrides: sanitizeFiscalOverrides(validated.fiscalOverrides),
       alertPreferences: { ...validated.alertPreferences },
+      peaCashPockets: { ...validated.peaCashPockets },
+      advisorPreferences: { ...validated.advisorPreferences },
       updatedAt: validated.updatedAt,
     };
 

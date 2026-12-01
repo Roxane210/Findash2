@@ -6,6 +6,31 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.0.0] - 2026-12-01
+
+### 🚀 Copilote Patrimonial 2.0 — Vue d'ensemble 3 étages, Poches Espèces PEA, Conseiller « Préparer mon versement » & Trajectoire Retraite
+
+- **Poches Espèces PEA / PEA-PME / PEA Enfants & Comptabilité sans double comptage (`src/services/peaCashDomain.ts`, `server/settingsStore.ts`, `src/context/PortfolioTotalsContext.tsx`)** :
+  - Ajout de la saisie et de la persistance serveur atomique (`GET`/`PUT /api/settings`) des 5 poches espèces (`PEA`, `PEA_FRANCE`, `PEA_PME`, `PEA_CASSIO`, `PEA_ORPHEE`) ainsi que des préférences du Conseiller (`advisorPreferences`), avec synchronisation temps réel via `findash:pea-cash-updated` et rétrocompatibilité complète des réglages v3.x.
+  - Intégration comptable rigoureuse :
+    - `PEA` et `PEA_PME` sont comptabilisés en **Bloqué** dans le patrimoine Brut / Net (`overviewTotal` / `netOverviewTotal`) et dans les arrêtés (`patrimoineSnapshotItems`) jusqu'à leur investissement, sans impôt latent additionnel.
+    - `PEA_FRANCE` applique la réconciliation `peaFranceBlockedSurplus = max(0, peaCashPockets.PEA_FRANCE - sheetReconciledCash)` afin d'éviter tout double comptage avec la ligne `Patrimoine["PEA France"]` de Google Sheets.
+    - `PEA_CASSIO` et `PEA_ORPHEE` restent **strictement exclus** du patrimoine personnel et du foyer (`overviewTotal` / `netOverviewTotal`), affichés uniquement dans le bloc isolé *PEA Enfants*.
+- **Vue d'ensemble allégée en 3 étages & Bilan Vivant (`src/pages/Overview.tsx`, `src/components/SmartAlertsBar.tsx`, `src/components/BilanVivantTable.tsx`, `src/services/bilanVivantEngine.ts`)** :
+  - **Étage 1** : en-tête épuré avec variation multi-horizons, mini-sparkline, mention claire du matelas espèces PEA bloqué et bouton d'action principal **« Préparer mon versement »**.
+  - **Étage 2** : barre de **3 alertes intelligentes maximum** (capacité d'investissement du mois dont cash PEA mobilisable, opportunité `EUR/USD` en direct, concentration / retards Crowdfunding), sans jamais émettre de faux avertissement géographique France/Europe sur les enveloppes PEA / PEA-PME.
+  - **Étage 3** : tableau **Bilan Vivant & Match Marché** comparant chaque poche (valeur dont espèces PEA, poids %, rendement annualisé TRI) face à son indice de référence (`MSCI World`, `CAC 40`, `Bitcoin`, taux cible `9 %`), suivi des graphiques principaux et du bloc isolé *PEA Enfants*.
+- **Conseiller d'Investissement « Préparer mon versement » (`src/pages/AIAnalysis.tsx`, `src/components/PeaCashPocketsForm.tsx`, `src/components/AdvisorProposalCards.tsx`, `server/geminiService.ts`, `server/apiRouter.ts`)** :
+  - Formulaire dédié pour renseigner et sauvegarder les 5 poches espèces PEA, puis pré-remplir automatiquement les 5 cartes de capacité (*apport mensuel, dividendes, cash PEA mobilisable, capacité Foyer et enveloppe séparée PEA Enfants*).
+  - **4 réglages en un clic** (*Orientation Dividendes / Équilibre / Croissance*, *Contexte macro & taux EUR/USD en direct*, *Renforcement de l'existant + 1 à 2 nouvelles idées optionnelles*, *Respect strict de l'éligibilité PEA / PEA-PME*).
+  - Nouveaux endpoints sécurisés `POST /api/ai/investment-plan` et `POST /api/ai/investment-refine` validés par Zod v4, générant des cartes de renforcement chiffrées avec sources publiques citées (*Boursorama*, *Simply Wall St*, *Motley Fool*), dialogue de raffinement direct et repli déterministe complet si aucune clé Gemini n'est configurée.
+- **Nouvel onglet unique « Trajectoire & Retraite » (`src/pages/TrajectoireRetraite.tsx`, `src/components/RetirementScenarioComparator.tsx`, `src/services/retirementSimulator.ts`, `src/components/Layout.tsx`, `src/App.tsx`)** :
+  - Simulation Monte-Carlo déterministe seedée (**500 trajectoires**, PRNG Mulberry32 + Box-Muller, calcul `< 100 ms` dans le navigateur) initialisée sur le patrimoine personnel réel (hors *PEA Enfants*).
+  - **6 contrôles interactifs** (âge de départ, apport mensuel, réinvestissement des dividendes, revenu souhaité à la retraite, profil de rendement *Prudent / Équilibré / Dynamique*, et bouton **« Tester un imprévu »** *Krach -30 %* ou *Gros achat -30 000 €*).
+  - Jauge **Score de Confiance (%)**, cône de projection `P10 / P50 / P90` et comparateur côte à côte de **2 scénarios** (ex. *Actuel* vs *Départ 3 ans plus tôt*).
+
+---
+
 ## [3.7.1] - 2026-11-27
 
 ### 🐛 Correction — Taux de change EUR / USD unifié dans l'onglet Cryptomonnaies
