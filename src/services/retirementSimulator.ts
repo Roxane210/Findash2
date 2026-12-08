@@ -235,6 +235,8 @@ export interface RetirementSimulationInput {
   readonly seed?: number;
   /** Taux d'inflation annuel utilisé pour indexer les retraits (défaut : 2,0 %). */
   readonly annualInflationRate?: number;
+  /** Revenus complémentaires mensuels à la retraite (CARAC, pension…) réduisant le retrait sur le capital (défaut : 0). */
+  readonly monthlyOtherRetirementIncomeEur?: number;
 }
 
 export interface NormalizedRetirementInput {
@@ -248,6 +250,7 @@ export interface NormalizedRetirementInput {
   readonly monthlyContributionEur: EurAmount;
   readonly reinvestDividends: boolean;
   readonly targetMonthlyIncomeEur: EurAmount;
+  readonly monthlyOtherRetirementIncomeEur: EurAmount;
   readonly returnProfile: ReturnProfile;
   readonly stressTest: StressTestKind;
   readonly stressTestAmountEur: EurAmount;
@@ -376,6 +379,11 @@ export function normalizeRetirementInput(
   const targetMonthlyIncomeEur = toNonNegativeEurAmount(
     assertFiniteNumber(input.targetMonthlyIncomeEur, 'targetMonthlyIncomeEur')
   );
+  const rawOtherRetirementIncome =
+    input.monthlyOtherRetirementIncomeEur === undefined
+      ? 0
+      : assertFiniteNumber(input.monthlyOtherRetirementIncomeEur, 'monthlyOtherRetirementIncomeEur');
+  const monthlyOtherRetirementIncomeEur = toNonNegativeEurAmount(rawOtherRetirementIncome);
 
   const rawStressAmount =
     input.stressTestAmountEur === undefined
@@ -423,6 +431,7 @@ export function normalizeRetirementInput(
     monthlyContributionEur,
     reinvestDividends: Boolean(input.reinvestDividends),
     targetMonthlyIncomeEur,
+    monthlyOtherRetirementIncomeEur,
     returnProfile: input.returnProfile,
     stressTest: input.stressTest,
     stressTestAmountEur,
@@ -559,14 +568,18 @@ export function simulateRetirement(input: RetirementSimulationInput): Retirement
       ? -1
       : Math.min(totalMonths, Math.max(1, normalized.stressTestYearOffset * MONTHS_PER_YEAR));
 
-  // Pré-calcul des retraits mensuels indexés sur l'inflation pour éviter Math.pow dans la boucle interne.
+  // Pré-calcul des retraits mensuels nets indexés sur l'inflation (revenus complémentaires CARAC/pension déduits).
+  const netTargetMonthlyWithdrawalEur = Math.max(
+    0,
+    normalized.targetMonthlyIncomeEur - normalized.monthlyOtherRetirementIncomeEur
+  );
   const monthlyWithdrawals = new Float64Array(totalMonths + 1);
-  if (normalized.targetMonthlyIncomeEur > 0) {
+  if (netTargetMonthlyWithdrawalEur > 0) {
     const monthlyInflationFactor = Math.pow(1 + normalized.annualInflationRate, 1 / MONTHS_PER_YEAR);
     let inflationScale = 1;
     for (let month = 1; month <= totalMonths; month += 1) {
       inflationScale *= monthlyInflationFactor;
-      monthlyWithdrawals[month] = normalized.targetMonthlyIncomeEur * inflationScale;
+      monthlyWithdrawals[month] = netTargetMonthlyWithdrawalEur * inflationScale;
     }
   }
 

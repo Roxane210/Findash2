@@ -17,6 +17,13 @@ import {
   peaCashPocketsPatchSchema,
   peaCashPocketsSchema,
 } from '../src/services/peaCashDomain';
+import {
+  independenceMilestoneSchema,
+  otherIncomeSourceSchema,
+  retirementTimelinePreferencesPatchSchema,
+  retirementTimelinePreferencesSchema,
+  savedRetirementScenarioSchema,
+} from '../src/services/independenceDomain';
 import { DEFAULT_GEMINI_MODEL } from './geminiConfigStore';
 
 export {
@@ -326,12 +333,34 @@ export const updateSettingsBodySchema = z
     alertPreferences: alertPreferencesPatchSchema.optional(),
     peaCashPockets: peaCashPocketsPatchSchema.optional(),
     advisorPreferences: advisorPreferencesPatchSchema.optional(),
+    otherIncomes: z.array(otherIncomeSourceSchema).max(30).optional(),
+    independenceMilestones: z.array(independenceMilestoneSchema).min(1).max(10).optional(),
+    retirementPreferences: retirementTimelinePreferencesPatchSchema.optional(),
+    savedRetirementScenarios: z.array(savedRetirementScenarioSchema).max(5).optional(),
   })
   .refine(
     (data) =>
       data.fiscalOverrides !== undefined ||
       data.alertPreferences !== undefined ||
       data.peaCashPockets !== undefined ||
-      data.advisorPreferences !== undefined,
-    'Au moins un champ (fiscalOverrides, alertPreferences, peaCashPockets ou advisorPreferences) est requis.'
+      data.advisorPreferences !== undefined ||
+      data.otherIncomes !== undefined ||
+      data.independenceMilestones !== undefined ||
+      data.retirementPreferences !== undefined ||
+      data.savedRetirementScenarios !== undefined,
+    'Au moins un champ de réglage est requis.'
+  );
+
+export const monthlyBriefingStepsPatchSchema = z
+  .object({
+    confirmCashDone: z.boolean().optional(),
+    reviewPlanDone: z.boolean().optional(),
+    freezeSnapshotDone: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.confirmCashDone !== undefined ||
+      data.reviewPlanDone !== undefined ||
+      data.freezeSnapshotDone !== undefined,
+    'Au moins une étape du briefing est requise.'
   );

@@ -44,6 +44,12 @@
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
+@property --value {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 @layer base {
   body {
     background-color: var(--bg-canvas);
@@ -422,4 +428,92 @@ dialog.mwg-drawer[open]::backdrop {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ============================================================================
+   Anneaux de progression natifs (modern-web-guidance: progress-ring & progress)
+   Règle stricte : ne jamais grouper ::-webkit-* et ::-moz-* dans une même règle.
+   ============================================================================ */
+.findash-progress-ring-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--ring-size, 76px);
+  height: var(--ring-size, 76px);
+  flex-shrink: 0;
+}
+
+progress.findash-progress-ring {
+  --size: var(--ring-size, 76px);
+  --thickness: var(--ring-thickness, 8px);
+  --track-color: light-dark(#e2e8f0, #27272a);
+  --fill-color: var(--accent-color);
+  --value: 0;
+  display: block;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  background-color: transparent;
+  background: conic-gradient(
+    var(--fill-color) calc(var(--value) * 1%),
+    var(--track-color) 0
+  );
+  background-clip: border-area;
+  border: var(--thickness) solid transparent;
+  background-origin: border-box;
+  transition: --value 0s ease-in-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  progress.findash-progress-ring {
+    transition: --value 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.findash-progress-ring {
+    mask-image: radial-gradient(
+      transparent calc(50% - var(--thickness)),
+      black calc(50% - var(--thickness) + 0.5px)
+    );
+    border: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  progress.findash-progress-ring {
+    forced-color-adjust: none;
+    --fill-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+progress.findash-progress-ring::-webkit-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.findash-progress-ring::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.findash-progress-ring::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.findash-progress-ring::slider-fill {
+  display: none;
+  background: none;
+}
+
+.findash-progress-ring-center {
+  position: absolute;
+  text-align: center;
+  pointer-events: none;
+  line-height: 1.1;
 }

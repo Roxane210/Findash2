@@ -40,21 +40,39 @@ function sanitizeFiniteNonNegativeEur(value: number | undefined): EurAmount {
   return toNonNegativeEurAmount(value);
 }
 
-/** Clés canoniques des 5 poches espèces PEA / PEA-PME / PEA Enfants. */
+/** Clés canoniques des 7 poches espèces boursières (PEA, PEA-PME, CTO, Revolut & PEA Enfants). */
 export const PEA_CASH_POCKET_KEYS = [
   'PEA',
   'PEA_FRANCE',
   'PEA_PME',
+  'CTO',
+  'REVOLUT',
   'PEA_CASSIO',
   'PEA_ORPHEE',
 ] as const;
 
 export type PeaCashPocketKey = (typeof PEA_CASH_POCKET_KEYS)[number];
 
-/** Sous-ensemble personnel/foyer intégré au patrimoine global (hors enfants). */
+/** Sous-ensemble PEA/PEA-PME du foyer (comptabilisé en Bloqué dans la Vue d'ensemble). */
 export const HOUSEHOLD_PEA_CASH_POCKET_KEYS = ['PEA', 'PEA_FRANCE', 'PEA_PME'] as const;
 
 export type HouseholdPeaCashPocketKey = (typeof HOUSEHOLD_PEA_CASH_POCKET_KEYS)[number];
+
+/** Sous-ensemble CTO/Revolut du foyer (comptabilisé en Disponible dans la Vue d'ensemble). */
+export const HOUSEHOLD_AVAILABLE_CASH_POCKET_KEYS = ['CTO', 'REVOLUT'] as const;
+
+export type HouseholdAvailableCashPocketKey = (typeof HOUSEHOLD_AVAILABLE_CASH_POCKET_KEYS)[number];
+
+/** Ensemble des 5 poches espèces boursières rattachées au foyer (hors enfants). */
+export const HOUSEHOLD_EQUITY_CASH_POCKET_KEYS = [
+  'PEA',
+  'PEA_FRANCE',
+  'PEA_PME',
+  'CTO',
+  'REVOLUT',
+] as const;
+
+export type HouseholdEquityCashPocketKey = (typeof HOUSEHOLD_EQUITY_CASH_POCKET_KEYS)[number];
 
 /** Sous-ensemble enfants strictement isolé du patrimoine personnel. */
 export const CHILD_PEA_CASH_POCKET_KEYS = ['PEA_CASSIO', 'PEA_ORPHEE'] as const;
@@ -68,6 +86,8 @@ export const PEA_CASH_POCKET_LABELS: Record<PeaCashPocketKey, string> = {
   PEA: 'PEA Principal',
   PEA_FRANCE: 'PEA France (Épouse)',
   PEA_PME: 'PEA-PME',
+  CTO: 'Compte-Titres (CTO)',
+  REVOLUT: 'Revolut Actions',
   PEA_CASSIO: 'PEA Cassio',
   PEA_ORPHEE: 'PEA Orphée',
 };
@@ -76,6 +96,8 @@ export const DEFAULT_PEA_CASH_POCKETS: PeaCashPocketsMap = {
   PEA: asEurAmount(0),
   PEA_FRANCE: asEurAmount(0),
   PEA_PME: asEurAmount(0),
+  CTO: asEurAmount(0),
+  REVOLUT: asEurAmount(0),
   PEA_CASSIO: asEurAmount(0),
   PEA_ORPHEE: asEurAmount(0),
 };
@@ -225,6 +247,8 @@ export const peaCashPocketsSchema = z.object({
   PEA: eurNonNegativeSchema.default(asEurAmount(0)),
   PEA_FRANCE: eurNonNegativeSchema.default(asEurAmount(0)),
   PEA_PME: eurNonNegativeSchema.default(asEurAmount(0)),
+  CTO: eurNonNegativeSchema.default(asEurAmount(0)),
+  REVOLUT: eurNonNegativeSchema.default(asEurAmount(0)),
   PEA_CASSIO: eurNonNegativeSchema.default(asEurAmount(0)),
   PEA_ORPHEE: eurNonNegativeSchema.default(asEurAmount(0)),
 });
@@ -233,6 +257,8 @@ export const peaCashPocketsPatchSchema = z.object({
   PEA: eurNonNegativeSchema.optional(),
   PEA_FRANCE: eurNonNegativeSchema.optional(),
   PEA_PME: eurNonNegativeSchema.optional(),
+  CTO: eurNonNegativeSchema.optional(),
+  REVOLUT: eurNonNegativeSchema.optional(),
   PEA_CASSIO: eurNonNegativeSchema.optional(),
   PEA_ORPHEE: eurNonNegativeSchema.optional(),
 });
@@ -412,12 +438,16 @@ export interface PeaCashAccountingResult {
   pockets: PeaCashPocketsMap;
   peaPrincipalCash: EurAmount;
   peaPmeCash: EurAmount;
+  ctoCash: EurAmount;
+  revolutCash: EurAmount;
   sheetReconciledCash: EurAmount;
   manualPeaFranceCash: EurAmount;
   peaFranceBlockedSurplus: EurAmount;
   effectivePeaFranceCash: EurAmount;
   peaFranceAccountTotal: EurAmount;
   householdBlockedCashAddedEur: EurAmount;
+  householdAvailableCashAddedEur: EurAmount;
+  householdTotalCashAddedEur: EurAmount;
   householdMobilizableCashEur: EurAmount;
   overviewTotal: EurAmount;
   netOverviewTotal: EurAmount;
@@ -450,16 +480,19 @@ export function sanitizePeaCashPockets(
     PEA: sanitizeFiniteNonNegativeEur(rawPockets?.PEA),
     PEA_FRANCE: sanitizeFiniteNonNegativeEur(rawPockets?.PEA_FRANCE),
     PEA_PME: sanitizeFiniteNonNegativeEur(rawPockets?.PEA_PME),
+    CTO: sanitizeFiniteNonNegativeEur(rawPockets?.CTO),
+    REVOLUT: sanitizeFiniteNonNegativeEur(rawPockets?.REVOLUT),
     PEA_CASSIO: sanitizeFiniteNonNegativeEur(rawPockets?.PEA_CASSIO),
     PEA_ORPHEE: sanitizeFiniteNonNegativeEur(rawPockets?.PEA_ORPHEE),
   };
 }
 
 /**
- * Calcule les impacts comptables exacts des 5 poches espèces PEA selon les 3 règles v4.0 :
+ * Calcule les impacts comptables exacts des 7 poches espèces boursières :
  * - (a) `PEA` et `PEA_PME` ajoutés en `Bloqué` (`isBlocked: true`) à `overviewTotal` et `patrimoineSnapshotItems` sans impôt latent additionnel.
  * - (b) `PEA_FRANCE` réconcilié sans double comptage vis-à-vis de `Patrimoine["PEA France"]` via `peaFranceBlockedSurplus = max(0, manual - sheetCash)`.
- * - (c) `PEA_CASSIO` et `PEA_ORPHEE` strictement exclus de `overviewTotal` / `netOverviewTotal` / `patrimoineSnapshotItems`.
+ * - (c) `CTO` et `REVOLUT` ajoutés en `Disponible` (`isBlocked: false`) à `overviewTotal` et `patrimoineSnapshotItems` sans impôt latent additionnel.
+ * - (d) `PEA_CASSIO` et `PEA_ORPHEE` strictement exclus de `overviewTotal` / `netOverviewTotal` / `patrimoineSnapshotItems`.
  */
 export function computePeaCashAccounting(
   input: PeaCashAccountingInput
@@ -471,6 +504,8 @@ export function computePeaCashAccounting(
   const peaPrincipalCash = pockets.PEA;
   const peaPmeCash = pockets.PEA_PME;
   const manualPeaFranceCash = pockets.PEA_FRANCE;
+  const ctoCash = pockets.CTO;
+  const revolutCash = pockets.REVOLUT;
 
   const reportedPeaFrance = sanitizeFiniteNonNegativeEur(input.reportedPeaFranceInPatrimoine);
   const peaFranceStocksTotal = sanitizeFiniteNonNegativeEur(input.peaFranceStocksTotal);
@@ -517,15 +552,35 @@ export function computePeaCashAccounting(
       type: 'Cash PEA',
     });
   }
+  if (ctoCash > 0) {
+    addedSnapshotItems.push({
+      name: 'Espèces CTO (Disponible)',
+      value: ctoCash,
+      isBlocked: false,
+      type: 'Cash',
+    });
+  }
+  if (revolutCash > 0) {
+    addedSnapshotItems.push({
+      name: 'Espèces Revolut (Disponible)',
+      value: revolutCash,
+      isBlocked: false,
+      type: 'Cash',
+    });
+  }
 
   const householdBlockedCashAddedEur = toNonNegativeEurAmount(
     peaPrincipalCash + peaPmeCash + peaFranceBlockedSurplus
+  );
+  const householdAvailableCashAddedEur = toNonNegativeEurAmount(ctoCash + revolutCash);
+  const householdTotalCashAddedEur = toNonNegativeEurAmount(
+    householdBlockedCashAddedEur + householdAvailableCashAddedEur
   );
   const householdMobilizableCashEur = toNonNegativeEurAmount(
     peaPrincipalCash + peaPmeCash + effectivePeaFranceCash
   );
 
-  const overviewTotal = toEurAmount(safeBaseOverview + householdBlockedCashAddedEur);
+  const overviewTotal = toEurAmount(safeBaseOverview + householdTotalCashAddedEur);
   const netOverviewTotal = toNonNegativeEurAmount(
     Math.max(0, overviewTotal - estimatedLatentTaxTotal)
   );
@@ -548,12 +603,16 @@ export function computePeaCashAccounting(
     pockets,
     peaPrincipalCash,
     peaPmeCash,
+    ctoCash,
+    revolutCash,
     sheetReconciledCash,
     manualPeaFranceCash,
     peaFranceBlockedSurplus,
     effectivePeaFranceCash,
     peaFranceAccountTotal,
     householdBlockedCashAddedEur,
+    householdAvailableCashAddedEur,
+    householdTotalCashAddedEur,
     householdMobilizableCashEur,
     overviewTotal,
     netOverviewTotal,

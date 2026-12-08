@@ -56,6 +56,11 @@ import {
 } from './agentPortfolioService';
 import { isAgentApiEnabled } from './agentAuthMiddleware';
 import { getSnapshotCronStatus, triggerAutoSnapshotNow } from './snapshotCronService';
+import {
+  generateAndPersistMonthlyBriefing,
+  getOrCreateMonthlyBriefing,
+  updateMonthlyBriefingSteps,
+} from './monthlyBriefingService';
 import { getWebhookStatus, sendWebhookNotification } from './notificationService';
 import {
   ENVELOPE_FISCAL_KEYS,
@@ -97,6 +102,7 @@ import {
   createGeminiProfileBodySchema,
   updateGeminiProfileBodySchema,
   listGeminiModelsBodySchema,
+  monthlyBriefingStepsPatchSchema,
   updateSettingsBodySchema,
   investmentPlanRequestSchema,
   investmentRefineRequestSchema,
@@ -451,6 +457,20 @@ apiRouter.put('/settings', async (req: Request, res: Response) => {
     }
     if (bodyData.advisorPreferences !== undefined) {
       patch.advisorPreferences = bodyData.advisorPreferences;
+    }
+    if (bodyData.otherIncomes !== undefined) {
+      patch.otherIncomes = bodyData.otherIncomes as AppSettingsData['otherIncomes'];
+    }
+    if (bodyData.independenceMilestones !== undefined) {
+      patch.independenceMilestones =
+        bodyData.independenceMilestones as AppSettingsData['independenceMilestones'];
+    }
+    if (bodyData.retirementPreferences !== undefined) {
+      patch.retirementPreferences = bodyData.retirementPreferences;
+    }
+    if (bodyData.savedRetirementScenarios !== undefined) {
+      patch.savedRetirementScenarios =
+        bodyData.savedRetirementScenarios as AppSettingsData['savedRetirementScenarios'];
     }
 
     const settings = await updateAppSettings(patch);
@@ -1014,6 +1034,49 @@ apiRouter.post('/ai/investment-refine', async (req: Request, res: Response) => {
       'POST /ai/investment-refine',
       "Erreur lors du raffinement du plan d'investissement."
     );
+  }
+});
+
+// --- FinDash v4.1 — Agent Briefing Mensuel du 5 du Mois ---
+
+apiRouter.get('/briefing/monthly', async (_req: Request, res: Response) => {
+  try {
+    const briefing = await getOrCreateMonthlyBriefing();
+    res.json({ success: true, briefing });
+  } catch (error: unknown) {
+    console.error('API GET /briefing/monthly error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors du chargement du briefing mensuel.'),
+    });
+  }
+});
+
+apiRouter.post('/briefing/monthly/refresh', async (_req: Request, res: Response) => {
+  try {
+    const briefing = await generateAndPersistMonthlyBriefing('manual');
+    res.json({ success: true, briefing });
+  } catch (error: unknown) {
+    console.error('API POST /briefing/monthly/refresh error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, "Erreur lors de l'actualisation du briefing mensuel."),
+    });
+  }
+});
+
+apiRouter.patch('/briefing/monthly/steps', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, monthlyBriefingStepsPatchSchema, req.body ?? {});
+    if (!bodyData) return;
+    const briefing = await updateMonthlyBriefingSteps(bodyData);
+    res.json({ success: true, briefing });
+  } catch (error: unknown) {
+    console.error('API PATCH /briefing/monthly/steps error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la mise à jour de la routine mensuelle.'),
+    });
   }
 });
 

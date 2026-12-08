@@ -25,9 +25,27 @@ import {
   type PeaCashPocketKey,
   type PeaCashPocketsMap,
 } from './peaCashDomain';
+import {
+  DEFAULT_INDEPENDENCE_MILESTONES,
+  DEFAULT_OTHER_INCOMES,
+  DEFAULT_RETIREMENT_TIMELINE_PREFERENCES,
+  independenceMilestoneSchema,
+  otherIncomeSourceSchema,
+  retirementTimelinePreferencesPatchSchema,
+  retirementTimelinePreferencesSchema,
+  savedRetirementScenarioSchema,
+  type IndependenceMilestone,
+  type OtherIncomeSource,
+  type RetirementTimelinePreferences,
+  type SavedRetirementScenario,
+} from './independenceDomain';
 
 export const PEA_CASH_POCKETS_STORAGE_KEY = 'findash_pea_cash_pockets_v1';
 export const ADVISOR_PREFERENCES_STORAGE_KEY = 'findash_advisor_preferences_v1';
+export const OTHER_INCOMES_STORAGE_KEY = 'findash_other_incomes_v1';
+export const INDEPENDENCE_MILESTONES_STORAGE_KEY = 'findash_independence_milestones_v1';
+export const RETIREMENT_PREFS_STORAGE_KEY = 'findash_retirement_prefs_v1';
+export const SAVED_SCENARIOS_STORAGE_KEY = 'findash_saved_scenarios_v1';
 
 export const FISCAL_CONFIG_UPDATED_EVENT = 'findash:fiscal-config-updated';
 export const PEA_CASH_UPDATED_EVENT = 'findash:pea-cash-updated';
@@ -94,6 +112,19 @@ const clientAppSettingsSchema = z.object({
   alertPreferences: clientAlertPreferencesSchema.default({ ...DEFAULT_ALERT_PREFERENCES }),
   peaCashPockets: peaCashPocketsSchema.default({ ...DEFAULT_PEA_CASH_POCKETS }),
   advisorPreferences: advisorPreferencesSchema.default({ ...DEFAULT_ADVISOR_PREFERENCES }),
+  otherIncomes: z
+    .array(otherIncomeSourceSchema)
+    .max(30)
+    .default(() => DEFAULT_OTHER_INCOMES.map((i) => ({ ...i }))),
+  independenceMilestones: z
+    .array(independenceMilestoneSchema)
+    .min(1)
+    .max(10)
+    .default(() => DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i }))),
+  retirementPreferences: retirementTimelinePreferencesSchema.default({
+    ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES,
+  }),
+  savedRetirementScenarios: z.array(savedRetirementScenarioSchema).max(5).default([]),
   updatedAt: z.string().min(1).default('1970-01-01T00:00:00.000Z'),
 });
 
@@ -110,6 +141,10 @@ export interface AppSettingsData {
   alertPreferences: AlertPreferences;
   peaCashPockets: PeaCashPocketsMap;
   advisorPreferences: AdvisorPreferences;
+  otherIncomes: OtherIncomeSource[];
+  independenceMilestones: IndependenceMilestone[];
+  retirementPreferences: RetirementTimelinePreferences;
+  savedRetirementScenarios: SavedRetirementScenario[];
   updatedAt: string;
 }
 
@@ -125,11 +160,22 @@ export interface AdvisorPreferencesPatch {
   respectPeaEligibility?: true;
 }
 
+export interface RetirementTimelinePreferencesPatch {
+  birthDate?: string;
+  retirementDate?: string;
+  monthlySalaryEur?: number;
+  showPreRetirementWithSalary?: boolean;
+}
+
 export interface SaveAppSettingsPayload {
   fiscalOverrides?: EnvelopeFiscalOverridesMap;
   alertPreferences?: Partial<AlertPreferences>;
   peaCashPockets?: PeaCashPocketsPatch;
   advisorPreferences?: AdvisorPreferencesPatch;
+  otherIncomes?: OtherIncomeSource[];
+  independenceMilestones?: IndependenceMilestone[];
+  retirementPreferences?: RetirementTimelinePreferencesPatch;
+  savedRetirementScenarios?: SavedRetirementScenario[];
 }
 
 export interface FetchServerSettingsOptions {
@@ -237,6 +283,86 @@ export function saveLocalAdvisorPreferences(preferences: AdvisorPreferences): vo
 }
 
 /**
+ * Lit les revenus complémentaires depuis `localStorage`.
+ */
+export function loadLocalOtherIncomes(): OtherIncomeSource[] {
+  if (!canUseLocalStorage()) return DEFAULT_OTHER_INCOMES.map((i) => ({ ...i }));
+  try {
+    const raw = localStorage.getItem(OTHER_INCOMES_STORAGE_KEY);
+    if (!raw) return DEFAULT_OTHER_INCOMES.map((i) => ({ ...i }));
+    const parsed = z.array(otherIncomeSourceSchema).max(30).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : DEFAULT_OTHER_INCOMES.map((i) => ({ ...i }));
+  } catch {
+    return DEFAULT_OTHER_INCOMES.map((i) => ({ ...i }));
+  }
+}
+
+export function saveLocalOtherIncomes(items: OtherIncomeSource[]): void {
+  const parsed = z.array(otherIncomeSourceSchema).max(30).safeParse(items);
+  writeJsonToLocalStorage(
+    OTHER_INCOMES_STORAGE_KEY,
+    parsed.success ? parsed.data : DEFAULT_OTHER_INCOMES
+  );
+}
+
+export function loadLocalIndependenceMilestones(): IndependenceMilestone[] {
+  if (!canUseLocalStorage()) return DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i }));
+  try {
+    const raw = localStorage.getItem(INDEPENDENCE_MILESTONES_STORAGE_KEY);
+    if (!raw) return DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i }));
+    const parsed = z.array(independenceMilestoneSchema).min(1).max(10).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i }));
+  } catch {
+    return DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i }));
+  }
+}
+
+export function saveLocalIndependenceMilestones(items: IndependenceMilestone[]): void {
+  const parsed = z.array(independenceMilestoneSchema).min(1).max(10).safeParse(items);
+  writeJsonToLocalStorage(
+    INDEPENDENCE_MILESTONES_STORAGE_KEY,
+    parsed.success ? parsed.data : DEFAULT_INDEPENDENCE_MILESTONES
+  );
+}
+
+export function loadLocalRetirementPreferences(): RetirementTimelinePreferences {
+  if (!canUseLocalStorage()) return { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES };
+  try {
+    const raw = localStorage.getItem(RETIREMENT_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES };
+    const parsed = retirementTimelinePreferencesSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES };
+  } catch {
+    return { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES };
+  }
+}
+
+export function saveLocalRetirementPreferences(prefs: RetirementTimelinePreferences): void {
+  const parsed = retirementTimelinePreferencesSchema.safeParse(prefs);
+  writeJsonToLocalStorage(
+    RETIREMENT_PREFS_STORAGE_KEY,
+    parsed.success ? parsed.data : { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES }
+  );
+}
+
+export function loadLocalSavedRetirementScenarios(): SavedRetirementScenario[] {
+  if (!canUseLocalStorage()) return [];
+  try {
+    const raw = localStorage.getItem(SAVED_SCENARIOS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = z.array(savedRetirementScenarioSchema).max(5).safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalSavedRetirementScenarios(items: SavedRetirementScenario[]): void {
+  const parsed = z.array(savedRetirementScenarioSchema).max(5).safeParse(items);
+  writeJsonToLocalStorage(SAVED_SCENARIOS_STORAGE_KEY, parsed.success ? parsed.data : []);
+}
+
+/**
  * Retourne un instantané synchrone des réglages depuis `localStorage` (affichage immédiat / mode hors-ligne).
  */
 export function getLocalSettingsSnapshot(): AppSettingsData {
@@ -245,6 +371,10 @@ export function getLocalSettingsSnapshot(): AppSettingsData {
     alertPreferences: loadAlertPreferences(),
     peaCashPockets: loadLocalPeaCashPockets(),
     advisorPreferences: loadLocalAdvisorPreferences(),
+    otherIncomes: loadLocalOtherIncomes(),
+    independenceMilestones: loadLocalIndependenceMilestones(),
+    retirementPreferences: loadLocalRetirementPreferences(),
+    savedRetirementScenarios: loadLocalSavedRetirementScenarios(),
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -328,6 +458,10 @@ function extractSettingsPayload(rawJson: unknown): AppSettingsData | null {
     alertPreferences: settings.alertPreferences,
     peaCashPockets: settings.peaCashPockets,
     advisorPreferences: settings.advisorPreferences,
+    otherIncomes: settings.otherIncomes,
+    independenceMilestones: settings.independenceMilestones,
+    retirementPreferences: settings.retirementPreferences,
+    savedRetirementScenarios: settings.savedRetirementScenarios,
     updatedAt: settings.updatedAt,
   };
 }
@@ -337,6 +471,10 @@ function hydrateAllCachesSilently(settings: AppSettingsData): void {
   writeJsonToLocalStorage(ALERT_PREFERENCES_CONFIG_KEY, settings.alertPreferences);
   saveLocalPeaCashPockets(settings.peaCashPockets);
   saveLocalAdvisorPreferences(settings.advisorPreferences);
+  saveLocalOtherIncomes(settings.otherIncomes);
+  saveLocalIndependenceMilestones(settings.independenceMilestones);
+  saveLocalRetirementPreferences(settings.retirementPreferences);
+  saveLocalSavedRetirementScenarios(settings.savedRetirementScenarios);
 }
 
 function hydrateAllCachesWithEvents(
@@ -347,6 +485,10 @@ function hydrateAllCachesWithEvents(
   saveAlertPreferences(settings.alertPreferences);
   saveLocalPeaCashPockets(settings.peaCashPockets);
   saveLocalAdvisorPreferences(settings.advisorPreferences);
+  saveLocalOtherIncomes(settings.otherIncomes);
+  saveLocalIndependenceMilestones(settings.independenceMilestones);
+  saveLocalRetirementPreferences(settings.retirementPreferences);
+  saveLocalSavedRetirementScenarios(settings.savedRetirementScenarios);
 
   if (options.emitPeaCashEvent) {
     dispatchWindowEvent<PeaCashUpdatedEventDetail>(PEA_CASH_UPDATED_EVENT, {
@@ -433,6 +575,25 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     previousSnapshot.advisorPreferences,
     payload.advisorPreferences
   );
+  const optimisticOtherIncomes =
+    payload.otherIncomes !== undefined
+      ? z.array(otherIncomeSourceSchema).max(30).parse(payload.otherIncomes)
+      : previousSnapshot.otherIncomes;
+  const optimisticMilestones =
+    payload.independenceMilestones !== undefined
+      ? z.array(independenceMilestoneSchema).min(1).max(10).parse(payload.independenceMilestones)
+      : previousSnapshot.independenceMilestones;
+  const optimisticRetirementPrefs =
+    payload.retirementPreferences !== undefined
+      ? retirementTimelinePreferencesSchema.parse({
+          ...previousSnapshot.retirementPreferences,
+          ...retirementTimelinePreferencesPatchSchema.parse(payload.retirementPreferences),
+        })
+      : previousSnapshot.retirementPreferences;
+  const optimisticSavedScenarios =
+    payload.savedRetirementScenarios !== undefined
+      ? z.array(savedRetirementScenarioSchema).max(5).parse(payload.savedRetirementScenarios)
+      : previousSnapshot.savedRetirementScenarios;
 
   const hasPeaOrAdvisorUpdate =
     payload.peaCashPockets !== undefined || payload.advisorPreferences !== undefined;
@@ -442,6 +603,10 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     alertPreferences: optimisticAlerts,
     peaCashPockets: optimisticPockets,
     advisorPreferences: optimisticAdvisorPrefs,
+    otherIncomes: optimisticOtherIncomes,
+    independenceMilestones: optimisticMilestones,
+    retirementPreferences: optimisticRetirementPrefs,
+    savedRetirementScenarios: optimisticSavedScenarios,
     updatedAt: new Date().toISOString(),
   };
 
@@ -455,6 +620,20 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
       : {}),
     ...(payload.advisorPreferences !== undefined
       ? { advisorPreferences: advisorPreferencesPatchSchema.parse(payload.advisorPreferences) }
+      : {}),
+    ...(payload.otherIncomes !== undefined ? { otherIncomes: optimisticOtherIncomes } : {}),
+    ...(payload.independenceMilestones !== undefined
+      ? { independenceMilestones: optimisticMilestones }
+      : {}),
+    ...(payload.retirementPreferences !== undefined
+      ? {
+          retirementPreferences: retirementTimelinePreferencesPatchSchema.parse(
+            payload.retirementPreferences
+          ),
+        }
+      : {}),
+    ...(payload.savedRetirementScenarios !== undefined
+      ? { savedRetirementScenarios: optimisticSavedScenarios }
       : {}),
   };
 

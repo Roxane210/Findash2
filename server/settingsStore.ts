@@ -17,6 +17,19 @@ import {
   type AdvisorPreferences,
   type PeaCashPocketsMap,
 } from '../src/services/peaCashDomain';
+import {
+  DEFAULT_INDEPENDENCE_MILESTONES,
+  DEFAULT_OTHER_INCOMES,
+  DEFAULT_RETIREMENT_TIMELINE_PREFERENCES,
+  independenceMilestoneSchema,
+  otherIncomeSourceSchema,
+  retirementTimelinePreferencesSchema,
+  savedRetirementScenarioSchema,
+  type IndependenceMilestone,
+  type OtherIncomeSource,
+  type RetirementTimelinePreferences,
+  type SavedRetirementScenario,
+} from '../src/services/independenceDomain';
 
 export const ENVELOPE_FISCAL_KEYS = [
   'PEA',
@@ -79,6 +92,22 @@ export const appSettingsSchema = z.object({
   alertPreferences: alertPreferencesSchema.default({ ...DEFAULT_ALERT_PREFERENCES }),
   peaCashPockets: peaCashPocketsSchema.default({ ...DEFAULT_PEA_CASH_POCKETS }),
   advisorPreferences: advisorPreferencesSchema.default({ ...DEFAULT_ADVISOR_PREFERENCES }),
+  otherIncomes: z
+    .array(otherIncomeSourceSchema)
+    .max(30)
+    .default(() => DEFAULT_OTHER_INCOMES.map((item) => ({ ...item }))),
+  independenceMilestones: z
+    .array(independenceMilestoneSchema)
+    .min(1)
+    .max(10)
+    .default(() => DEFAULT_INDEPENDENCE_MILESTONES.map((item) => ({ ...item }))),
+  retirementPreferences: retirementTimelinePreferencesSchema.default({
+    ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES,
+  }),
+  savedRetirementScenarios: z
+    .array(savedRetirementScenarioSchema)
+    .max(5)
+    .default([]),
   updatedAt: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), 'Horodatage ISO updatedAt invalide.')
@@ -90,6 +119,10 @@ export interface AppSettingsData {
   alertPreferences: AlertPreferences;
   peaCashPockets: PeaCashPocketsMap;
   advisorPreferences: AdvisorPreferences;
+  otherIncomes: OtherIncomeSource[];
+  independenceMilestones: IndependenceMilestone[];
+  retirementPreferences: RetirementTimelinePreferences;
+  savedRetirementScenarios: SavedRetirementScenario[];
   updatedAt: string;
 }
 
@@ -98,6 +131,10 @@ export interface AppSettingsPatch {
   alertPreferences?: Partial<AlertPreferences>;
   peaCashPockets?: Partial<PeaCashPocketsMap>;
   advisorPreferences?: Partial<AdvisorPreferences>;
+  otherIncomes?: OtherIncomeSource[];
+  independenceMilestones?: IndependenceMilestone[];
+  retirementPreferences?: Partial<RetirementTimelinePreferences>;
+  savedRetirementScenarios?: SavedRetirementScenario[];
   updatedAt?: string;
 }
 
@@ -106,6 +143,10 @@ export const DEFAULT_APP_SETTINGS: AppSettingsData = {
   alertPreferences: { ...DEFAULT_ALERT_PREFERENCES },
   peaCashPockets: { ...DEFAULT_PEA_CASH_POCKETS },
   advisorPreferences: { ...DEFAULT_ADVISOR_PREFERENCES },
+  otherIncomes: DEFAULT_OTHER_INCOMES.map((item) => ({ ...item })),
+  independenceMilestones: DEFAULT_INDEPENDENCE_MILESTONES.map((item) => ({ ...item })),
+  retirementPreferences: { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES },
+  savedRetirementScenarios: [],
   updatedAt: '1970-01-01T00:00:00.000Z',
 };
 
@@ -125,6 +166,10 @@ function cloneDefaultSettings(): AppSettingsData {
     alertPreferences: { ...DEFAULT_APP_SETTINGS.alertPreferences },
     peaCashPockets: { ...DEFAULT_APP_SETTINGS.peaCashPockets },
     advisorPreferences: { ...DEFAULT_APP_SETTINGS.advisorPreferences },
+    otherIncomes: DEFAULT_OTHER_INCOMES.map((item) => ({ ...item })),
+    independenceMilestones: DEFAULT_INDEPENDENCE_MILESTONES.map((item) => ({ ...item })),
+    retirementPreferences: { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES },
+    savedRetirementScenarios: [],
     updatedAt: DEFAULT_APP_SETTINGS.updatedAt,
   };
 }
@@ -227,6 +272,10 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
     alertPreferences: { ...validation.data.alertPreferences },
     peaCashPockets: { ...validation.data.peaCashPockets },
     advisorPreferences: { ...validation.data.advisorPreferences },
+    otherIncomes: validation.data.otherIncomes.map((item) => ({ ...item })),
+    independenceMilestones: validation.data.independenceMilestones.map((item) => ({ ...item })),
+    retirementPreferences: { ...validation.data.retirementPreferences },
+    savedRetirementScenarios: validation.data.savedRetirementScenarios.map((item) => ({ ...item })),
     updatedAt: validation.data.updatedAt,
   };
 }
@@ -270,6 +319,19 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
       alertPreferences: mergeDefinedFields(current.alertPreferences, patch.alertPreferences),
       peaCashPockets: mergeDefinedFields(current.peaCashPockets, patch.peaCashPockets),
       advisorPreferences: mergeDefinedFields(current.advisorPreferences, patch.advisorPreferences),
+      otherIncomes: patch.otherIncomes !== undefined ? patch.otherIncomes : current.otherIncomes,
+      independenceMilestones:
+        patch.independenceMilestones !== undefined
+          ? patch.independenceMilestones
+          : current.independenceMilestones,
+      retirementPreferences: mergeDefinedFields(
+        current.retirementPreferences,
+        patch.retirementPreferences
+      ),
+      savedRetirementScenarios:
+        patch.savedRetirementScenarios !== undefined
+          ? patch.savedRetirementScenarios
+          : current.savedRetirementScenarios,
       updatedAt:
         typeof patch.updatedAt === 'string' && patch.updatedAt.trim().length > 0
           ? patch.updatedAt
@@ -282,6 +344,10 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
       alertPreferences: { ...validated.alertPreferences },
       peaCashPockets: { ...validated.peaCashPockets },
       advisorPreferences: { ...validated.advisorPreferences },
+      otherIncomes: validated.otherIncomes.map((item) => ({ ...item })),
+      independenceMilestones: validated.independenceMilestones.map((item) => ({ ...item })),
+      retirementPreferences: { ...validated.retirementPreferences },
+      savedRetirementScenarios: validated.savedRetirementScenarios.map((item) => ({ ...item })),
       updatedAt: validated.updatedAt,
     };
 
