@@ -56,6 +56,7 @@ import {
 } from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from './ui/Skeleton';
 import Sparkline, { generateSparklinePoints } from './Sparkline';
+import EnvelopeCashBanner from './EnvelopeCashBanner';
 
 export interface PositionData {
   name: string;
@@ -98,6 +99,7 @@ interface Props {
   compteFilter: 'Ordinaire' | 'PEA PME';
   sheetName?: string;
   csvFileName: string;
+  cashPocketKey?: 'PEA_PME' | 'CTO';
 }
 
 export default function PortfolioPage({
@@ -108,6 +110,7 @@ export default function PortfolioPage({
   compteFilter,
   sheetName = 'Travail_CTO_PEAPME',
   csvFileName,
+  cashPocketKey,
 }: Props) {
   const navigate = useNavigate();
   const { isPrivate, taxMode } = usePrivacy();
@@ -639,6 +642,11 @@ export default function PortfolioPage({
           </button>
         </div>
       </motion.div>
+
+      {/* Poche Cash en haut de page */}
+      {cashPocketKey && (
+        <EnvelopeCashBanner pocketKey={cashPocketKey} stocksTotalEur={summary.totalValuation} />
+      )}
 
       {/* 2. Top Summary KPI Cards */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

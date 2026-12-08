@@ -33,10 +33,24 @@ import {
 import {
   FISCAL_CONFIG_UPDATED_EVENT,
   PEA_CASH_UPDATED_EVENT,
+  SETTINGS_UPDATED_EVENT,
   fetchServerSettings,
   loadLocalAdvisorPreferences,
+  loadLocalIndependenceMilestones,
+  loadLocalOtherIncomes,
   loadLocalPeaCashPockets,
+  loadLocalRetirementPreferences,
+  loadLocalSavedRetirementScenarios,
 } from '../services/settingsClient';
+import {
+  DEFAULT_INDEPENDENCE_MILESTONES,
+  DEFAULT_OTHER_INCOMES,
+  DEFAULT_RETIREMENT_TIMELINE_PREFERENCES,
+  type IndependenceMilestone,
+  type OtherIncomeSource,
+  type RetirementTimelinePreferences,
+  type SavedRetirementScenario,
+} from '../services/independenceDomain';
 
 const PORTFOLIO_TOTALS_CACHE_KEY = 'findash_portfolio_totals_v3';
 
@@ -78,12 +92,20 @@ export interface PortfolioTotals {
   peaCashPockets: PeaCashPocketsMap;
   personalPeaCashTotal: number;
   householdBlockedCashAddedEur: number;
+  householdAvailableCashAddedEur: number;
+  householdTotalCashAddedEur: number;
+  ctoCash: number;
+  revolutCash: number;
   peaFranceBlockedSurplus: number;
   effectivePeaFranceCash: number;
   peaCassioCash: number;
   peaOrpheeCash: number;
   childrenPeaCashTotal: number;
   advisorPreferences: AdvisorPreferences;
+  otherIncomes: OtherIncomeSource[];
+  independenceMilestones: IndependenceMilestone[];
+  retirementPreferences: RetirementTimelinePreferences;
+  savedRetirementScenarios: SavedRetirementScenario[];
   cryptoTotal: number;
   cryptoLatentGain: number;
   crowdfundingTotal: number;
@@ -152,12 +174,20 @@ const zeroTotals: PortfolioTotals = {
   peaCashPockets: { ...DEFAULT_PEA_CASH_POCKETS },
   personalPeaCashTotal: 0,
   householdBlockedCashAddedEur: 0,
+  householdAvailableCashAddedEur: 0,
+  householdTotalCashAddedEur: 0,
+  ctoCash: 0,
+  revolutCash: 0,
   peaFranceBlockedSurplus: 0,
   effectivePeaFranceCash: 0,
   peaCassioCash: 0,
   peaOrpheeCash: 0,
   childrenPeaCashTotal: 0,
   advisorPreferences: { ...DEFAULT_ADVISOR_PREFERENCES },
+  otherIncomes: DEFAULT_OTHER_INCOMES.map((i) => ({ ...i })),
+  independenceMilestones: DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i })),
+  retirementPreferences: { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES },
+  savedRetirementScenarios: [],
   cryptoTotal: 0,
   cryptoLatentGain: 0,
   crowdfundingTotal: 0,
@@ -184,6 +214,10 @@ function readInitialCachedTotals(): PortfolioTotals {
   }
   const localPockets = loadLocalPeaCashPockets();
   const localAdvisorPrefs = loadLocalAdvisorPreferences();
+  const localOtherIncomes = loadLocalOtherIncomes();
+  const localMilestones = loadLocalIndependenceMilestones();
+  const localRetirementPrefs = loadLocalRetirementPreferences();
+  const localSavedScenarios = loadLocalSavedRetirementScenarios();
 
   try {
     const raw = localStorage.getItem(PORTFOLIO_TOTALS_CACHE_KEY);
@@ -197,6 +231,10 @@ function readInitialCachedTotals(): PortfolioTotals {
         peaCashPockets: accounting.pockets,
         personalPeaCashTotal: accounting.householdMobilizableCashEur,
         householdBlockedCashAddedEur: accounting.householdBlockedCashAddedEur,
+        householdAvailableCashAddedEur: accounting.householdAvailableCashAddedEur,
+        householdTotalCashAddedEur: accounting.householdTotalCashAddedEur,
+        ctoCash: accounting.ctoCash,
+        revolutCash: accounting.revolutCash,
         peaFranceBlockedSurplus: accounting.peaFranceBlockedSurplus,
         effectivePeaFranceCash: accounting.effectivePeaFranceCash,
         peaCassioCash: accounting.peaCassioCash,
@@ -206,6 +244,10 @@ function readInitialCachedTotals(): PortfolioTotals {
         childrenPeaCashTotal: accounting.childrenCashTotal,
         childrenCombinedTotal: accounting.childrenCombinedTotal,
         advisorPreferences: localAdvisorPrefs,
+        otherIncomes: localOtherIncomes,
+        independenceMilestones: localMilestones,
+        retirementPreferences: localRetirementPrefs,
+        savedRetirementScenarios: localSavedScenarios,
       };
     }
     const parsed: unknown = JSON.parse(raw);
@@ -217,6 +259,8 @@ function readInitialCachedTotals(): PortfolioTotals {
       localPockets.PEA > 0 ||
       localPockets.PEA_FRANCE > 0 ||
       localPockets.PEA_PME > 0 ||
+      localPockets.CTO > 0 ||
+      localPockets.REVOLUT > 0 ||
       localPockets.PEA_CASSIO > 0 ||
       localPockets.PEA_ORPHEE > 0
         ? localPockets
@@ -253,6 +297,15 @@ function readInitialCachedTotals(): PortfolioTotals {
         effectivePockets.PEA + effectivePockets.PEA_PME + effectivePeaFranceCash,
       householdBlockedCashAddedEur:
         effectivePockets.PEA + effectivePockets.PEA_PME + peaFranceBlockedSurplus,
+      householdAvailableCashAddedEur: effectivePockets.CTO + effectivePockets.REVOLUT,
+      householdTotalCashAddedEur:
+        effectivePockets.PEA +
+        effectivePockets.PEA_PME +
+        peaFranceBlockedSurplus +
+        effectivePockets.CTO +
+        effectivePockets.REVOLUT,
+      ctoCash: effectivePockets.CTO,
+      revolutCash: effectivePockets.REVOLUT,
       peaFranceBlockedSurplus,
       effectivePeaFranceCash,
       peaCassioCash,
@@ -262,6 +315,10 @@ function readInitialCachedTotals(): PortfolioTotals {
       childrenPeaCashTotal: peaCassioCash + peaOrpheeCash,
       childrenCombinedTotal: peaCassioAccountTotal + peaOrpheeAccountTotal,
       advisorPreferences: effectiveAdvisor,
+      otherIncomes: localOtherIncomes,
+      independenceMilestones: localMilestones,
+      retirementPreferences: localRetirementPrefs,
+      savedRetirementScenarios: localSavedScenarios,
       trailing12MonthsDividends: Number.isFinite(rawTrailing12m) ? Math.max(0, rawTrailing12m) : 0,
       lastSyncedAt:
         typeof record.lastSyncedAt === 'string'
@@ -309,6 +366,10 @@ function persistTotalsSnapshot(t: Partial<PortfolioTotals>): void {
       peaCashPockets: t.peaCashPockets ?? { ...DEFAULT_PEA_CASH_POCKETS },
       personalPeaCashTotal: t.personalPeaCashTotal || 0,
       householdBlockedCashAddedEur: t.householdBlockedCashAddedEur || 0,
+      householdAvailableCashAddedEur: t.householdAvailableCashAddedEur || 0,
+      householdTotalCashAddedEur: t.householdTotalCashAddedEur || 0,
+      ctoCash: t.ctoCash || 0,
+      revolutCash: t.revolutCash || 0,
       peaFranceBlockedSurplus: t.peaFranceBlockedSurplus || 0,
       effectivePeaFranceCash: t.effectivePeaFranceCash || 0,
       peaCassioCash: t.peaCassioCash || 0,
@@ -787,6 +848,13 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       const activePeaCashPockets = serverSettings?.peaCashPockets ?? loadLocalPeaCashPockets();
       const activeAdvisorPreferences =
         serverSettings?.advisorPreferences ?? loadLocalAdvisorPreferences();
+      const activeOtherIncomes = serverSettings?.otherIncomes ?? loadLocalOtherIncomes();
+      const activeMilestones =
+        serverSettings?.independenceMilestones ?? loadLocalIndependenceMilestones();
+      const activeRetirementPrefs =
+        serverSettings?.retirementPreferences ?? loadLocalRetirementPreferences();
+      const activeSavedScenarios =
+        serverSettings?.savedRetirementScenarios ?? loadLocalSavedRetirementScenarios();
 
       const hasLiveData = baseOverviewTotal > 0 || peaTotal > 0 || ctoTotal > 0 || revolutTotal > 0;
       if (!hasLiveData) {
@@ -804,6 +872,10 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             peaCashPockets: offlineAccounting.pockets,
             personalPeaCashTotal: offlineAccounting.householdMobilizableCashEur,
             householdBlockedCashAddedEur: offlineAccounting.householdBlockedCashAddedEur,
+            householdAvailableCashAddedEur: offlineAccounting.householdAvailableCashAddedEur,
+            householdTotalCashAddedEur: offlineAccounting.householdTotalCashAddedEur,
+            ctoCash: offlineAccounting.ctoCash,
+            revolutCash: offlineAccounting.revolutCash,
             peaFranceBlockedSurplus: offlineAccounting.peaFranceBlockedSurplus,
             effectivePeaFranceCash: offlineAccounting.effectivePeaFranceCash,
             peaCassioCash: offlineAccounting.peaCassioCash,
@@ -813,6 +885,10 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             childrenPeaCashTotal: offlineAccounting.childrenCashTotal,
             childrenCombinedTotal: offlineAccounting.childrenCombinedTotal,
             advisorPreferences: activeAdvisorPreferences,
+            otherIncomes: activeOtherIncomes,
+            independenceMilestones: activeMilestones,
+            retirementPreferences: activeRetirementPrefs,
+            savedRetirementScenarios: activeSavedScenarios,
             isUsingCachedFallback: prev.overviewTotal > 0,
             isLoading: false,
           };
@@ -912,12 +988,20 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         peaCashPockets: peaCashAccounting.pockets,
         personalPeaCashTotal: peaCashAccounting.householdMobilizableCashEur,
         householdBlockedCashAddedEur: peaCashAccounting.householdBlockedCashAddedEur,
+        householdAvailableCashAddedEur: peaCashAccounting.householdAvailableCashAddedEur,
+        householdTotalCashAddedEur: peaCashAccounting.householdTotalCashAddedEur,
+        ctoCash: peaCashAccounting.ctoCash,
+        revolutCash: peaCashAccounting.revolutCash,
         peaFranceBlockedSurplus: peaCashAccounting.peaFranceBlockedSurplus,
         effectivePeaFranceCash: peaCashAccounting.effectivePeaFranceCash,
         peaCassioCash: peaCashAccounting.peaCassioCash,
         peaOrpheeCash: peaCashAccounting.peaOrpheeCash,
         childrenPeaCashTotal: peaCashAccounting.childrenCashTotal,
         advisorPreferences: activeAdvisorPreferences,
+        otherIncomes: activeOtherIncomes,
+        independenceMilestones: activeMilestones,
+        retirementPreferences: activeRetirementPrefs,
+        savedRetirementScenarios: activeSavedScenarios,
         cryptoTotal,
         cryptoLatentGain,
         crowdfundingTotal,
@@ -971,10 +1055,12 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     };
     window.addEventListener(FISCAL_CONFIG_UPDATED_EVENT, onConfigUpdated);
     window.addEventListener(PEA_CASH_UPDATED_EVENT, onConfigUpdated);
+    window.addEventListener(SETTINGS_UPDATED_EVENT, onConfigUpdated);
     return () => {
       unsub();
       window.removeEventListener(FISCAL_CONFIG_UPDATED_EVENT, onConfigUpdated);
       window.removeEventListener(PEA_CASH_UPDATED_EVENT, onConfigUpdated);
+      window.removeEventListener(SETTINGS_UPDATED_EVENT, onConfigUpdated);
     };
   }, [calculateTotals]);
 

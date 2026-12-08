@@ -69,6 +69,7 @@ import {
   CashflowEntry,
 } from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
 
 // Static metadata dictionary for Revolut stocks & ETFs
 import { RevolutStockMeta, REVOLUT_METADATA } from '../data/revolutMetadata';
@@ -600,6 +601,9 @@ export default function Revolut() {
           </button>
         </div>
       </div>
+
+      {/* Poche Cash Revolut (toujours visible en haut de page) */}
+      <EnvelopeCashBanner pocketKey="REVOLUT" stocksTotalEur={summary.totalValuationEur} />
 
       {/* Collapsible Diagnostic & PRU CMP Audit Panel */}
       {showDiagnostic && diagnostic && (

@@ -237,6 +237,8 @@ describe('FinDash v4.0 — API Backend Conseiller & Persistance Settings', () =>
           PEA: 0,
           PEA_FRANCE: 0,
           PEA_PME: 0,
+          CTO: 0,
+          REVOLUT: 0,
           PEA_CASSIO: 0,
           PEA_ORPHEE: 0,
         });

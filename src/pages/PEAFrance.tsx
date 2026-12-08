@@ -18,6 +18,7 @@ import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import FiscalPEACard from '../components/FiscalPEACard';
 import AssetDetailDrawer from '../components/AssetDetailDrawer';
+import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
 
 export default function PEAFrance() {
   const { isPrivate, taxMode } = usePrivacy();
@@ -141,6 +142,13 @@ export default function PEAFrance() {
           <span>Inclus dans Patrimoine Foyer (1 seule fois)</span>
         </div>
       </div>
+
+      {/* Poche Cash PEA France (toujours visible en haut de page) */}
+      <EnvelopeCashBanner
+        pocketKey="PEA_FRANCE"
+        stocksTotalEur={portfolio.stocksLiveTotal}
+        sheetReconciledCash={portfolio.estimatedCash}
+      />
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

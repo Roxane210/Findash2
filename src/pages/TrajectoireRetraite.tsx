@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { ChartContainer } from '../components/ui/ChartContainer';
 import { RetirementScenarioComparator } from '../components/RetirementScenarioComparator';
+import IndependenceMilestonesPanel from '../components/IndependenceMilestonesPanel';
+import { sumMonthlyOtherIncomes, type SavedRetirementScenario } from '../services/independenceDomain';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { usePrivacy } from '../context/PrivacyContext';
 import {
@@ -388,6 +390,9 @@ export default function TrajectoireRetraite() {
     DEFAULT_STRESS_TEST_YEAR_OFFSET
   );
   const [customInitialCapitalEur, setCustomInitialCapitalEur] = useState<number | null>(null);
+  const [monthlyOtherRetirementIncomeEur, setMonthlyOtherRetirementIncomeEur] = useState<number>(() =>
+    sumMonthlyOtherIncomes(totals.otherIncomes, 'at_retirement')
+  );
 
   const parsedBirthAge = useMemo(
     () => (birthDate.trim().length > 0 ? parseBirthDateToAge(birthDate) : null),
@@ -533,6 +538,7 @@ export default function TrajectoireRetraite() {
       stressTestAmountEur: stressTest === 'majorPurchase' ? stressTestAmountEur : 0,
       stressTestYearOffset,
       trajectoriesCount: DEFAULT_MONTE_CARLO_TRAJECTORIES,
+      monthlyOtherRetirementIncomeEur,
     }),
     [
       currentAge,
@@ -548,6 +554,7 @@ export default function TrajectoireRetraite() {
       stressTest,
       stressTestAmountEur,
       stressTestYearOffset,
+      monthlyOtherRetirementIncomeEur,
     ]
   );
 
@@ -584,6 +591,18 @@ export default function TrajectoireRetraite() {
       : simulationResult.incomeCoverageRatioPct >= 75
       ? 'text-amber-400'
       : 'text-rose-400';
+
+  const handleLoadSavedScenario = useCallback((scenario: SavedRetirementScenario) => {
+    setRetirementTotalMonths(scenario.retirementAgeMonths);
+    setMonthlyContributionOverride(scenario.monthlyContributionEur);
+    setReinvestDividends(scenario.reinvestDividends);
+    setTargetMonthlyIncomeEur(scenario.targetMonthlyIncomeEur);
+    setReturnProfile(scenario.returnProfile);
+    setStressTest(scenario.stressTest);
+    if (scenario.majorPurchaseAmountEur !== undefined) {
+      setStressTestAmountEur(scenario.majorPurchaseAmountEur);
+    }
+  }, []);
 
   return (
     <div className="space-y-6 sm:space-y-8">
@@ -1270,6 +1289,25 @@ export default function TrajectoireRetraite() {
           />
         </div>
       </div>
+
+      {/* Paliers d'Indépendance, Date de départ, Salaire & Revenus Complémentaires (CARAC…) */}
+      <IndependenceMilestonesPanel
+        variant="full"
+        monthlySavingsEur={monthlyContributionEur}
+        currentBirthDate={birthDate}
+        onBirthDateSync={handleBirthDateChange}
+        onRetirementAgeMonthsSync={handleRetirementTotalMonthsChange}
+        onMonthlyContributionSync={(eur) => setMonthlyContributionOverride(eur)}
+        onOtherRetirementIncomeChange={setMonthlyOtherRetirementIncomeEur}
+        currentSimulationMeta={{
+          reinvestDividends,
+          targetMonthlyIncomeEur,
+          returnProfile,
+          stressTest,
+          majorPurchaseAmountEur: stressTestAmountEur,
+        }}
+        onLoadSavedScenario={handleLoadSavedScenario}
+      />
 
       {/* Bottom: Side-by-Side 2-Scenario Comparator */}
       <RetirementScenarioComparator

@@ -314,6 +314,38 @@ describe('FinDash v4.0 — Domaine Poches Espèces PEA & Contrats Copilote', () 
       assert.equal(result.childrenCashTotal, 2_000);
       assert.equal(result.childrenCombinedTotal, 8_000);
     });
+
+    it('Règle (d) v4.1 : ajoute CTO et REVOLUT en Disponible sans impôt latent et sans toucher aux enfants', () => {
+      const result = computePeaCashAccounting({
+        baseOverviewTotal: 150_000,
+        estimatedLatentTaxTotal: 12_000,
+        peaCassioStocksTotal: 3_000,
+        peaOrpheeStocksTotal: 2_000,
+        peaCashPockets: {
+          PEA: 1_000,
+          CTO: 850,
+          REVOLUT: 450,
+          PEA_CASSIO: 300,
+          PEA_ORPHEE: 200,
+        },
+      });
+
+      assert.equal(result.householdBlockedCashAddedEur, 1_000);
+      assert.equal(result.householdAvailableCashAddedEur, 1_300);
+      assert.equal(result.householdTotalCashAddedEur, 2_300);
+      assert.equal(result.ctoCash, 850);
+      assert.equal(result.revolutCash, 450);
+      assert.equal(result.overviewTotal, 152_300);
+      assert.equal(result.netOverviewTotal, 140_300);
+      assert.equal(result.childrenCombinedTotal, 5_500);
+
+      const ctoItem = result.addedSnapshotItems.find((i) => i.name.includes('CTO'));
+      const revItem = result.addedSnapshotItems.find((i) => i.name.includes('Revolut'));
+      assert.equal(ctoItem?.isBlocked, false);
+      assert.equal(ctoItem?.value, 850);
+      assert.equal(revItem?.isBlocked, false);
+      assert.equal(revItem?.value, 450);
+    });
   });
 
   describe('Validation Zod v4 des schémas FinDash v4.0', () => {

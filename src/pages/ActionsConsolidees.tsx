@@ -32,6 +32,7 @@ import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/Privacy
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import TaxLossHarvestingCard from '../components/TaxLossHarvestingCard';
+import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
 import AssetDetailDrawer, {
   AssetDetailDrawerData,
   AssetTransactionItem,
@@ -653,6 +654,9 @@ export default function ActionsConsolidees() {
           </button>
         </div>
       </div>
+
+      {/* Synthèse des Poches Cash Actions & ETF (toujours visible en haut de page) */}
+      <EnvelopeCashBanner mode="consolidated" includeSpousePea={includeSpousePea} />
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

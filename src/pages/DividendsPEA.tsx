@@ -55,6 +55,7 @@ import {
 import { parseRevolutPortfolio } from '../services/revolutParser';
 import CompoundDividendSimulator from '../components/CompoundDividendSimulator';
 import RetirementDividendForecastCard from '../components/RetirementDividendForecastCard';
+import IndependenceMilestonesPanel from '../components/IndependenceMilestonesPanel';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
@@ -2344,6 +2345,9 @@ export default function DividendsPEA() {
             activeAccountFilter={forecastAccountFilter}
             currentYear={consolidatedForecast.currentYear}
           />
+
+          {/* Paliers d'Indépendance & Revenus complémentaires (CARAC, Retraite…) */}
+          <IndependenceMilestonesPanel variant="compact" />
 
           {/* Monthly Seasonality Chart (Stacked by Account) */}
           <Card className="bg-zinc-900/60 border-zinc-800">

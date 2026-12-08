@@ -48,6 +48,7 @@ import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { computeNetFiscalMetrics, calculateXIRR, CashflowEntry } from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import Sparkline, { generateSparklinePoints } from '../components/Sparkline';
+import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
 
 export interface PEAPosition {
   name: string;
@@ -478,6 +479,9 @@ export default function PEA() {
           </button>
         </div>
       </motion.div>
+
+      {/* Poche Cash PEA Principal (toujours visible en haut de page) */}
+      <EnvelopeCashBanner pocketKey="PEA" stocksTotalEur={summary.totalValuation} />
 
       {/* 2. Top Metric Cards (KPI Summary) */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

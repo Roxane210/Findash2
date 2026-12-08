@@ -20,6 +20,7 @@ import {
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
+import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
 
 type ActiveScope = 'compare' | 'cassio' | 'orphee';
 
@@ -267,6 +268,14 @@ export default function PEAEnfants() {
           sont isolés de votre bilan patrimonial global, de la vue Actions consolidées et des sauvegardes Historique.
         </span>
       </div>
+
+      {/* Poches Cash PEA Enfants (toujours visibles en haut de page, strictement isolées) */}
+      <EnvelopeCashBanner
+        mode="children"
+        cassioStocksEur={cassio?.stocksLiveTotal ?? 0}
+        orpheeStocksEur={orphee?.stocksLiveTotal ?? 0}
+        scope={scope}
+      />
 
       {/* Summary Cards */}
       <div className={`grid grid-cols-1 ${scope === 'compare' ? 'lg:grid-cols-2' : ''} gap-5`}>

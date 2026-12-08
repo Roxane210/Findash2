@@ -15,7 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/
 import { usePrivacy } from '../context/PrivacyContext';
 import {
   CHILD_PEA_CASH_POCKET_KEYS,
-  HOUSEHOLD_PEA_CASH_POCKET_KEYS,
+  HOUSEHOLD_EQUITY_CASH_POCKET_KEYS,
   PEA_CASH_POCKET_KEYS,
   PEA_CASH_POCKET_LABELS,
   toNonNegativeEurAmount,
@@ -39,6 +39,8 @@ const POCKET_HINTS: Record<PeaCashPocketKey, string> = {
   PEA: 'Liquidités non encore investies sur le PEA Principal.',
   PEA_FRANCE: 'Solde espèces total du PEA France (réconcilié sans double comptage).',
   PEA_PME: 'Liquidités en attente sur le PEA-PME.',
+  CTO: 'Cash disponible sur votre Compte-Titres Ordinaire.',
+  REVOLUT: 'Cash disponible en attente d’ordre sur Revolut Actions.',
   PEA_CASSIO: 'Cash disponible sur le PEA de Cassio (strictement isolé).',
   PEA_ORPHEE: 'Cash disponible sur le PEA d’Orphée (strictement isolé).',
 };
@@ -48,6 +50,8 @@ function pocketsToDraftStrings(pockets: PeaCashPocketsMap): DraftStringMap {
     PEA: String(pockets.PEA ?? 0),
     PEA_FRANCE: String(pockets.PEA_FRANCE ?? 0),
     PEA_PME: String(pockets.PEA_PME ?? 0),
+    CTO: String(pockets.CTO ?? 0),
+    REVOLUT: String(pockets.REVOLUT ?? 0),
     PEA_CASSIO: String(pockets.PEA_CASSIO ?? 0),
     PEA_ORPHEE: String(pockets.PEA_ORPHEE ?? 0),
   };
@@ -195,7 +199,7 @@ export const PeaCashPocketsForm = memo<PeaCashPocketsFormProps>(function PeaCash
   const parsedPreview = useMemo(() => {
     let householdTotal = 0;
     let childrenTotal = 0;
-    for (const key of HOUSEHOLD_PEA_CASH_POCKET_KEYS) {
+    for (const key of HOUSEHOLD_EQUITY_CASH_POCKET_KEYS) {
       const res = parsePocketDraftValue(drafts[key]);
       if (res.valid) householdTotal += res.value;
     }
@@ -295,6 +299,8 @@ export const PeaCashPocketsForm = memo<PeaCashPocketsFormProps>(function PeaCash
           PEA: nextPockets.PEA ?? toNonNegativeEurAmount(0),
           PEA_FRANCE: nextPockets.PEA_FRANCE ?? toNonNegativeEurAmount(0),
           PEA_PME: nextPockets.PEA_PME ?? toNonNegativeEurAmount(0),
+          CTO: nextPockets.CTO ?? toNonNegativeEurAmount(0),
+          REVOLUT: nextPockets.REVOLUT ?? toNonNegativeEurAmount(0),
           PEA_CASSIO: nextPockets.PEA_CASSIO ?? toNonNegativeEurAmount(0),
           PEA_ORPHEE: nextPockets.PEA_ORPHEE ?? toNonNegativeEurAmount(0),
         };
@@ -377,8 +383,8 @@ export const PeaCashPocketsForm = memo<PeaCashPocketsFormProps>(function PeaCash
                 </p>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-3">
-                {HOUSEHOLD_PEA_CASH_POCKET_KEYS.map((key) => {
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                {HOUSEHOLD_EQUITY_CASH_POCKET_KEYS.map((key) => {
                   const extraHint =
                     key === 'PEA_FRANCE' && (sheetReconciledPeaFranceCash > 0 || peaFranceBlockedSurplus > 0)
                       ? `Sheet : ${formatMoney(sheetReconciledPeaFranceCash)} · Surplus : ${formatMoney(peaFranceBlockedSurplus)}`

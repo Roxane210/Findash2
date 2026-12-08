@@ -10,6 +10,7 @@ export default function PEAPME() {
       badgeColor="purple"
       compteFilter="PEA PME"
       csvFileName="PEA_PME_Positions"
+      cashPocketKey="PEA_PME"
     />
   );
 }

@@ -257,4 +257,25 @@ describe('Moteur Retraite Monte-Carlo (retirementSimulator.ts)', () => {
       exact62y6m.medianCapitalAtRetirementEur > exact62y0m.medianCapitalAtRetirementEur
     );
   });
+
+  it('réduit le retrait net et augmente le Score de Confiance avec des revenus complémentaires (CARAC / pension)', () => {
+    const withoutOther = simulateRetirement({
+      ...BASE_INPUT,
+      initialCapitalEur: 120_000,
+      monthlyContributionEur: 500,
+      targetMonthlyIncomeEur: 2_800,
+      monthlyOtherRetirementIncomeEur: 0,
+    });
+
+    const withCaracAndPension = simulateRetirement({
+      ...BASE_INPUT,
+      initialCapitalEur: 120_000,
+      monthlyContributionEur: 500,
+      targetMonthlyIncomeEur: 2_800,
+      monthlyOtherRetirementIncomeEur: 1_500,
+    });
+
+    assert.ok(withCaracAndPension.confidenceScorePct >= withoutOther.confidenceScorePct);
+    assert.ok(withCaracAndPension.medianTerminalCapitalEur >= withoutOther.medianTerminalCapitalEur);
+  });
 });

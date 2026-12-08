@@ -10,6 +10,7 @@ export default function CTO() {
       badgeColor="sky"
       compteFilter="Ordinaire"
       csvFileName="CTO_Positions"
+      cashPocketKey="CTO"
     />
   );
 }

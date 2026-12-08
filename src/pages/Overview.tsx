@@ -42,6 +42,7 @@ import OverviewHistoryChart from '../components/OverviewHistoryChart';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
 import { SmartAlertsBar } from '../components/SmartAlertsBar';
 import { BilanVivantTable } from '../components/BilanVivantTable';
+import MonthlyRoutineBanner from '../components/MonthlyRoutineBanner';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -292,6 +293,7 @@ export default function Overview() {
     peaCashPockets,
     personalPeaCashTotal,
     householdBlockedCashAddedEur,
+    householdAvailableCashAddedEur,
     peaFranceBlockedSurplus,
     peaCassioTotal,
     peaOrpheeTotal,
@@ -526,10 +528,17 @@ export default function Overview() {
       raw: item.raw,
     }));
 
-    const syntheticCashSpecs: ReadonlyArray<{ name: string; value: number }> = [
-      { name: 'Espèces PEA Principal (Bloqué)', value: peaCashPockets.PEA },
-      { name: 'Espèces PEA France (Surplus Bloqué)', value: peaFranceBlockedSurplus },
-      { name: 'Espèces PEA-PME (Bloqué)', value: peaCashPockets.PEA_PME },
+    const syntheticCashSpecs: ReadonlyArray<{
+      name: string;
+      value: number;
+      isBlocked: boolean;
+      typeRaw: string;
+    }> = [
+      { name: 'Espèces PEA Principal (Bloqué)', value: peaCashPockets.PEA, isBlocked: true, typeRaw: 'Cash PEA' },
+      { name: 'Espèces PEA France (Surplus Bloqué)', value: peaFranceBlockedSurplus, isBlocked: true, typeRaw: 'Cash PEA' },
+      { name: 'Espèces PEA-PME (Bloqué)', value: peaCashPockets.PEA_PME, isBlocked: true, typeRaw: 'Cash PEA' },
+      { name: 'Espèces CTO (Disponible)', value: peaCashPockets.CTO, isBlocked: false, typeRaw: 'Cash' },
+      { name: 'Espèces Revolut (Disponible)', value: peaCashPockets.REVOLUT, isBlocked: false, typeRaw: 'Cash' },
     ];
 
     for (const spec of syntheticCashSpecs) {
@@ -540,9 +549,9 @@ export default function Overview() {
           categoryKey: 'epargne',
           value: spec.value,
           originalValue: spec.value,
-          isBlocked: true,
+          isBlocked: spec.isBlocked,
           isDebt: false,
-          typeRaw: 'Cash PEA',
+          typeRaw: spec.typeRaw,
           isSyntheticPeaCash: true,
           raw: {},
         });
@@ -550,7 +559,14 @@ export default function Overview() {
     }
 
     return baseItems;
-  }, [rawPatrimoineSummary.items, peaCashPockets.PEA, peaCashPockets.PEA_PME, peaFranceBlockedSurplus]);
+  }, [
+    rawPatrimoineSummary.items,
+    peaCashPockets.PEA,
+    peaCashPockets.PEA_PME,
+    peaCashPockets.CTO,
+    peaCashPockets.REVOLUT,
+    peaFranceBlockedSurplus,
+  ]);
 
   // 3. Aggregate metrics including v4.0 PEA blocked cash
   const metrics = useMemo(() => {
@@ -1087,6 +1103,19 @@ export default function Overview() {
                     )}
                 </span>
               </Link>
+              {householdAvailableCashAddedEur > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <Link
+                    to="/actions-globales"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/25 font-mono tabular-nums font-medium transition-colors"
+                    title="Espèces disponibles sur CTO et Revolut (hors Google Sheets)"
+                  >
+                    <Unlock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>dont cash CTO/Revolut dispo : {formatEUR(householdAvailableCashAddedEur)}</span>
+                  </Link>
+                </>
+              )}
               <span aria-hidden="true">·</span>
               <span>
                 <strong className="font-mono tabular-nums text-zinc-200">{metrics.totalItems}</strong>{' '}
@@ -1236,6 +1265,11 @@ export default function Overview() {
           </button>
         </div>
       </motion.section>
+
+      {/* Agent Briefing Mensuel du 5 du Mois & Routine en 3 clics */}
+      <motion.div variants={itemVariants}>
+        <MonthlyRoutineBanner onOpenSnapshotModal={() => setIsSnapshotOpen(true)} />
+      </motion.div>
 
       {/* ====================================================================
           ÉTAGE 2 — Barre d'Alertes Intelligentes (3 max)
