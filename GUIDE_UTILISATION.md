@@ -1,6 +1,6 @@
-# 📘 Guide d'Utilisation & d'Administration — FinDash v4.1.0 (Copilote Patrimonial 2.1)
+# 📘 Guide d'Utilisation & d'Administration — FinDash v4.2.0 (Copilote Patrimonial 2.2)
 
-Bienvenue dans le guide complet de **FinDash v4.1.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, suivre vos paliers d'indépendance financière et projeter votre retraite à partir de votre classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
+Bienvenue dans le guide complet de **FinDash v4.2.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, réconcilier vos poches cash avec Google Sheets, analyser le **Pouls du jour** de chaque portefeuille et projeter votre retraite à partir de votre classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
 
 ---
 
@@ -39,6 +39,8 @@ Lorsque vous déposez du cash sur un compte titres ou percevez des dividendes en
    - **CTO** et **Revolut** : ces liquidités restant librement retirables sans clôture fiscale, elles sont ajoutées en **« Disponible »** dans votre Vue d'ensemble (pilule *dont cash CTO/Revolut dispo*), sans impôt latent supplémentaire.
    - **PEA Cassio** & **PEA Orphée** : toujours **strictement exclus** de votre patrimoine personnel/foyer. Ils apparaissent en haut de **PEA Enfants** (`/pea-enfants`), dans le bloc isolé *PEA Enfants* de l'accueil et dans l'enveloppe dédiée du Conseiller.
 3. Cliquez sur **Enregistrer** : la sauvegarde est stockée sur votre serveur (`data/findash-settings.json`, conservée entre vos appareils et redémarrages Docker) et met immédiatement à jour toute l'application.
+4. **Radar d'écart automatique (Option 3 — v4.2.0)** : dès qu'un nouvel achat, une vente ou un dividende est détecté dans vos journaux Google Sheets, un encart apparaît directement sous votre Poche Cash (et sur `/` et `/ai-analysis`) pour vous proposer en 1 clic de **déduire ou créditer** la poche espèces (ou d'**ignorer** si déjà ajusté). Cliquez sur **« Scanner les 30 derniers jours »** à tout moment pour rattraper un mouvement récent.
+5. **Pouls du jour de chaque portefeuille (v4.2.0)** : juste sous la Poche Cash de **PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut** (comparé par défaut au **S&P 500**), **PEA Enfants** et **Toutes Actions & ETF**, dépliez le panneau **Pouls du jour** pour voir la variation `%` de chaque action en barres, la **double jauge à aiguille Portefeuille vs Indice** et votre **gain/perte du jour en €**.
 
 > **Astuce :** Une fois vos achats effectués chez votre courtier et saisis dans votre Google Sheet, pensez à ajuster ou remettre à zéro le solde espèces correspondant en haut de l'onglet.
 

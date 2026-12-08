@@ -6,6 +6,25 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.2.0] - 2026-12-08
+
+### ✨ Nouveautés — Radar Cash ↔ Google Sheets (Option 3), Pouls du Jour & Briefing Lot 2
+
+- **Option 3 — Radar de réconciliation Cash ↔ Google Sheets (`src/services/cashReconciliationDomain.ts`, `src/components/CashDriftRadarCard.tsx`, `src/context/PortfolioTotalsContext.tsx`)** :
+  - Détection automatique des mouvements récents (`buy`, `sell`, `dividend`, hors actions gratuites à `0 €`) dans `Actions PEA`, `Actions_CTO_PEA_PME`, `Revolut_action_data`, `PEA_France`, `PEA_Cassio` et `PEA_Orphee` via empreinte stable + date de référence (`baselineIsoDate` initialisée au jour courant pour zéro bruit historique, avec bouton *« Scanner les 30 derniers jours »*).
+  - Persistance serveur et locale de `cashReconciliationState` (`server/settingsStore.ts`, `server/schemas.ts`, `src/services/settingsClient.ts`).
+  - Actions en 1 clic (**Appliquer à la poche cash** / **Ignorer** / **Tout traiter**) sur `Overview.tsx`, `AIAnalysis.tsx` et directement dans chaque `EnvelopeCashBanner.tsx` (enveloppes foyer + bloc isolé PEA Enfants).
+- **Bloc « Pouls du jour » par portefeuille (`src/services/dailyPulseDomain.ts`, `src/components/PortfolioDailyPulseCard.tsx`, `server/marketService.ts`, `src/services/marketApi.ts`)** :
+  - Exposition dans `/api/market/summary` (`benchmarksDaily`) de la variation journalière en direct des indices **`CAC40` (`^FCHI`)**, **`SP500` (`^GSPC`)** et **`MSCI_WORLD` (`CW8.PA`)**.
+  - Nouveau composant `<PortfolioDailyPulseCard />` basé sur `<details className="findash-disclosure">` (`modern-web-guidance: accordion`) et `.findash-gauge-needle` (`motion`) monté sous la Poche Cash de `PEA.tsx`, `PEAFrance.tsx`, `PortfolioPage.tsx` (`CTO.tsx` & `PEAPME.tsx`), `Revolut.tsx` (**S&P 500** par défaut), `PEAEnfants.tsx` et `ActionsConsolidees.tsx` (**MSCI World** + sélecteur multi-indices).
+  - Barres **Variation % du jour par position** (tri *Performance* / *Alphabétique* + échelle adaptative), **double compteur SVG à aiguille** (*Portefeuille vs Indice*), écart Alpha et **Impact € du jour** compatible Mode Discret.
+- **Briefing Lot 2 (`docs/architecture/briefing_lot2_simplification_sheets.md`)** :
+  - Audit complet des deux classeurs Google Sheets et proposition de 4 scénarios de simplification avec backup Google Sheets et conservation 100 % des historiques.
+- **Tests & CSS (`tests/cashReconciliationDomain.test.ts`, `tests/dailyPulseDomain.test.ts`, `src/index.css`)** :
+  - Ajout des suites de tests unitaires pour le radar cash et les jauges/pouls journaliers ; suppression du sélecteur non standard `::slider-fill` générant un warning Vite CSS.
+
+---
+
 ## [4.1.0] - 2026-12-08
 
 ### ✨ Nouveautés majeures — Poches Cash Universelles, Routine du 5 du mois & Paliers d'Indépendance
