@@ -6,6 +6,30 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.1.0] - 2026-12-08
+
+### ✨ Nouveautés majeures — Poches Cash Universelles, Routine du 5 du mois & Paliers d'Indépendance
+
+- **Généralisation des 7 poches espèces Bourse & ETF (`src/services/peaCashDomain.ts`, `src/components/EnvelopeCashBanner.tsx`, `src/context/PortfolioTotalsContext.tsx`)** :
+  - Extension du domaine `peaCashDomain.ts` aux 7 poches (`PEA`, `PEA_FRANCE`, `PEA_PME`, `CTO`, `REVOLUT`, `PEA_CASSIO`, `PEA_ORPHEE`) avec rétrocompatibilité `.default(0)` sur les fichiers de réglages v4.0.
+  - Comptabilisation automatique en **Disponible** (0 impôt latent) pour `CTO` & `REVOLUT` (`householdAvailableCashAddedEur`), en **Bloqué** pour `PEA` & `PEA_PME` + surplus `PEA_FRANCE` sans double comptage, et **exclusion stricte des poches enfants** hors patrimoine foyer.
+  - Ajout du bandeau unifié **`EnvelopeCashBanner`** tout en haut des pages `PEA.tsx`, `PEAFrance.tsx`, `PortfolioPage.tsx` (`PEAPME.tsx` / `CTO.tsx`), `Revolut.tsx`, `PEAEnfants.tsx` et `ActionsConsolidees.tsx`, avec édition inline 1 clic et mise à jour immédiate de `Overview.tsx` (incluant la pilule *dont cash CTO/Revolut dispo*) et `PeaCashPocketsForm.tsx`.
+- **Agent & Routine Automatique du 5 du mois (`server/monthlyBriefingService.ts`, `src/services/briefingClient.ts`, `src/components/MonthlyRoutineBanner.tsx`)** :
+  - Planificateur autonome déclenché le **5 de chaque mois à 08h00 (`Europe/Paris`)** + rattrapage au démarrage + rafraîchissement manuel (`GET /api/briefing/monthly`, `POST /api/briefing/monthly/refresh`, `PATCH /api/briefing/monthly/steps`).
+  - Persistance atomique dans `data/findash-monthly-briefing.json`, notification webhook optionnelle, et affichage sur `/` d'une checklist interactive en 3 étapes (*Confirmer le cash → Valider le plan → Figer le patrimoine*).
+- **Paliers d'Indépendance, Revenus Complémentaires en 3 phases & Salaire avant retraite (`src/services/independenceDomain.ts`, `src/services/retirementSimulator.ts`, `src/components/IndependenceMilestonesPanel.tsx`)** :
+  - Ajout de la **date de naissance** (`birthDate`), de la **date libre de départ à la retraite** (`retirementDate`), du **salaire net mensuel** (`monthlySalaryEur`) et de l'option d'affichage pré-retraite sur `/trajectoire` et `/dividendes`.
+  - CRUD complet des **revenus complémentaires** (mensuel, **trimestriel ÷ 3** type Assurance Vie CARAC, annuel ÷ 12) sur **3 phases** : *Avant retraite uniquement* (`before_retirement`), *Toujours* (`always`) et *À partir de la retraite* (`retirement`), ainsi que 3 paliers éditables et jusqu'à 5 scénarios favoris persistés côté serveur (`server/settingsStore.ts`, `server/schemas.ts`, `src/services/settingsClient.ts`).
+  - Injection du flux net de revenus complémentaires retraite dans `simulateRetirement` (`monthlyOtherRetirementIncomeEur`).
+- **Conformité CSS Moderne & Anneaux de progression (`src/index.css`)** :
+  - Séparation stricte des sélecteurs Chromium/Firefox (`::-webkit-progress-bar`, `::-webkit-progress-value`, `::-moz-progress-bar`) sur `.findash-progress-ring` avec `@property --value`, correction du glitch carré des anneaux, et support `prefers-reduced-motion` + `forced-colors`.
+- **Maquette Mock-First, Design Draft & Skills (`docs/mockups/v4.1-mock-first.html`, `docs/architecture/design_draft_v4.1.0_poches_cash_routine_paliers.md`, `.agents/skills/`)** :
+  - Installation des skills `google-labs-code/stitch-skills` et validation du prototype HTML/CSS avant implémentation.
+- **Tests automatisés (`tests/`)** :
+  - Ajout de `tests/independenceDomain.test.ts` et `tests/monthlyBriefingService.test.ts`, et extension de `tests/peaCashDomain.test.ts` (règle `CTO`/`REVOLUT` Disponible) et `tests/retirementSimulator.test.ts`.
+
+---
+
 ## [4.0.1] - 2026-12-01
 
 ### ✨ Améliorations — Précision mensuelle & Date de naissance sur « Trajectoire & Retraite »

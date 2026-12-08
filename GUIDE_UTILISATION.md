@@ -1,13 +1,13 @@
-# 📘 Guide d'Utilisation & d'Administration — FinDash v4.0.0 (Copilote Patrimonial 2.0)
+# 📘 Guide d'Utilisation & d'Administration — FinDash v4.1.0 (Copilote Patrimonial 2.1)
 
-Bienvenue dans le guide complet de **FinDash v4.0.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, déployer votre épargne mensuelle et projeter votre retraite à partir de votre classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
+Bienvenue dans le guide complet de **FinDash v4.1.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, suivre vos paliers d'indépendance financière et projeter votre retraite à partir de votre classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
 
 ---
 
 ## 📑 Sommaire
-1. [Nouveautés v4.0 : votre routine mensuelle en 3 écrans](#1-nouveautés-v40--votre-routine-mensuelle-en-3-écrans)
-2. [Saisir vos poches espèces PEA en début de mois (sans double comptage)](#2-saisir-vos-poches-espèces-pea-en-début-de-mois-sans-double-comptage)
-3. [Lire la Vue d'ensemble en 3 étages & le Bilan Vivant (`/`)](#3-lire-la-vue-densemble-en-3-étages--le-bilan-vivant-)
+1. [Nouveautés v4.1.0 : Routine du 5 du mois, Poches Cash universelles & Paliers d'Indépendance](#1-nouveautés-v410--routine-du-5-du-mois-poches-cash-universelles--paliers-dindépendance)
+2. [Saisir vos 7 poches espèces directement en haut de chaque compte Bourse & ETF](#2-saisir-vos-7-poches-espèces-directement-en-haut-de-chaque-compte-bourse--etf)
+3. [Lire la Vue d'ensemble en 3 étages, la Routine du 5 du mois & le Bilan Vivant (`/`)](#3-lire-la-vue-densemble-en-3-étages-la-routine-du-5-du-mois--le-bilan-vivant-)
 4. [Préparer votre versement mensuel avec le Conseiller IA (`/ai-analysis`)](#4-préparer-votre-versement-mensuel-avec-le-conseiller-ia-ai-analysis)
 5. [Tester votre retraite & vos imprévus sur `/trajectoire`](#5-tester-votre-retraite--vos-imprévus-sur-trajectoire)
 6. [Architecture & Modes de connexion Google Sheets (Lecture & Écriture)](#6-architecture--modes-de-connexion-google-sheets-lecture--écriture)
@@ -18,37 +18,41 @@ Bienvenue dans le guide complet de **FinDash v4.0.0**, votre copilote patrimonia
 
 ---
 
-## 1. Nouveautés v4.0 : votre routine mensuelle en 3 écrans
+## 1. Nouveautés v4.1.0 : Routine du 5 du mois, Poches Cash universelles & Paliers d'Indépendance
 
-FinDash v4.0 est conçu pour que vous puissiez piloter vos décisions en **3 minutes par mois**, sans alourdir votre menu :
+FinDash v4.1.0 étend le Copilote Patrimonial pour automatiser votre **routine du 5 du mois** et affiner votre **indépendance financière** sans quitter votre tableau de bord :
 
-1. **Vue d'ensemble (`/`) — « Lecture en 3 secondes »** : vous voyez immédiatement votre patrimoine global (incluant vos liquidités bloquées dans les PEA), jusqu'à **3 alertes utiles** et comment chaque poche performe face au marché (*Bilan Vivant*). Un bouton vert **« Préparer mon versement »** vous emmène directement au Conseiller.
-2. **Conseiller d'Investissement (`/ai-analysis`) — « Préparer mon versement »** : vous mettez à jour en 10 secondes le cash disponible sur chacun de vos PEA, ajustez votre budget du mois (*revenus + dividendes + cash PEA mobilisable*) et votre enveloppe séparée **PEA Enfants**, puis obtenez des propositions chiffrées et affinables par dialogue.
-3. **Trajectoire & Retraite (`/trajectoire`) — L'unique nouvel onglet** : vous déplacez 6 curseurs simples pour voir en temps réel votre **Score de Confiance (%)** pour la retraite, tester un imprévu (*Krach -30 %* ou *Gros achat*) et comparer 2 scénarios côte à côte.
-
----
-
-## 2. Saisir vos poches espèces PEA en début de mois (sans double comptage)
-
-Lorsque vous virez de l'argent sur un PEA ou percevez des dividendes en espèces avant de passer vos ordres d'achat, ces liquidités restent dans l'enveloppe PEA.
-
-1. Ouvrez **Analyse IA / Conseiller** (`/ai-analysis`) ou cliquez sur **« Préparer mon versement »** depuis l'accueil.
-2. Dans le bloc **« Poches Espèces PEA / PEA-PME / PEA Enfants »**, saisissez le solde espèces affiché chez votre courtier pour chaque compte :
-   - **PEA Principal** et **PEA-PME** : ces liquidités sont automatiquement ajoutées en **« Bloqué »** dans votre patrimoine global (*Brut* et *Net*) sur la Vue d'ensemble, jusqu'à ce que vous les investissiez en actions/ETFs (elles ne subissent pas d'impôt latent tant qu'elles sont en cash).
-   - **PEA France (Conjoint)** : si votre Google Sheet `Patrimoine` inclut déjà le cash dans la ligne `"PEA France"`, FinDash le réconcilie automatiquement pour **éviter tout double comptage**. Si vous versez du cash frais en début de mois avant de mettre à jour le Google Sheet, seul le **surplus bloqué** est ajouté.
-   - **PEA Cassio** & **PEA Orphée** : ces montants restent **strictement exclus** de votre patrimoine personnel/foyer. Ils apparaissent uniquement dans le bloc isolé *PEA Enfants* et dans l'enveloppe dédiée du Conseiller.
-3. Cliquez sur **Enregistrer les poches espèces** : la sauvegarde est stockée sur votre serveur (`data/findash-settings.json`, conservée entre vos appareils et redémarrages Docker) et met immédiatement à jour toute l'application.
-
-> **Astuce :** Une fois vos achats effectués chez votre courtier et reportés dans votre Google Sheet, pensez à remettre à zéro (ou au reliquat) la poche espèces correspondante.
+1. **Fenêtre « Poche Cash » tout en haut de chaque compte Actions / ETF** : sur **PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut**, **PEA Enfants** (`Cassio` & `Orphée`) et en résumé consolidé sur **Toutes mes Actions & ETF**, votre solde espèces non investi est toujours visible en haut d'écran et modifiable en **1 clic**. La **Vue d'ensemble** additionne automatiquement ces liquidités (`Bloqué` pour les PEA, `Disponible` pour CTO & Revolut, **toujours hors enfants** pour `Cassio` & `Orphée`).
+2. **Routine automatique du 5 du mois (sur `/`)** : chaque **5 du mois à 08h00** (avec rattrapage automatique au démarrage si vous ouvrez l'application après le 5), FinDash génère votre briefing du mois et affiche une **checklist guidée en 3 étapes** : *1. Confirmer le cash → 2. Valider le plan d'achat → 3. Figer le patrimoine*.
+3. **Paliers d'Indépendance, Revenus Complémentaires & Salaire avant retraite (`/trajectoire` et `/dividendes`)** : pilotez vos **3 paliers d'indépendance éditables** à partir de votre **date de naissance** (âge réel calculé automatiquement), d'une **date libre de départ à la retraite**, de votre **salaire mensuel** (affichable sur le graphique jusqu'au départ à la retraite) et d'une liste complète de **revenus complémentaires** (mensuels, **trimestriels ÷ 3** type Assurance Vie CARAC, ou annuels ÷ 12) répartis en 3 phases (*Avant retraite*, *Toujours*, *À la retraite*), avec sauvegarde jusqu'à **5 scénarios favoris** sur le serveur.
 
 ---
 
-## 3. Lire la Vue d'ensemble en 3 étages & le Bilan Vivant (`/`)
+## 2. Saisir vos 7 poches espèces directement en haut de chaque compte Bourse & ETF
 
-La page d'accueil est organisée en **3 étages clairs** :
+Lorsque vous déposez du cash sur un compte titres ou percevez des dividendes en attente d'investissement, ces espèces ne figurent pas dans les colonnes titres de votre Google Sheet :
 
+1. Rendez-vous sur n'importe quel onglet boursier (**PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut**, **PEA Enfants**) ou dans **Analyse IA / Conseiller** (`/ai-analysis`).
+2. Cliquez sur **Modifier la poche cash** dans le bandeau situé tout en haut de l'onglet :
+   - **PEA Principal** et **PEA-PME** : ajoutés en **« Bloqué »** dans votre patrimoine global (*Brut* et *Net*) sur la Vue d'ensemble, sans impôt latent supplémentaire.
+   - **PEA France (Conjoint)** : si votre Google Sheet `Patrimoine` inclut déjà le cash dans la ligne `"PEA France"`, FinDash le réconcilie automatiquement pour **éviter tout double comptage**. Seul un éventuel surplus non encore reporté dans le Sheet est ajouté en **« Bloqué »**.
+   - **CTO** et **Revolut** : ces liquidités restant librement retirables sans clôture fiscale, elles sont ajoutées en **« Disponible »** dans votre Vue d'ensemble (pilule *dont cash CTO/Revolut dispo*), sans impôt latent supplémentaire.
+   - **PEA Cassio** & **PEA Orphée** : toujours **strictement exclus** de votre patrimoine personnel/foyer. Ils apparaissent en haut de **PEA Enfants** (`/pea-enfants`), dans le bloc isolé *PEA Enfants* de l'accueil et dans l'enveloppe dédiée du Conseiller.
+3. Cliquez sur **Enregistrer** : la sauvegarde est stockée sur votre serveur (`data/findash-settings.json`, conservée entre vos appareils et redémarrages Docker) et met immédiatement à jour toute l'application.
+
+> **Astuce :** Une fois vos achats effectués chez votre courtier et saisis dans votre Google Sheet, pensez à ajuster ou remettre à zéro le solde espèces correspondant en haut de l'onglet.
+
+---
+
+## 3. Lire la Vue d'ensemble en 3 étages, la Routine du 5 du mois & le Bilan Vivant (`/`)
+
+La page d'accueil est organisée en **3 étages clairs** plus le bandeau **Routine du 5 du mois** :
+
+- **Bandeau « Routine du 5 du mois » (en haut de `/`)** :
+  - Se génère automatiquement chaque **5 du mois** (et peut être actualisé à tout moment via **Actualiser**).
+  - Affiche l'anneau de progression (`0/3` à `3/3`), le total du cash déployable, l'éventuelle opportunité `EUR/USD` et 3 étapes cliquables : *Confirmer mes poches cash*, *Valider le plan d'achat* (accès direct au Conseiller) et *Figer le patrimoine* (ouvre directement la modale d'arrêté mensuel).
 - **Étage 1 — En-tête épuré** :
-  - Affiche votre **Patrimoine Total** (bascule *Brut* / *Net de fiscalité latente* en haut), avec le rappel du **matelas espèces PEA bloqué** inclus (hors *PEA Enfants*).
+  - Affiche votre **Patrimoine Total** (bascule *Brut* / *Net de fiscalité latente* en haut), avec le rappel distinct du **cash PEA bloqué** et du **cash CTO/Revolut disponible** inclus (toujours hors *PEA Enfants*).
   - Choisissez l'horizon de variation (*Dernier, 1M, YTD, 1A, Max*) avec sa mini-courbe *sparkline*.
   - Le bouton principal **« Préparer mon versement »** ouvre directement l'assistant d'investissement.
 - **Étage 2 — Barre d'alertes intelligentes (3 alertes maximum)** :
@@ -90,19 +94,15 @@ La page d'accueil est organisée en **3 étages clairs** :
 
 Accessible depuis l'unique nouvel onglet **« Trajectoire & Retraite »** du menu latéral :
 
-1. **Point de départ réel** : renseignez votre **date de naissance** (enregistrée localement) pour calculer automatiquement votre âge exact en années et mois ; la simulation démarre avec votre patrimoine personnel actuel (en *Brut* ou *Net* selon votre interrupteur en haut d'écran, **hors PEA Enfants**).
-2. **6 contrôles interactifs instantanés** (recalcul en moins de 100 ms sans appel réseau) :
-   - **Âge de départ à la retraite** librement ajustable en **années et mois** (curseur au mois près jusqu'à 90 ans + saisie directe *Années* et *Mois*),
-   - **Apport mensuel issu des revenus (€ / mois)**,
-   - **Réinvestissement des dividendes** (*Oui / Non*),
-   - **Revenu mensuel souhaité à la retraite (€ / mois)**,
-   - **Hypothèse de rendement** (*Prudent*, *Équilibré* ou *Dynamique*),
-   - **Bouton « Tester un imprévu »** : simule un **Krach boursier -30 %** ou un **Gros achat (-30 000 €)** pour vérifier la solidité de votre plan.
-3. **Score de Confiance (%) & Cône de scénarios** :
-   - 500 trajectoires probabilistes (Monte-Carlo) calculent votre **Score de Confiance (%)** (probabilité que votre capital tienne jusqu'à 90 ans), le **capital médian à la retraite (P50)** et le **revenu passif mensuel estimé**.
-   - Le graphique affiche le scénario pessimiste (**P10**), médian (**P50**) et optimiste (**P90**).
-4. **Comparateur de 2 scénarios côte à côte** :
-   - Comparez en un clic votre scénario actuel avec une variante (*Départ 3 ans plus tôt*, *+300 €/mois d'épargne*, *Imprévu Krach -30 %*) ou figez votre réglage actuel en *Scénario B* pour mesurer l'écart exact sur le Score de Confiance et le capital.
+1. **Point de départ & Dates libres** : renseignez votre **date de naissance** (calcul exact de votre âge en années et mois) et choisissez directement une **date cible de départ à la retraite** (plutôt qu'un nombre figé d'années). La simulation démarre avec votre patrimoine personnel actuel (en *Brut* ou *Net*, **hors PEA Enfants**).
+2. **Salaire actuel & Revenus complémentaires en 3 phases** :
+   - Saisissez votre **salaire mensuel net** et cochez l'option pour l'afficher sur le graphique avant la retraite (il s'arrête automatiquement le mois de votre date de départ).
+   - Ajoutez, modifiez, activez/désactivez ou supprimez vos **revenus complémentaires** (ex. *Assurance Vie CARAC 1 500 € / trimestre → 500 €/mois*, *Pension de réversion*, *Loyer*) avec choix de périodicité (**Mensuel**, **Trimestriel**, **Annuel**) et de phase d'activité : **Avant retraite uniquement**, **Toujours (avant & après)** ou **À la retraite uniquement**.
+   - Seuls les revenus actifs à la retraite viennent réduire automatiquement le capital à puiser dans vos simulations Monte-Carlo.
+3. **3 Paliers d'Indépendance éditables** : suivez en direct vos objectifs concrets (ex. *Loisirs*, *Charges fixes*, *Indépendance complète*) avec **% atteint aujourd'hui**, **projection à la retraite** et **âge / année d'atteinte estimés** (visibles en vue complète sur `/trajectoire` et en vue synthétique sur `/dividendes`).
+4. **Contrôles interactifs & Comparateur + Scénarios favoris** :
+   - Ajustez en temps réel l'apport mensuel, le réinvestissement des dividendes, le revenu souhaité, le profil de rendement (*Prudent*, *Équilibré*, *Dynamique*) et les tests d'imprévu (*Krach -30 %* / *Gros achat*).
+   - Sauvegardez jusqu'à **5 scénarios favoris** sur le serveur pour comparer vos hypothèses d'un clic en plus du comparateur A vs B.
 
 ---
 
