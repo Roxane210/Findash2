@@ -30,6 +30,11 @@ import {
   type RetirementTimelinePreferences,
   type SavedRetirementScenario,
 } from '../src/services/independenceDomain';
+import {
+  DEFAULT_CASH_RECONCILIATION_STATE,
+  cashReconciliationStateSchema,
+  type CashReconciliationState,
+} from '../src/services/cashReconciliationDomain';
 
 export const ENVELOPE_FISCAL_KEYS = [
   'PEA',
@@ -108,6 +113,9 @@ export const appSettingsSchema = z.object({
     .array(savedRetirementScenarioSchema)
     .max(5)
     .default([]),
+  cashReconciliationState: cashReconciliationStateSchema.default({
+    ...DEFAULT_CASH_RECONCILIATION_STATE,
+  }),
   updatedAt: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), 'Horodatage ISO updatedAt invalide.')
@@ -123,6 +131,7 @@ export interface AppSettingsData {
   independenceMilestones: IndependenceMilestone[];
   retirementPreferences: RetirementTimelinePreferences;
   savedRetirementScenarios: SavedRetirementScenario[];
+  cashReconciliationState: CashReconciliationState;
   updatedAt: string;
 }
 
@@ -135,6 +144,7 @@ export interface AppSettingsPatch {
   independenceMilestones?: IndependenceMilestone[];
   retirementPreferences?: Partial<RetirementTimelinePreferences>;
   savedRetirementScenarios?: SavedRetirementScenario[];
+  cashReconciliationState?: Partial<CashReconciliationState>;
   updatedAt?: string;
 }
 
@@ -147,6 +157,10 @@ export const DEFAULT_APP_SETTINGS: AppSettingsData = {
   independenceMilestones: DEFAULT_INDEPENDENCE_MILESTONES.map((item) => ({ ...item })),
   retirementPreferences: { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES },
   savedRetirementScenarios: [],
+  cashReconciliationState: {
+    baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+    acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+  },
   updatedAt: '1970-01-01T00:00:00.000Z',
 };
 
@@ -170,6 +184,10 @@ function cloneDefaultSettings(): AppSettingsData {
     independenceMilestones: DEFAULT_INDEPENDENCE_MILESTONES.map((item) => ({ ...item })),
     retirementPreferences: { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES },
     savedRetirementScenarios: [],
+    cashReconciliationState: {
+      baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+      acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+    },
     updatedAt: DEFAULT_APP_SETTINGS.updatedAt,
   };
 }
@@ -276,6 +294,10 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
     independenceMilestones: validation.data.independenceMilestones.map((item) => ({ ...item })),
     retirementPreferences: { ...validation.data.retirementPreferences },
     savedRetirementScenarios: validation.data.savedRetirementScenarios.map((item) => ({ ...item })),
+    cashReconciliationState: {
+      baselineIsoDate: validation.data.cashReconciliationState.baselineIsoDate,
+      acknowledgedIds: [...validation.data.cashReconciliationState.acknowledgedIds],
+    },
     updatedAt: validation.data.updatedAt,
   };
 }
@@ -332,6 +354,16 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
         patch.savedRetirementScenarios !== undefined
           ? patch.savedRetirementScenarios
           : current.savedRetirementScenarios,
+      cashReconciliationState: {
+        baselineIsoDate:
+          patch.cashReconciliationState?.baselineIsoDate !== undefined
+            ? patch.cashReconciliationState.baselineIsoDate
+            : current.cashReconciliationState.baselineIsoDate,
+        acknowledgedIds:
+          patch.cashReconciliationState?.acknowledgedIds !== undefined
+            ? [...patch.cashReconciliationState.acknowledgedIds]
+            : [...current.cashReconciliationState.acknowledgedIds],
+      },
       updatedAt:
         typeof patch.updatedAt === 'string' && patch.updatedAt.trim().length > 0
           ? patch.updatedAt
@@ -348,6 +380,10 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
       independenceMilestones: validated.independenceMilestones.map((item) => ({ ...item })),
       retirementPreferences: { ...validated.retirementPreferences },
       savedRetirementScenarios: validated.savedRetirementScenarios.map((item) => ({ ...item })),
+      cashReconciliationState: {
+        baselineIsoDate: validated.cashReconciliationState.baselineIsoDate,
+        acknowledgedIds: [...validated.cashReconciliationState.acknowledgedIds],
+      },
       updatedAt: validated.updatedAt,
     };
 

@@ -432,6 +432,14 @@ export function getUpcomingDividends(): UpcomingDividend[] {
 }
 
 // 5. Consolidated Market Summary Bar
+export interface DailyIndexSnapshot {
+  symbol: string;
+  shortName: string;
+  price: number;
+  change: number;
+  changePercent: number;
+}
+
 export interface MarketSummary {
   cac40: CAC40Data;
   crypto: Record<string, CryptoQuote>;
@@ -439,12 +447,17 @@ export interface MarketSummary {
     rate: number;
     changePercent: number;
   };
+  benchmarksDaily?: Record<'CAC40' | 'SP500' | 'MSCI_WORLD', DailyIndexSnapshot>;
   upcomingDividends: UpcomingDividend[];
   updatedAt: string;
 }
 
 export async function getMarketSummary(): Promise<MarketSummary> {
-  const [cac40, crypto] = await Promise.all([getCAC40Data(), getCryptoMarketData()]);
+  const [cac40, crypto, extraQuotes] = await Promise.all([
+    getCAC40Data(),
+    getCryptoMarketData(),
+    getStockQuotes(['^GSPC', 'CW8.PA']).catch(() => ({} as Record<string, StockQuote>)),
+  ]);
 
   // Euro/Dollar rate estimation or calculation from BTC EUR vs USD
   let eurUsdRate = 1.085;
@@ -452,12 +465,38 @@ export async function getMarketSummary(): Promise<MarketSummary> {
     eurUsdRate = Math.round((crypto.BTC.priceUsd / crypto.BTC.priceEur) * 10000) / 10000;
   }
 
+  const sp500Quote = extraQuotes['^GSPC'];
+  const msciWorldQuote = extraQuotes['CW8.PA'];
+
   return {
     cac40,
     crypto,
     eurUsd: {
       rate: eurUsdRate,
       changePercent: 0.12,
+    },
+    benchmarksDaily: {
+      CAC40: {
+        symbol: '^FCHI',
+        shortName: 'CAC 40',
+        price: cac40.price,
+        change: cac40.change,
+        changePercent: cac40.changePercent,
+      },
+      SP500: {
+        symbol: '^GSPC',
+        shortName: 'S&P 500',
+        price: sp500Quote?.price ?? 5950,
+        change: sp500Quote?.change ?? 0,
+        changePercent: sp500Quote?.changePercent ?? 0.35,
+      },
+      MSCI_WORLD: {
+        symbol: 'CW8.PA',
+        shortName: 'MSCI World',
+        price: msciWorldQuote?.price ?? 560,
+        change: msciWorldQuote?.change ?? 0,
+        changePercent: msciWorldQuote?.changePercent ?? 0.28,
+      },
     },
     upcomingDividends: getUpcomingDividends(),
     updatedAt: new Date().toISOString(),

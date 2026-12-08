@@ -24,6 +24,7 @@ import {
   retirementTimelinePreferencesSchema,
   savedRetirementScenarioSchema,
 } from '../src/services/independenceDomain';
+import { cashReconciliationStatePatchSchema } from '../src/services/cashReconciliationDomain';
 import { DEFAULT_GEMINI_MODEL } from './geminiConfigStore';
 
 export {
@@ -337,6 +338,7 @@ export const updateSettingsBodySchema = z
     independenceMilestones: z.array(independenceMilestoneSchema).min(1).max(10).optional(),
     retirementPreferences: retirementTimelinePreferencesPatchSchema.optional(),
     savedRetirementScenarios: z.array(savedRetirementScenarioSchema).max(5).optional(),
+    cashReconciliationState: cashReconciliationStatePatchSchema.optional(),
   })
   .refine(
     (data) =>
@@ -347,7 +349,8 @@ export const updateSettingsBodySchema = z
       data.otherIncomes !== undefined ||
       data.independenceMilestones !== undefined ||
       data.retirementPreferences !== undefined ||
-      data.savedRetirementScenarios !== undefined,
+      data.savedRetirementScenarios !== undefined ||
+      data.cashReconciliationState !== undefined,
     'Au moins un champ de réglage est requis.'
   );
 

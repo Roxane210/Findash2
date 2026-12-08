@@ -52,6 +52,14 @@ export interface UpcomingDividend {
   status: 'Confirmé' | 'Estimé';
 }
 
+export interface DailyIndexSnapshot {
+  symbol: string;
+  shortName: string;
+  price: number;
+  change: number;
+  changePercent: number;
+}
+
 export interface MarketSummary {
   cac40: CAC40Data;
   crypto: Record<string, CryptoQuote>;
@@ -59,6 +67,7 @@ export interface MarketSummary {
     rate: number;
     changePercent: number;
   };
+  benchmarksDaily?: Record<'CAC40' | 'SP500' | 'MSCI_WORLD', DailyIndexSnapshot>;
   upcomingDividends: UpcomingDividend[];
   updatedAt: string;
 }
@@ -113,6 +122,29 @@ const FALLBACK_MARKET_SUMMARY: MarketSummary = {
   eurUsd: {
     rate: 1.086,
     changePercent: 0.08,
+  },
+  benchmarksDaily: {
+    CAC40: {
+      symbol: '^FCHI',
+      shortName: 'CAC 40',
+      price: 7854.2,
+      change: 18.5,
+      changePercent: 0.24,
+    },
+    SP500: {
+      symbol: '^GSPC',
+      shortName: 'S&P 500',
+      price: 5950.4,
+      change: 21.2,
+      changePercent: 0.36,
+    },
+    MSCI_WORLD: {
+      symbol: 'CW8.PA',
+      shortName: 'MSCI World',
+      price: 562.1,
+      change: 1.6,
+      changePercent: 0.29,
+    },
   },
   upcomingDividends: [
     { ticker: 'OR.PA', name: "L'Oréal", exDate: '2026-05-04', payDate: '2026-05-06', amountEur: 6.60, yieldPct: 1.7, frequency: 'Annuel', status: 'Estimé' },

@@ -39,6 +39,12 @@ import {
   type RetirementTimelinePreferences,
   type SavedRetirementScenario,
 } from './independenceDomain';
+import {
+  DEFAULT_CASH_RECONCILIATION_STATE,
+  cashReconciliationStatePatchSchema,
+  cashReconciliationStateSchema,
+  type CashReconciliationState,
+} from './cashReconciliationDomain';
 
 export const PEA_CASH_POCKETS_STORAGE_KEY = 'findash_pea_cash_pockets_v1';
 export const ADVISOR_PREFERENCES_STORAGE_KEY = 'findash_advisor_preferences_v1';
@@ -46,6 +52,7 @@ export const OTHER_INCOMES_STORAGE_KEY = 'findash_other_incomes_v1';
 export const INDEPENDENCE_MILESTONES_STORAGE_KEY = 'findash_independence_milestones_v1';
 export const RETIREMENT_PREFS_STORAGE_KEY = 'findash_retirement_prefs_v1';
 export const SAVED_SCENARIOS_STORAGE_KEY = 'findash_saved_scenarios_v1';
+export const CASH_RECONCILIATION_STORAGE_KEY = 'findash_cash_reconciliation_v1';
 
 export const FISCAL_CONFIG_UPDATED_EVENT = 'findash:fiscal-config-updated';
 export const PEA_CASH_UPDATED_EVENT = 'findash:pea-cash-updated';
@@ -125,6 +132,9 @@ const clientAppSettingsSchema = z.object({
     ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES,
   }),
   savedRetirementScenarios: z.array(savedRetirementScenarioSchema).max(5).default([]),
+  cashReconciliationState: cashReconciliationStateSchema.default({
+    ...DEFAULT_CASH_RECONCILIATION_STATE,
+  }),
   updatedAt: z.string().min(1).default('1970-01-01T00:00:00.000Z'),
 });
 
@@ -145,6 +155,7 @@ export interface AppSettingsData {
   independenceMilestones: IndependenceMilestone[];
   retirementPreferences: RetirementTimelinePreferences;
   savedRetirementScenarios: SavedRetirementScenario[];
+  cashReconciliationState: CashReconciliationState;
   updatedAt: string;
 }
 
@@ -176,6 +187,7 @@ export interface SaveAppSettingsPayload {
   independenceMilestones?: IndependenceMilestone[];
   retirementPreferences?: RetirementTimelinePreferencesPatch;
   savedRetirementScenarios?: SavedRetirementScenario[];
+  cashReconciliationState?: Partial<CashReconciliationState>;
 }
 
 export interface FetchServerSettingsOptions {
@@ -362,6 +374,44 @@ export function saveLocalSavedRetirementScenarios(items: SavedRetirementScenario
   writeJsonToLocalStorage(SAVED_SCENARIOS_STORAGE_KEY, parsed.success ? parsed.data : []);
 }
 
+export function loadLocalCashReconciliationState(): CashReconciliationState {
+  if (!canUseLocalStorage()) {
+    return {
+      baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+      acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+    };
+  }
+  try {
+    const raw = localStorage.getItem(CASH_RECONCILIATION_STORAGE_KEY);
+    if (!raw) {
+      return {
+        baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+        acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+      };
+    }
+    const parsed = cashReconciliationStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success
+      ? parsed.data
+      : {
+          baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+          acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+        };
+  } catch {
+    return {
+      baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+      acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+    };
+  }
+}
+
+export function saveLocalCashReconciliationState(state: CashReconciliationState): void {
+  const parsed = cashReconciliationStateSchema.safeParse(state);
+  writeJsonToLocalStorage(
+    CASH_RECONCILIATION_STORAGE_KEY,
+    parsed.success ? parsed.data : DEFAULT_CASH_RECONCILIATION_STATE
+  );
+}
+
 /**
  * Retourne un instantané synchrone des réglages depuis `localStorage` (affichage immédiat / mode hors-ligne).
  */
@@ -375,6 +425,7 @@ export function getLocalSettingsSnapshot(): AppSettingsData {
     independenceMilestones: loadLocalIndependenceMilestones(),
     retirementPreferences: loadLocalRetirementPreferences(),
     savedRetirementScenarios: loadLocalSavedRetirementScenarios(),
+    cashReconciliationState: loadLocalCashReconciliationState(),
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -462,6 +513,7 @@ function extractSettingsPayload(rawJson: unknown): AppSettingsData | null {
     independenceMilestones: settings.independenceMilestones,
     retirementPreferences: settings.retirementPreferences,
     savedRetirementScenarios: settings.savedRetirementScenarios,
+    cashReconciliationState: settings.cashReconciliationState,
     updatedAt: settings.updatedAt,
   };
 }
@@ -475,6 +527,7 @@ function hydrateAllCachesSilently(settings: AppSettingsData): void {
   saveLocalIndependenceMilestones(settings.independenceMilestones);
   saveLocalRetirementPreferences(settings.retirementPreferences);
   saveLocalSavedRetirementScenarios(settings.savedRetirementScenarios);
+  saveLocalCashReconciliationState(settings.cashReconciliationState);
 }
 
 function hydrateAllCachesWithEvents(
@@ -489,6 +542,7 @@ function hydrateAllCachesWithEvents(
   saveLocalIndependenceMilestones(settings.independenceMilestones);
   saveLocalRetirementPreferences(settings.retirementPreferences);
   saveLocalSavedRetirementScenarios(settings.savedRetirementScenarios);
+  saveLocalCashReconciliationState(settings.cashReconciliationState);
 
   if (options.emitPeaCashEvent) {
     dispatchWindowEvent<PeaCashUpdatedEventDetail>(PEA_CASH_UPDATED_EVENT, {
@@ -594,9 +648,18 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     payload.savedRetirementScenarios !== undefined
       ? z.array(savedRetirementScenarioSchema).max(5).parse(payload.savedRetirementScenarios)
       : previousSnapshot.savedRetirementScenarios;
+  const optimisticCashReconciliation =
+    payload.cashReconciliationState !== undefined
+      ? cashReconciliationStateSchema.parse({
+          ...previousSnapshot.cashReconciliationState,
+          ...cashReconciliationStatePatchSchema.parse(payload.cashReconciliationState),
+        })
+      : previousSnapshot.cashReconciliationState;
 
   const hasPeaOrAdvisorUpdate =
-    payload.peaCashPockets !== undefined || payload.advisorPreferences !== undefined;
+    payload.peaCashPockets !== undefined ||
+    payload.advisorPreferences !== undefined ||
+    payload.cashReconciliationState !== undefined;
 
   const optimisticSnapshot: AppSettingsData = {
     fiscalOverrides: optimisticOverrides,
@@ -607,6 +670,7 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     independenceMilestones: optimisticMilestones,
     retirementPreferences: optimisticRetirementPrefs,
     savedRetirementScenarios: optimisticSavedScenarios,
+    cashReconciliationState: optimisticCashReconciliation,
     updatedAt: new Date().toISOString(),
   };
 
@@ -634,6 +698,13 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
       : {}),
     ...(payload.savedRetirementScenarios !== undefined
       ? { savedRetirementScenarios: optimisticSavedScenarios }
+      : {}),
+    ...(payload.cashReconciliationState !== undefined
+      ? {
+          cashReconciliationState: cashReconciliationStatePatchSchema.parse(
+            payload.cashReconciliationState
+          ),
+        }
       : {}),
   };
 
