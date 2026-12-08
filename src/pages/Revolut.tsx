@@ -70,6 +70,7 @@ import {
 } from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
+import PortfolioDailyPulseCard from '../components/PortfolioDailyPulseCard';
 
 // Static metadata dictionary for Revolut stocks & ETFs
 import { RevolutStockMeta, REVOLUT_METADATA } from '../data/revolutMetadata';
@@ -604,6 +605,25 @@ export default function Revolut() {
 
       {/* Poche Cash Revolut (toujours visible en haut de page) */}
       <EnvelopeCashBanner pocketKey="REVOLUT" stocksTotalEur={summary.totalValuationEur} />
+
+      {/* Pouls du jour (barres % + double jauge vs S&P 500 + impact €) */}
+      <PortfolioDailyPulseCard
+        portfolioLabel="Revolut Actions"
+        defaultBenchmark="SP500"
+        storageKey="findash_daily_pulse_open_revolut_v1"
+        holdings={positions
+          .filter((p) => p.isActive)
+          .map((p) => ({
+            id: p.ticker,
+            ticker: p.ticker,
+            name: p.name,
+            currentValueEur: p.currentValueEur,
+            dayChangePct: p.changeDayPct,
+            dayChangeEur: p.changeDayEur,
+            unitPrice: p.currentPriceEur,
+            weightPct: p.weightPct,
+          }))}
+      />
 
       {/* Collapsible Diagnostic & PRU CMP Audit Panel */}
       {showDiagnostic && diagnostic && (

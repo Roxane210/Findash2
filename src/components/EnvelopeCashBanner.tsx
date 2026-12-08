@@ -10,6 +10,7 @@ import {
   type PeaCashPocketKey,
 } from '../services/peaCashDomain';
 import { saveServerSettings, SettingsValidationError } from '../services/settingsClient';
+import CashDriftRadarCard from './CashDriftRadarCard';
 
 export type EnvelopeCashBannerProps =
   | {
@@ -328,22 +329,29 @@ export const EnvelopeCashBanner = memo<EnvelopeCashBannerProps>(function Envelop
   if (props.mode === 'children') {
     const showCassio = !props.scope || props.scope === 'compare' || props.scope === 'cassio';
     const showOrphee = !props.scope || props.scope === 'compare' || props.scope === 'orphee';
+    const childKeys: PeaCashPocketKey[] = [
+      ...(showCassio ? (['PEA_CASSIO'] as const) : []),
+      ...(showOrphee ? (['PEA_ORPHEE'] as const) : []),
+    ];
     return (
-      <div className={`grid grid-cols-1 ${showCassio && showOrphee ? 'lg:grid-cols-2' : ''} gap-4 ${props.className ?? ''}`}>
-        {showCassio && (
-          <SinglePocketCard
-            pocketKey="PEA_CASSIO"
-            stocksTotalEur={props.cassioStocksEur}
-            currentCashEur={totals.peaCashPockets.PEA_CASSIO}
-          />
-        )}
-        {showOrphee && (
-          <SinglePocketCard
-            pocketKey="PEA_ORPHEE"
-            stocksTotalEur={props.orpheeStocksEur}
-            currentCashEur={totals.peaCashPockets.PEA_ORPHEE}
-          />
-        )}
+      <div className={props.className}>
+        <div className={`grid grid-cols-1 ${showCassio && showOrphee ? 'lg:grid-cols-2' : ''} gap-4`}>
+          {showCassio && (
+            <SinglePocketCard
+              pocketKey="PEA_CASSIO"
+              stocksTotalEur={props.cassioStocksEur}
+              currentCashEur={totals.peaCashPockets.PEA_CASSIO}
+            />
+          )}
+          {showOrphee && (
+            <SinglePocketCard
+              pocketKey="PEA_ORPHEE"
+              stocksTotalEur={props.orpheeStocksEur}
+              currentCashEur={totals.peaCashPockets.PEA_ORPHEE}
+            />
+          )}
+        </div>
+        <CashDriftRadarCard scope="pocket" pocketKeys={childKeys} className="mt-3" />
       </div>
     );
   }
@@ -439,6 +447,7 @@ export const EnvelopeCashBanner = memo<EnvelopeCashBannerProps>(function Envelop
             currentCashEur={totals.peaCashPockets[quickEditPocket] ?? 0}
           />
         )}
+        <CashDriftRadarCard scope="pocket" pocketKeys={visibleKeys} />
       </div>
     );
   }
@@ -454,6 +463,7 @@ export const EnvelopeCashBanner = memo<EnvelopeCashBannerProps>(function Envelop
         }
         currentCashEur={totals.peaCashPockets[props.pocketKey] ?? 0}
       />
+      <CashDriftRadarCard scope="pocket" pocketKey={props.pocketKey} className="mt-3" />
     </div>
   );
 });

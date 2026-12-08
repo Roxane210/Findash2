@@ -33,6 +33,11 @@ import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import TaxLossHarvestingCard from '../components/TaxLossHarvestingCard';
 import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
+import PortfolioDailyPulseCard from '../components/PortfolioDailyPulseCard';
+import {
+  deriveDayChangeEurFromPct,
+  resolveHoldingDailyMetrics,
+} from '../services/dailyPulseDomain';
 import AssetDetailDrawer, {
   AssetDetailDrawerData,
   AssetTransactionItem,
@@ -49,6 +54,8 @@ interface BrokerHoldingSlice {
   shares: number;
   valueEur: number;
   investedEur: number;
+  dayChangeEur?: number;
+  dayChangePct?: number;
   valueOriginalCurrency?: number;
   currency: 'EUR' | 'USD';
 }
@@ -65,6 +72,8 @@ interface ConsolidatedHolding {
   totalShares: number;
   totalValueEur: number;
   totalInvestedEur: number;
+  dayChangeEur: number;
+  dayChangePct: number;
   latentGainEur: number;
   latentGainPct: number;
   weightPct: number;
@@ -159,6 +168,11 @@ export default function ActionsConsolidees() {
                 : typeof gainCol === 'number'
                 ? val - gainCol
                 : val;
+            const peaDay = resolveHoldingDailyMetrics(
+              val,
+              Number(parseNumericString(r['Chgt_day'] ?? r['Variation Jour']) || 0),
+              Number(parseNumericString(r['Chgt_pct'] ?? r['Variation %']) || 0)
+            );
             collected.push({
               envelope: 'PEA Principal',
               regime: 'PEA',
@@ -168,6 +182,8 @@ export default function ActionsConsolidees() {
               shares,
               valueEur: val,
               investedEur: invested,
+              dayChangeEur: peaDay.dayChangeEur,
+              dayChangePct: peaDay.dayChangePct,
               currency: 'EUR',
             });
           }
@@ -187,6 +203,11 @@ export default function ActionsConsolidees() {
           if (shares > 0.0001 && val > 0 && nom && !nom.toLowerCase().includes('chargement')) {
             const isPme = compte.includes('pme') || compte.includes('pea pme');
             const invested = totalCostCol > 0 ? totalCostCol : pru > 0 ? shares * pru : val;
+            const ctoDay = resolveHoldingDailyMetrics(
+              val,
+              Number(parseNumericString(r['Changement total jour'] ?? r['Chgt_day'] ?? r['Variation Jour']) || 0),
+              Number(parseNumericString(r['pourcentage Changement Day'] ?? r['Chgt_pct'] ?? r['Variation %']) || 0)
+            );
             collected.push({
               envelope: isPme ? 'PEA-PME' : 'CTO',
               regime: isPme ? 'PEA' : 'CTO_PFU',
@@ -196,6 +217,8 @@ export default function ActionsConsolidees() {
               shares,
               valueEur: val,
               investedEur: invested,
+              dayChangeEur: ctoDay.dayChangeEur,
+              dayChangePct: ctoDay.dayChangePct,
               currency: 'EUR',
             });
           }
@@ -232,6 +255,8 @@ export default function ActionsConsolidees() {
             shares: pos.shares,
             valueEur: pos.currentValueEur,
             investedEur: pos.initialCostEur > 0 ? pos.initialCostEur : pos.currentValueEur,
+            dayChangeEur: pos.changeDayEur,
+            dayChangePct: pos.changeDayPct,
             valueOriginalCurrency: valueOrig,
             currency: pos.currency,
           });
@@ -250,6 +275,8 @@ export default function ActionsConsolidees() {
               shares: pos.shares,
               valueEur: pos.totalValue,
               investedEur: pos.totalInvested,
+              dayChangeEur: deriveDayChangeEurFromPct(pos.totalValue, pos.dayChangePercent),
+              dayChangePct: pos.dayChangePercent,
               currency: 'EUR',
             });
           });
@@ -433,6 +460,8 @@ export default function ActionsConsolidees() {
           totalShares: 0,
           totalValueEur: 0,
           totalInvestedEur: 0,
+          dayChangeEur: 0,
+          dayChangePct: 0,
           latentGainEur: 0,
           latentGainPct: 0,
           weightPct: 0,
@@ -444,13 +473,22 @@ export default function ActionsConsolidees() {
       existing.totalShares += slice.shares;
       existing.totalValueEur += slice.valueEur;
       existing.totalInvestedEur += slice.investedEur;
+      existing.dayChangeEur += slice.dayChangeEur ?? 0;
       existing.slices.push(slice);
     });
 
     const list = Array.from(map.values()).map((item) => {
       const gain = item.totalValueEur - item.totalInvestedEur;
+      const prevVal = item.totalValueEur - item.dayChangeEur;
+      const resolved = resolveHoldingDailyMetrics(
+        item.totalValueEur,
+        item.dayChangeEur,
+        prevVal > 0 ? (item.dayChangeEur / prevVal) * 100 : 0
+      );
       return {
         ...item,
+        dayChangeEur: resolved.dayChangeEur,
+        dayChangePct: resolved.dayChangePct,
         latentGainEur: gain,
         latentGainPct: item.totalInvestedEur > 0 ? (gain / item.totalInvestedEur) * 100 : 0,
         weightPct: sumGross > 0 ? (item.totalValueEur / sumGross) * 100 : 0,
@@ -657,6 +695,25 @@ export default function ActionsConsolidees() {
 
       {/* Synthèse des Poches Cash Actions & ETF (toujours visible en haut de page) */}
       <EnvelopeCashBanner mode="consolidated" includeSpousePea={includeSpousePea} />
+
+      {/* Pouls du jour consolidé (barres % + double jauge vs MSCI World / S&P 500 / CAC 40) */}
+      <PortfolioDailyPulseCard
+        portfolioLabel={
+          includeSpousePea ? 'Toutes Actions & ETF (Foyer)' : 'Toutes Actions & ETF (Perso)'
+        }
+        defaultBenchmark="MSCI_WORLD"
+        allowBenchmarkSwitch={true}
+        storageKey="findash_daily_pulse_open_consolidated_v1"
+        holdings={consolidatedList.map((item) => ({
+          id: item.canonicalKey,
+          ticker: item.ticker,
+          name: item.name,
+          currentValueEur: item.totalValueEur,
+          dayChangePct: item.dayChangePct,
+          dayChangeEur: item.dayChangeEur,
+          weightPct: item.weightPct,
+        }))}
+      />
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

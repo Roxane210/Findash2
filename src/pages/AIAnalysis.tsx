@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { PeaCashPocketsForm } from '../components/PeaCashPocketsForm';
+import CashDriftRadarCard from '../components/CashDriftRadarCard';
 import {
   AdvisorProposalCards,
   type AdvisorRefineHistoryEntry,
@@ -1014,6 +1015,9 @@ ${analysis.recommendations
           sheetReconciledPeaFranceCash={totals.peaFranceCash}
           peaFranceBlockedSurplus={totals.peaFranceBlockedSurplus}
         />
+
+        {/* 1b. Radar Option 3 d'écart Google Sheets ↔ Poches Cash */}
+        <CashDriftRadarCard scope="global" />
 
         {/* 2. 5 Cartes de capacité auto-pré-remplies */}
         <section

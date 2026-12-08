@@ -19,6 +19,8 @@ import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import FiscalPEACard from '../components/FiscalPEACard';
 import AssetDetailDrawer from '../components/AssetDetailDrawer';
 import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
+import PortfolioDailyPulseCard from '../components/PortfolioDailyPulseCard';
+import { deriveDayChangeEurFromPct } from '../services/dailyPulseDomain';
 
 export default function PEAFrance() {
   const { isPrivate, taxMode } = usePrivacy();
@@ -148,6 +150,23 @@ export default function PEAFrance() {
         pocketKey="PEA_FRANCE"
         stocksTotalEur={portfolio.stocksLiveTotal}
         sheetReconciledCash={portfolio.estimatedCash}
+      />
+
+      {/* Pouls du jour (barres % + double jauge vs CAC 40 + impact €) */}
+      <PortfolioDailyPulseCard
+        portfolioLabel="PEA France (Épouse)"
+        defaultBenchmark="CAC40"
+        storageKey="findash_daily_pulse_open_pea_france_v1"
+        holdings={portfolio.positions.map((pos) => ({
+          id: pos.id,
+          ticker: pos.ticker,
+          name: pos.name,
+          currentValueEur: pos.totalValue,
+          dayChangePct: pos.dayChangePercent,
+          dayChangeEur: deriveDayChangeEurFromPct(pos.totalValue, pos.dayChangePercent),
+          unitPrice: pos.currentPrice,
+          weightPct: pos.weightPercent,
+        }))}
       />
 
       {/* 4 KPI Cards */}

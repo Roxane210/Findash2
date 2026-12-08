@@ -28,6 +28,7 @@ import {
   computePeaCashAccounting,
   peaCashPocketsSchema,
   type AdvisorPreferences,
+  type PeaCashPocketKey,
   type PeaCashPocketsMap,
 } from '../services/peaCashDomain';
 import {
@@ -36,11 +37,13 @@ import {
   SETTINGS_UPDATED_EVENT,
   fetchServerSettings,
   loadLocalAdvisorPreferences,
+  loadLocalCashReconciliationState,
   loadLocalIndependenceMilestones,
   loadLocalOtherIncomes,
   loadLocalPeaCashPockets,
   loadLocalRetirementPreferences,
   loadLocalSavedRetirementScenarios,
+  saveServerSettings,
 } from '../services/settingsClient';
 import {
   DEFAULT_INDEPENDENCE_MILESTONES,
@@ -51,6 +54,17 @@ import {
   type RetirementTimelinePreferences,
   type SavedRetirementScenario,
 } from '../services/independenceDomain';
+import {
+  DEFAULT_CASH_RECONCILIATION_STATE,
+  computeCashPocketAfterMovement,
+  computeLookbackIsoDate,
+  detectPendingCashDrifts,
+  extractCashMovementsFromJournals,
+  formatLocalDateIso,
+  mergeAcknowledgedDriftIds,
+  type CashDriftMovement,
+  type CashReconciliationState,
+} from '../services/cashReconciliationDomain';
 
 const PORTFOLIO_TOTALS_CACHE_KEY = 'findash_portfolio_totals_v3';
 
@@ -106,6 +120,10 @@ export interface PortfolioTotals {
   independenceMilestones: IndependenceMilestone[];
   retirementPreferences: RetirementTimelinePreferences;
   savedRetirementScenarios: SavedRetirementScenario[];
+  cashReconciliationState: CashReconciliationState;
+  pendingHouseholdDrifts: ReadonlyArray<CashDriftMovement>;
+  pendingChildrenDrifts: ReadonlyArray<CashDriftMovement>;
+  effectiveDriftBaselineIsoDate: string;
   cryptoTotal: number;
   cryptoLatentGain: number;
   crowdfundingTotal: number;
@@ -124,6 +142,10 @@ export interface PortfolioTotals {
   refresh: () => Promise<void>;
   refreshPeaCash: () => Promise<void>;
   forceSyncAll: () => Promise<void>;
+  applyCashDrift: (movement: CashDriftMovement) => Promise<void>;
+  dismissCashDrift: (movementId: string) => Promise<void>;
+  dismissAllDriftsForPocket: (pocketKey: PeaCashPocketKey) => Promise<void>;
+  scanLast30DaysDrifts: () => Promise<void>;
 }
 
 const currentCalYear = new Date().getFullYear();
@@ -188,6 +210,13 @@ const zeroTotals: PortfolioTotals = {
   independenceMilestones: DEFAULT_INDEPENDENCE_MILESTONES.map((i) => ({ ...i })),
   retirementPreferences: { ...DEFAULT_RETIREMENT_TIMELINE_PREFERENCES },
   savedRetirementScenarios: [],
+  cashReconciliationState: {
+    baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
+    acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
+  },
+  pendingHouseholdDrifts: [],
+  pendingChildrenDrifts: [],
+  effectiveDriftBaselineIsoDate: '',
   cryptoTotal: 0,
   cryptoLatentGain: 0,
   crowdfundingTotal: 0,
@@ -206,6 +235,10 @@ const zeroTotals: PortfolioTotals = {
   refresh: async () => {},
   refreshPeaCash: async () => {},
   forceSyncAll: async () => {},
+  applyCashDrift: async () => {},
+  dismissCashDrift: async () => {},
+  dismissAllDriftsForPocket: async () => {},
+  scanLast30DaysDrifts: async () => {},
 };
 
 function readInitialCachedTotals(): PortfolioTotals {
@@ -218,6 +251,7 @@ function readInitialCachedTotals(): PortfolioTotals {
   const localMilestones = loadLocalIndependenceMilestones();
   const localRetirementPrefs = loadLocalRetirementPreferences();
   const localSavedScenarios = loadLocalSavedRetirementScenarios();
+  const localReconciliation = loadLocalCashReconciliationState();
 
   try {
     const raw = localStorage.getItem(PORTFOLIO_TOTALS_CACHE_KEY);
@@ -248,6 +282,7 @@ function readInitialCachedTotals(): PortfolioTotals {
         independenceMilestones: localMilestones,
         retirementPreferences: localRetirementPrefs,
         savedRetirementScenarios: localSavedScenarios,
+        cashReconciliationState: localReconciliation,
       };
     }
     const parsed: unknown = JSON.parse(raw);
@@ -319,6 +354,7 @@ function readInitialCachedTotals(): PortfolioTotals {
       independenceMilestones: localMilestones,
       retirementPreferences: localRetirementPrefs,
       savedRetirementScenarios: localSavedScenarios,
+      cashReconciliationState: localReconciliation,
       trailing12MonthsDividends: Number.isFinite(rawTrailing12m) ? Math.max(0, rawTrailing12m) : 0,
       lastSyncedAt:
         typeof record.lastSyncedAt === 'string'
@@ -419,6 +455,9 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
               'Crowdfunding',
               'Actions PEA',
               'Actions_CTO_PEA_PME',
+              'PEA_France',
+              'PEA_Cassio',
+              'PEA_Orphee',
             ],
             force
           ),
@@ -437,6 +476,9 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       const cfData = batchSheets['Crowdfunding'] || [];
       const peaDivs = batchSheets['Actions PEA'] || [];
       const ctoPmeDivs = batchSheets['Actions_CTO_PEA_PME'] || [];
+      const peaFranceRows = batchSheets['PEA_France'] || [];
+      const peaCassioRows = batchSheets['PEA_Cassio'] || [];
+      const peaOrpheeRows = batchSheets['PEA_Orphee'] || [];
 
       const searchItems: GlobalSearchItem[] = [...STATIC_NAV_SEARCH_ITEMS];
 
@@ -855,6 +897,18 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         serverSettings?.retirementPreferences ?? loadLocalRetirementPreferences();
       const activeSavedScenarios =
         serverSettings?.savedRetirementScenarios ?? loadLocalSavedRetirementScenarios();
+      const activeReconciliationState =
+        serverSettings?.cashReconciliationState ?? loadLocalCashReconciliationState();
+
+      const extractedMovements = extractCashMovementsFromJournals({
+        actionsPeaRows: peaDivs,
+        actionsCtoPmeRows: ctoPmeDivs,
+        revolutRows: revolutData,
+        peaFranceRows,
+        peaCassioRows,
+        peaOrpheeRows,
+      });
+      const driftResult = detectPendingCashDrifts(extractedMovements, activeReconciliationState);
 
       const hasLiveData = baseOverviewTotal > 0 || peaTotal > 0 || ctoTotal > 0 || revolutTotal > 0;
       if (!hasLiveData) {
@@ -889,6 +943,10 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             independenceMilestones: activeMilestones,
             retirementPreferences: activeRetirementPrefs,
             savedRetirementScenarios: activeSavedScenarios,
+            cashReconciliationState: activeReconciliationState,
+            pendingHouseholdDrifts: driftResult.householdDrifts,
+            pendingChildrenDrifts: driftResult.childrenDrifts,
+            effectiveDriftBaselineIsoDate: driftResult.effectiveBaselineIsoDate,
             isUsingCachedFallback: prev.overviewTotal > 0,
             isLoading: false,
           };
@@ -1002,6 +1060,10 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
         independenceMilestones: activeMilestones,
         retirementPreferences: activeRetirementPrefs,
         savedRetirementScenarios: activeSavedScenarios,
+        cashReconciliationState: activeReconciliationState,
+        pendingHouseholdDrifts: driftResult.householdDrifts,
+        pendingChildrenDrifts: driftResult.childrenDrifts,
+        effectiveDriftBaselineIsoDate: driftResult.effectiveBaselineIsoDate,
         cryptoTotal,
         cryptoLatentGain,
         crowdfundingTotal,
@@ -1074,6 +1136,74 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     [calculateTotals]
   );
 
+  const applyCashDrift = useCallback(
+    async (movement: CashDriftMovement) => {
+      const currentCash = totals.peaCashPockets[movement.pocketKey] ?? 0;
+      const nextCash = computeCashPocketAfterMovement(currentCash, movement);
+      const baseDate = totals.cashReconciliationState.baselineIsoDate || formatLocalDateIso();
+      const nextAck = mergeAcknowledgedDriftIds(
+        totals.cashReconciliationState.acknowledgedIds,
+        [movement.id]
+      );
+      await saveServerSettings({
+        peaCashPockets: { [movement.pocketKey]: nextCash },
+        cashReconciliationState: {
+          baselineIsoDate: baseDate,
+          acknowledgedIds: nextAck,
+        },
+      });
+    },
+    [totals.peaCashPockets, totals.cashReconciliationState]
+  );
+
+  const dismissCashDrift = useCallback(
+    async (movementId: string) => {
+      const baseDate = totals.cashReconciliationState.baselineIsoDate || formatLocalDateIso();
+      const nextAck = mergeAcknowledgedDriftIds(
+        totals.cashReconciliationState.acknowledgedIds,
+        [movementId]
+      );
+      await saveServerSettings({
+        cashReconciliationState: {
+          baselineIsoDate: baseDate,
+          acknowledgedIds: nextAck,
+        },
+      });
+    },
+    [totals.cashReconciliationState]
+  );
+
+  const dismissAllDriftsForPocket = useCallback(
+    async (pocketKey: PeaCashPocketKey) => {
+      const baseDate = totals.cashReconciliationState.baselineIsoDate || formatLocalDateIso();
+      const targetIds = [...totals.pendingHouseholdDrifts, ...totals.pendingChildrenDrifts]
+        .filter((d) => d.pocketKey === pocketKey)
+        .map((d) => d.id);
+      if (targetIds.length === 0) return;
+      const nextAck = mergeAcknowledgedDriftIds(
+        totals.cashReconciliationState.acknowledgedIds,
+        targetIds
+      );
+      await saveServerSettings({
+        cashReconciliationState: {
+          baselineIsoDate: baseDate,
+          acknowledgedIds: nextAck,
+        },
+      });
+    },
+    [totals.cashReconciliationState, totals.pendingHouseholdDrifts, totals.pendingChildrenDrifts]
+  );
+
+  const scanLast30DaysDrifts = useCallback(async () => {
+    const lookbackDate = computeLookbackIsoDate(30);
+    await saveServerSettings({
+      cashReconciliationState: {
+        baselineIsoDate: lookbackDate,
+        acknowledgedIds: [...totals.cashReconciliationState.acknowledgedIds],
+      },
+    });
+  }, [totals.cashReconciliationState.acknowledgedIds]);
+
   const contextValue = useMemo<PortfolioTotals>(
     () => ({
       ...totals,
@@ -1082,8 +1212,23 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
       refresh,
       refreshPeaCash,
       forceSyncAll,
+      applyCashDrift,
+      dismissCashDrift,
+      dismissAllDriftsForPocket,
+      scanLast30DaysDrifts,
     }),
-    [totals, isSyncing, syncVersion, refresh, refreshPeaCash, forceSyncAll]
+    [
+      totals,
+      isSyncing,
+      syncVersion,
+      refresh,
+      refreshPeaCash,
+      forceSyncAll,
+      applyCashDrift,
+      dismissCashDrift,
+      dismissAllDriftsForPocket,
+      scanLast30DaysDrifts,
+    ]
   );
 
   return (

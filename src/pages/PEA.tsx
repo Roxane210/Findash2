@@ -49,6 +49,8 @@ import { computeNetFiscalMetrics, calculateXIRR, CashflowEntry } from '../servic
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import Sparkline, { generateSparklinePoints } from '../components/Sparkline';
 import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
+import PortfolioDailyPulseCard from '../components/PortfolioDailyPulseCard';
+import { resolveHoldingDailyMetrics } from '../services/dailyPulseDomain';
 
 export interface PEAPosition {
   name: string;
@@ -151,11 +153,11 @@ export default function PEA() {
           const dividends = typeof rawDividends === 'number' ? rawDividends : Number(rawDividends) || 0;
 
           // Daily Change
-          const rawChgtDay = item['Chgt_day'] ?? item['Variation Jour'];
-          const changeDayEur = typeof rawChgtDay === 'number' ? rawChgtDay : Number(rawChgtDay) || 0;
+          const parsedChgtDay = parseNumberOrZero(item['Chgt_day'] ?? item['Variation Jour']);
+          const parsedChgtPct = parseNumberOrZero(item['Chgt_pct'] ?? item['Variation %']);
 
-          const rawChgtPct = item['Chgt_pct'] ?? item['Variation %'];
-          const changeDayPct = typeof rawChgtPct === 'number' ? rawChgtPct : Number(rawChgtPct) || 0;
+          const { dayChangeEur: changeDayEur, dayChangePct: changeDayPct } =
+            resolveHoldingDailyMetrics(currentValue, parsedChgtDay, parsedChgtPct);
 
           // Gains
           const capitalGain = currentValue - initialCost;
@@ -482,6 +484,25 @@ export default function PEA() {
 
       {/* Poche Cash PEA Principal (toujours visible en haut de page) */}
       <EnvelopeCashBanner pocketKey="PEA" stocksTotalEur={summary.totalValuation} />
+
+      {/* Pouls du jour (barres % + double jauge vs CAC 40 + impact €) */}
+      <PortfolioDailyPulseCard
+        portfolioLabel="PEA Principal"
+        defaultBenchmark="CAC40"
+        storageKey="findash_daily_pulse_open_pea_v1"
+        holdings={data
+          .filter((p) => p.isActive)
+          .map((p, idx) => ({
+            id: p.ticker || `${p.name}-${idx}`,
+            ticker: p.ticker,
+            name: p.name,
+            currentValueEur: p.currentValue,
+            dayChangePct: p.changeDayPct,
+            dayChangeEur: p.changeDayEur,
+            unitPrice: p.unitPrice,
+            weightPct: p.weightPct,
+          }))}
+      />
 
       {/* 2. Top Metric Cards (KPI Summary) */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

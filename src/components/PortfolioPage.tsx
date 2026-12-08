@@ -57,6 +57,8 @@ import {
 import { DashboardPageSkeleton } from './ui/Skeleton';
 import Sparkline, { generateSparklinePoints } from './Sparkline';
 import EnvelopeCashBanner from './EnvelopeCashBanner';
+import PortfolioDailyPulseCard from './PortfolioDailyPulseCard';
+import { resolveHoldingDailyMetrics } from '../services/dailyPulseDomain';
 
 export interface PositionData {
   name: string;
@@ -293,10 +295,18 @@ export default function PortfolioPage({
 
           // Day change
           const rawChgtDay = item['Changement total jour'] ?? item['Chgt_day'] ?? item['Variation Jour'];
-          const changeDayEur = parseNumberOrZero(rawChgtDay);
+          const parsedChgtDay = parseNumberOrZero(rawChgtDay);
 
           const rawChgtPct = item['pourcentage Changement Day'] ?? item['Chgt_pct'] ?? item['Variation %'];
-          const changeDayPct = parseNumberOrZero(rawChgtPct);
+          const parsedChgtPct = parseNumberOrZero(rawChgtPct);
+
+          const resolvedDay = resolveHoldingDailyMetrics(
+            currentValue,
+            liveQuote && shares > 0 ? liveQuote.change * shares : parsedChgtDay,
+            liveQuote ? liveQuote.changePercent : parsedChgtPct
+          );
+          const changeDayEur = resolvedDay.dayChangeEur;
+          const changeDayPct = resolvedDay.dayChangePct;
 
           // Gains
           const capitalGain = currentValue - initialCost;
@@ -647,6 +657,25 @@ export default function PortfolioPage({
       {cashPocketKey && (
         <EnvelopeCashBanner pocketKey={cashPocketKey} stocksTotalEur={summary.totalValuation} />
       )}
+
+      {/* Pouls du jour (barres % + double jauge vs CAC 40 / MSCI World + impact €) */}
+      <PortfolioDailyPulseCard
+        portfolioLabel={title}
+        defaultBenchmark={cashPocketKey === 'CTO' ? 'MSCI_WORLD' : 'CAC40'}
+        storageKey={`findash_daily_pulse_open_${compteFilter === 'Ordinaire' ? 'cto' : 'peapme'}_v1`}
+        holdings={data
+          .filter((p) => p.isActive)
+          .map((p, idx) => ({
+            id: p.ticker || `${p.name}-${idx}`,
+            ticker: p.ticker,
+            name: p.name,
+            currentValueEur: p.currentValue,
+            dayChangePct: p.changeDayPct,
+            dayChangeEur: p.changeDayEur,
+            unitPrice: p.unitPrice,
+            weightPct: p.weightPct,
+          }))}
+      />
 
       {/* 2. Top Summary KPI Cards */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

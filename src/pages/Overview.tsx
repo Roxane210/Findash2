@@ -43,6 +43,7 @@ import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
 import { SmartAlertsBar } from '../components/SmartAlertsBar';
 import { BilanVivantTable } from '../components/BilanVivantTable';
 import MonthlyRoutineBanner from '../components/MonthlyRoutineBanner';
+import CashDriftRadarCard from '../components/CashDriftRadarCard';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -1269,6 +1270,11 @@ export default function Overview() {
       {/* Agent Briefing Mensuel du 5 du Mois & Routine en 3 clics */}
       <motion.div variants={itemVariants}>
         <MonthlyRoutineBanner onOpenSnapshotModal={() => setIsSnapshotOpen(true)} />
+      </motion.div>
+
+      {/* Option 3 : Radar d'écart Google Sheets ↔ Poches Cash */}
+      <motion.div variants={itemVariants}>
+        <CashDriftRadarCard scope="global" />
       </motion.div>
 
       {/* ====================================================================

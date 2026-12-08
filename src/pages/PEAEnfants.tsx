@@ -21,6 +21,8 @@ import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
+import PortfolioDailyPulseCard from '../components/PortfolioDailyPulseCard';
+import { deriveDayChangeEurFromPct } from '../services/dailyPulseDomain';
 
 type ActiveScope = 'compare' | 'cassio' | 'orphee';
 
@@ -275,6 +277,29 @@ export default function PEAEnfants() {
         cassioStocksEur={cassio?.stocksLiveTotal ?? 0}
         orpheeStocksEur={orphee?.stocksLiveTotal ?? 0}
         scope={scope}
+      />
+
+      {/* Pouls du jour PEA Enfants (barres % + double jauge vs CAC 40 + impact €) */}
+      <PortfolioDailyPulseCard
+        portfolioLabel={
+          scope === 'cassio'
+            ? 'PEA Cassio'
+            : scope === 'orphee'
+            ? 'PEA Orphée'
+            : 'PEA Enfants (Cassio & Orphée)'
+        }
+        defaultBenchmark="CAC40"
+        storageKey="findash_daily_pulse_open_children_v1"
+        holdings={combinedRows.map((row) => ({
+          id: `${row.childName}-${row.id}`,
+          ticker: row.ticker,
+          name: scope === 'compare' ? `${row.name} (${row.childName})` : row.name,
+          currentValueEur: row.totalValue,
+          dayChangePct: row.dayChangePercent,
+          dayChangeEur: deriveDayChangeEurFromPct(row.totalValue, row.dayChangePercent),
+          unitPrice: row.currentPrice,
+          weightPct: row.weightPercent,
+        }))}
       />
 
       {/* Summary Cards */}
