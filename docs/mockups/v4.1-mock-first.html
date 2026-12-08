@@ -1,0 +1,2296 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>FinDash v4.1 — Maquette Interactive Mock-First</title>
+  <style>
+    /* =====================================================================
+       FinDash DESIGN.md Tokens + Google Chrome modern-web-guidance
+       ===================================================================== */
+    @property --value {
+      syntax: '<number>';
+      inherits: true;
+      initial-value: 0;
+    }
+
+    :root {
+      color-scheme: dark;
+      --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --accent-light: #059669;
+      --accent-dark: #10b981;
+      --accent: var(--accent-dark);
+
+      --bg-canvas: #09090b;
+      --bg-surface: #18181b;
+      --bg-subtle: #27272a;
+      --bg-elevated: #202024;
+      --border: rgb(255 255 255 / 0.10);
+      --border-strong: rgb(255 255 255 / 0.18);
+      --divider: rgb(255 255 255 / 0.06);
+
+      --text-primary: #f4f4f5;
+      --text-secondary: #d4d4d8;
+      --text-muted: #a1a1aa;
+
+      --gain: #34d399;
+      --loss: #fb7185;
+      --warning: #fbbf24;
+      --info: #60a5fa;
+      --violet: #a78bfa;
+      --teal: #2dd4bf;
+
+      --ring-track: #27272a;
+      --shadow-card: 0 1px 2px rgb(0 0 0 / 0.35), 0 8px 24px rgb(0 0 0 / 0.25);
+
+      accent-color: var(--accent);
+      scrollbar-color: #52525b #18181b;
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --accent: var(--accent-light);
+      --bg-canvas: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-subtle: #e2e8f0;
+      --bg-elevated: #f1f5f9;
+      --border: rgb(15 23 42 / 0.12);
+      --border-strong: rgb(15 23 42 / 0.22);
+      --divider: rgb(15 23 42 / 0.08);
+
+      --text-primary: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #475569;
+
+      --gain: #047857;
+      --loss: #be123c;
+      --warning: #b45309;
+      --info: #1d4ed8;
+      --violet: #6d28d9;
+      --teal: #0f766e;
+
+      --ring-track: #e2e8f0;
+      --shadow-card: 0 1px 3px rgb(15 23 42 / 0.08), 0 8px 20px rgb(15 23 42 / 0.05);
+      scrollbar-color: #94a3b8 #f1f5f9;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100dvh;
+      transition: background-color 0.25s ease, color 0.25s ease;
+    }
+
+    h1, h2, h3, h4 {
+      margin: 0;
+      text-wrap: balance;
+      letter-spacing: -0.02em;
+    }
+
+    p {
+      margin: 0;
+      text-wrap: pretty;
+    }
+
+    .mono, .tabular {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    :where(a[href], button, input, select, summary, [tabindex="0"]):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* =====================================================================
+       Layout & Top Shell
+       ===================================================================== */
+    .app-shell {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 16px 20px 64px;
+    }
+
+    .mockup-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      border-radius: 12px;
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+      background: color-mix(in srgb, var(--accent) 10%, var(--bg-surface));
+      font-size: 13px;
+    }
+
+    .mockup-banner strong {
+      color: var(--accent);
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 18px;
+      border-radius: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-card);
+      margin-bottom: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), #047857);
+      color: #09090b;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 16px;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .toolbar-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .segmented {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .segmented button, .pill-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      min-height: 36px;
+      transition: background-color 0.18s ease, color 0.18s ease, transform 0.12s ease;
+    }
+
+    .segmented button[aria-pressed="true"],
+    .pill-btn.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
+    }
+
+    .pill-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+    }
+
+    .pill-btn:hover, .segmented button:hover {
+      color: var(--text-primary);
+    }
+
+    .pill-btn:active {
+      transform: translateY(1px);
+    }
+
+    /* Main Tabs Navigation */
+    .main-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .main-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 16px;
+      min-height: 44px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease, translate 0.15s ease;
+    }
+
+    .main-tab[aria-selected="true"] {
+      background: color-mix(in srgb, var(--accent) 14%, var(--bg-surface));
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+      color: var(--text-primary);
+    }
+
+    .tab-badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+    }
+
+    .main-tab[aria-selected="true"] .tab-badge {
+      background: var(--accent);
+      color: #09090b;
+    }
+
+    /* =====================================================================
+       Cards, Badges & Entry/Exit Animations (modern-web-guidance)
+       ===================================================================== */
+    .panel {
+      display: block;
+      opacity: 1;
+      translate: 0;
+      transition: display, opacity 0.28s ease-out, translate 0.28s ease-out;
+      transition-behavior: allow-discrete;
+    }
+
+    @starting-style {
+      .panel {
+        opacity: 0;
+        translate: 0 10px;
+      }
+    }
+
+    .panel:where([hidden], [data-closing]) {
+      opacity: 0;
+      translate: 0 10px;
+    }
+
+    .panel[hidden] {
+      display: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .panel, .panel:where([hidden], [data-closing]) {
+        translate: none;
+        transition-duration: 0.08s;
+      }
+      @starting-style {
+        .panel {
+          translate: none;
+        }
+      }
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .card-hero {
+      background: linear-gradient(135deg, var(--bg-surface) 0%, var(--bg-canvas) 65%, color-mix(in srgb, var(--accent) 10%, var(--bg-surface)) 100%);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 900px) {
+      .grid-2, .grid-3 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+    }
+
+    .hero-amount {
+      font-size: clamp(1.9rem, 3.6vw, 2.75rem);
+      font-weight: 800;
+      line-height: 1.1;
+      margin-top: 6px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+
+    .badge-gain {
+      background: color-mix(in srgb, var(--gain) 14%, transparent);
+      color: var(--gain);
+      border-color: color-mix(in srgb, var(--gain) 30%, transparent);
+    }
+
+    .badge-blocked {
+      background: color-mix(in srgb, var(--info) 14%, transparent);
+      color: var(--info);
+      border-color: color-mix(in srgb, var(--info) 30%, transparent);
+    }
+
+    .badge-warning {
+      background: color-mix(in srgb, var(--warning) 14%, transparent);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+    }
+
+    .badge-children {
+      background: color-mix(in srgb, var(--violet) 14%, transparent);
+      color: var(--violet);
+      border-color: color-mix(in srgb, var(--violet) 32%, transparent);
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--accent);
+      color: #09090b;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: filter 0.18s ease, transform 0.12s ease;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.07);
+    }
+
+    .btn-primary:active {
+      transform: translateY(1px);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 40px;
+      padding: 8px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* =====================================================================
+       Native Progress Ring (modern-web-guidance: progress-ring)
+       ===================================================================== */
+    .progress-ring-wrapper {
+      position: relative;
+      display: grid;
+      place-items: center;
+      width: var(--ring-size, 96px);
+      height: var(--ring-size, 96px);
+      flex-shrink: 0;
+    }
+
+    progress.progress-ring {
+      --size: var(--ring-size, 96px);
+      --thickness: var(--ring-thickness, 10px);
+      --track-color: var(--ring-track);
+      --fill-color: var(--accent);
+      --value: 0;
+      display: block;
+      width: var(--size);
+      height: var(--size);
+      border-radius: 50%;
+      appearance: none;
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      background-color: transparent;
+      background: conic-gradient(
+        var(--fill-color) calc(var(--value) * 1%),
+        var(--track-color) 0
+      );
+      background-clip: border-area;
+      border: var(--thickness) solid transparent;
+      background-origin: border-box;
+      transition: --value 0s ease-in-out;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      progress.progress-ring {
+        transition: --value 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+    }
+
+    @supports not (background-clip: border-area) {
+      progress.progress-ring {
+        mask-image: radial-gradient(
+          transparent calc(50% - var(--thickness)),
+          black calc(50% - var(--thickness) + 0.5px)
+        );
+        border: 0;
+      }
+    }
+
+    @media (forced-colors: active) {
+      progress.progress-ring {
+        forced-color-adjust: none;
+        --fill-color: CanvasText;
+        --track-color: Canvas;
+      }
+    }
+
+    /* MANDATORY (modern-web-guidance: progress): never group -webkit- and -moz- pseudo-elements */
+    progress.progress-ring::-webkit-progress-bar {
+      display: none;
+      background: none;
+    }
+
+    progress.progress-ring::-webkit-progress-value {
+      display: none;
+      background: none;
+    }
+
+    progress.progress-ring::-moz-progress-bar {
+      display: none;
+      background: none;
+    }
+
+    progress.progress-ring::slider-fill {
+      display: none;
+      background: none;
+    }
+
+    progress.progress-ring[value="100"] {
+      --fill-color: var(--gain);
+    }
+
+    .progress-ring-content {
+      position: absolute;
+      text-align: center;
+      pointer-events: none;
+      line-height: 1.1;
+    }
+
+    /* Native Horizontal Progress Bar (modern-web-guidance: progress) */
+    progress.linear-progress {
+      appearance: none;
+      border: 0 solid;
+      overflow: clip;
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+    }
+
+    progress.linear-progress::-webkit-progress-bar {
+      background: transparent;
+    }
+
+    progress.linear-progress::-webkit-progress-value {
+      background: var(--accent);
+      border-radius: 999px;
+      transition: inline-size 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    progress.linear-progress::-moz-progress-bar {
+      background: var(--accent);
+      border-radius: 999px;
+      transition: inline-size 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* =====================================================================
+       Toggletip Popover (modern-web-guidance: tooltip)
+       ===================================================================== */
+    .toggletip-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-grid;
+      place-items: center;
+      vertical-align: middle;
+    }
+
+    [popover].hint-popover {
+      max-width: min(320px, 90vw);
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 12px;
+      line-height: 1.45;
+      box-shadow: 0 12px 30px rgb(0 0 0 / 0.35);
+    }
+
+    @supports (position-area: block-end) {
+      [popover].hint-popover {
+        inset: auto;
+        margin: 6px 0 0;
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block, flip-inline;
+      }
+    }
+
+    /* =====================================================================
+       Specific Feature Styles: Routine, Cash Banner, Milestones, Chart
+       ===================================================================== */
+    .routine-card {
+      border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+      background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 9%, var(--bg-surface)), var(--bg-surface) 55%);
+    }
+
+    .routine-steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    @media (max-width: 820px) {
+      .routine-steps {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .step-tile {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      text-align: left;
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      cursor: pointer;
+      font-family: inherit;
+      transition: border-color 0.2s ease, background-color 0.2s ease;
+    }
+
+    .step-tile[aria-pressed="true"] {
+      border-color: color-mix(in srgb, var(--gain) 55%, var(--border));
+      background: color-mix(in srgb, var(--gain) 10%, var(--bg-surface));
+    }
+
+    .step-check {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 2px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 800;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .step-tile[aria-pressed="true"] .step-check {
+      background: var(--gain);
+      border-color: var(--gain);
+      color: #09090b;
+    }
+
+    /* Cash Window Banner */
+    .cash-window {
+      border-radius: 14px;
+      border: 1px solid color-mix(in srgb, var(--teal) 35%, var(--border));
+      background: linear-gradient(95deg, color-mix(in srgb, var(--teal) 10%, var(--bg-surface)) 0%, var(--bg-surface) 60%);
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      transition: box-shadow 0.35s ease, border-color 0.35s ease;
+    }
+
+    .cash-window.flash-saved {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+    }
+
+    .cash-window-grid {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .cash-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      align-items: center;
+    }
+
+    .metric-col {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .metric-val {
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .inline-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 10px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--divider);
+    }
+
+    .field-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .field-stack label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .input-control {
+      min-height: 44px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: max(1rem, 14px);
+    }
+
+    /* Stacked Passive Income Bar */
+    .stacked-track {
+      display: flex;
+      height: 18px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    .stacked-segment {
+      height: 100%;
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .stacked-segment {
+        transition-duration: 0.08s;
+      }
+    }
+
+    /* Interactive Monte Carlo SVG */
+    .chart-box {
+      position: relative;
+      width: 100%;
+      border-radius: 14px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      padding: 14px;
+    }
+
+    .chart-svg {
+      width: 100%;
+      height: 240px;
+      display: block;
+      overflow: visible;
+    }
+
+    .cone-path {
+      transition: d 0.55s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+    }
+
+    .income-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+    }
+
+    .proposal-card {
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .account-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .btn-danger-ghost {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 34px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--loss) 35%, transparent);
+      background: color-mix(in srgb, var(--loss) 10%, transparent);
+      color: var(--loss);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-danger-ghost:hover {
+      background: color-mix(in srgb, var(--loss) 20%, transparent);
+    }
+
+    .life-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 960px) {
+      .life-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 560px) {
+      .life-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .phase-pill {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .phase-pill[data-phase="before_retirement"] {
+      border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+      color: var(--warning);
+      background: color-mix(in srgb, var(--warning) 12%, transparent);
+    }
+
+    .phase-pill[data-phase="always"] {
+      border-color: color-mix(in srgb, var(--teal) 45%, transparent);
+      color: var(--teal);
+      background: color-mix(in srgb, var(--teal) 12%, transparent);
+    }
+
+    .phase-pill[data-phase="retirement"] {
+      border-color: color-mix(in srgb, var(--info) 45%, transparent);
+      color: var(--info);
+      background: color-mix(in srgb, var(--info) 12%, transparent);
+    }
+
+    .timeline-bar {
+      transition: height 0.45s cubic-bezier(0.22, 1, 0.36, 1), y 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .timeline-bar, .cone-path {
+        transition-duration: 0.08s;
+      }
+    }
+
+    .sr-only {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Bandeau Mock-First -->
+    <div class="mockup-banner">
+      <div>
+        <strong>Maquette Interactive Mock-First — FinDash v4.1.0</strong>
+        <span style="color: var(--text-muted); margin-left: 8px;">Données fictives de démonstration · Zéro donnée personnelle · Conforme DESIGN.md &amp; modern-web-guidance</span>
+      </div>
+      <div id="live-status" role="status" aria-live="polite" style="font-size: 12px; color: var(--gain); font-weight: 600;"></div>
+    </div>
+
+    <!-- Barre supérieure FinDash -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">F</div>
+        <div>
+          <div class="brand-title">FinDash — Copilote Patrimonial</div>
+          <div class="brand-sub">Aperçu ergonomique des 3 nouveautés v4.1 (Routine du 5 · Poche Cash · Paliers &amp; CARAC)</div>
+        </div>
+      </div>
+
+      <div class="toolbar-controls">
+        <div class="segmented" role="group" aria-label="Mode fiscal">
+          <button type="button" id="btn-brut" aria-pressed="true">Brut</button>
+          <button type="button" id="btn-net" aria-pressed="false">Net fiscal</button>
+        </div>
+        <button type="button" class="pill-btn" id="btn-privacy" aria-pressed="false">Mode Discret</button>
+        <button type="button" class="pill-btn" id="btn-theme" aria-pressed="false">Thème Clair</button>
+      </div>
+    </header>
+
+    <!-- Navigation des 3 écrans maquetés -->
+    <nav class="main-tabs" role="tablist" aria-label="Écrans maquetés v4.1">
+      <button type="button" class="main-tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview">
+        <span>1. Vue d'ensemble &amp; Routine du 5</span>
+        <span class="tab-badge" id="routine-badge">1/3</span>
+      </button>
+      <button type="button" class="main-tab" role="tab" id="tab-cash" aria-selected="false" aria-controls="panel-cash">
+        <span>2. Fenêtre « Poche Cash » (Comptes Actions/ETF)</span>
+        <span class="tab-badge">7 comptes</span>
+      </button>
+      <button type="button" class="main-tab" role="tab" id="tab-milestones" aria-selected="false" aria-controls="panel-milestones">
+        <span>3. Liberté Financière, Retraite &amp; Revenus</span>
+        <span class="tab-badge" id="milestones-badge">3 paliers</span>
+      </button>
+    </nav>
+
+    <!-- ===================================================================
+         ONGLET 1 : VUE D'ENSEMBLE + AGENT BRIEFING DU 5 DU MOIS (PROP 1)
+         =================================================================== -->
+    <section id="panel-overview" class="panel" role="tabpanel" aria-labelledby="tab-overview">
+      <!-- Étage 1 : Carte Héros Patrimoine incluant les poches Cash -->
+      <div class="card card-hero" style="margin-bottom: 16px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px;">
+          <div>
+            <div class="eyebrow">
+              Patrimoine Global Foyer (<span id="tax-mode-label">Brut</span>)
+              <button type="button" class="toggletip-btn" interestfor="tip-cash-rule" popovertarget="tip-cash-rule" popovertargetaction="show" aria-expanded="false" aria-label="Comment les poches cash sont comptées">i</button>
+              <div id="tip-cash-rule" popover="hint" role="tooltip" class="hint-popover">
+                <strong>Règle v4.1 sans double comptage :</strong><br />
+                • <b>PEA &amp; PEA-PME</b> : ajoutés en <i>Bloqué</i>.<br />
+                • <b>PEA France</b> : seul le surplus absent du Google Sheet est ajouté en <i>Bloqué</i>.<br />
+                • <b>CTO &amp; Revolut</b> : ajoutés en <i>Disponible</i>.<br />
+                • <b>PEA Enfants</b> : strictement exclus du total foyer.
+              </div>
+            </div>
+            <div class="hero-amount mono" id="hero-total-value">184 520 €</div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;">
+              <span class="badge badge-blocked" id="hero-blocked-cash-pill">Dont Cash PEA bloqué : 2 650 €</span>
+              <span class="badge badge-gain" id="hero-avail-cash-pill">Dont Cash CTO/Revolut disponible : 1 420 €</span>
+              <span class="badge badge-warning">Hors Google Sheet : <span class="mono" id="hero-extra-cash-sum">+4 070 €</span></span>
+            </div>
+          </div>
+
+          <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+            <button type="button" class="btn-secondary" id="btn-jump-cash">Ajuster mes poches Cash</button>
+            <button type="button" class="btn-primary" id="btn-go-plan">Préparer mon versement →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Agent Briefing Mensuel du 5 du mois (Prop. 1) -->
+      <article class="card routine-card" id="routine-scope" style="margin-bottom: 16px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;">
+          <div style="display: flex; align-items: center; gap: 16px;">
+            <div class="progress-ring-wrapper" style="--ring-size: 74px; --ring-thickness: 8px;">
+              <progress id="routine-ring" class="progress-ring" value="33" max="100" aria-label="Progression de la routine du mois"></progress>
+              <div class="progress-ring-content" aria-hidden="true">
+                <div class="mono" style="font-size: 14px; font-weight: 800;" id="routine-ring-text">1/3</div>
+                <div style="font-size: 10px; color: var(--text-muted);">étapes</div>
+              </div>
+            </div>
+            <div>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                <h2 style="font-size: 17px;">Votre routine du 5 du mois est prête</h2>
+                <span class="badge badge-gain">Auto le 5 · Décembre</span>
+              </div>
+              <p style="font-size: 13px; color: var(--text-secondary); margin-top: 4px;" id="routine-summary-line">
+                185 € de dividendes reçus ce mois · EUR/USD à 1,084 (favorable achats USD) · 4 070 € de cash mobilisable détecté.
+              </p>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button type="button" class="btn-secondary" id="btn-refresh-briefing">Actualiser mon briefing</button>
+            <button type="button" class="btn-secondary" id="btn-toggle-proposals" aria-expanded="true">Masquer les idées</button>
+          </div>
+        </div>
+
+        <!-- 3 clics guidés -->
+        <div class="routine-steps">
+          <button type="button" class="step-tile" data-step="cash" aria-pressed="true">
+            <span class="step-check">✓</span>
+            <span>
+              <strong style="display: block; font-size: 13px;">1. Confirmer mes poches Cash</strong>
+              <span style="font-size: 12px; color: var(--text-muted);">7 comptes vérifiés (Foyer + Enfants)</span>
+            </span>
+          </button>
+          <button type="button" class="step-tile" data-step="plan" aria-pressed="false">
+            <span class="step-check">2</span>
+            <span>
+              <strong style="display: block; font-size: 13px;">2. Valider le plan d'achat pré-calculé</strong>
+              <span style="font-size: 12px; color: var(--text-muted);">3 ordres prêts (1 650 € à déployer)</span>
+            </span>
+          </button>
+          <button type="button" class="step-tile" data-step="snapshot" aria-pressed="false">
+            <span class="step-check">3</span>
+            <span>
+              <strong style="display: block; font-size: 13px;">3. Figer le patrimoine du mois</strong>
+              <span style="font-size: 12px; color: var(--text-muted);">Enregistre l'arrêté dans Historique</span>
+            </span>
+          </button>
+        </div>
+
+        <!-- Pré-propositions générées par l'agent du 5 du mois -->
+        <div id="briefing-proposals" class="grid-3" style="margin-top: 14px;">
+          <div class="proposal-card">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span class="badge badge-blocked">PEA Principal</span>
+              <strong class="mono" style="color: var(--gain);">750 €</strong>
+            </div>
+            <strong style="font-size: 13px;">Amundi MSCI World (CW8)</strong>
+            <span style="font-size: 12px; color: var(--text-muted);">Renforcement cœur ETF monde avec le cash PEA bloqué. Source : Boursorama.</span>
+          </div>
+          <div class="proposal-card">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span class="badge badge-gain">CTO / Revolut</span>
+              <strong class="mono" style="color: var(--gain);">600 €</strong>
+            </div>
+            <strong style="font-size: 13px;">Microsoft (MSFT)</strong>
+            <span style="font-size: 12px; color: var(--text-muted);">EUR/USD à 1,084 favorable aux valeurs US de qualité. Source : Simply Wall St.</span>
+          </div>
+          <div class="proposal-card">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <span class="badge badge-children">PEA Enfants (Isolé)</span>
+              <strong class="mono" style="color: var(--violet);">300 €</strong>
+            </div>
+            <strong style="font-size: 13px;">ETF S&amp;P 500 PEA (150 € × 2)</strong>
+            <span style="font-size: 12px; color: var(--text-muted);">Déploiement à parts égales sur Cassio et Orphée (hors patrimoine foyer).</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- Bloc isolé PEA Enfants -->
+      <div class="card" style="border-color: color-mix(in srgb, var(--violet) 32%, var(--border));">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+          <div>
+            <div class="eyebrow" style="color: var(--violet);">Bloc familial isolé — Strictement exclu du total foyer</div>
+            <h3 style="font-size: 16px; margin-top: 4px;">PEA Enfants (Cassio &amp; Orphée)</h3>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
+            <span class="badge badge-children" id="overview-children-pill">Total Enfants (Titres + Cash) : 14 290 €</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         ONGLET 2 : FENÊTRE « POCHE CASH » EN HAUT DE CHAQUE COMPTE
+         =================================================================== -->
+    <section id="panel-cash" class="panel" role="tabpanel" aria-labelledby="tab-cash" hidden>
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="eyebrow">Simulateur de navigation entre vos pages Actions / ETF</div>
+        <h2 style="font-size: 18px; margin: 4px 0 12px;">Sélectionnez un onglet pour voir sa fenêtre « Poche Cash » en haut de page</h2>
+        <div class="account-pills" id="account-selector">
+          <button type="button" class="pill-btn active" data-account="PEA">PEA Principal</button>
+          <button type="button" class="pill-btn" data-account="PEA_FRANCE">PEA France (Épouse)</button>
+          <button type="button" class="pill-btn" data-account="PEA_PME">PEA-PME</button>
+          <button type="button" class="pill-btn" data-account="CTO">CTO</button>
+          <button type="button" class="pill-btn" data-account="REVOLUT">Revolut</button>
+          <button type="button" class="pill-btn" data-account="PEA_ENFANTS">PEA Enfants (Cassio &amp; Orphée)</button>
+          <button type="button" class="pill-btn" data-account="CONSOLIDE">Toutes mes Actions &amp; ETF</button>
+        </div>
+      </div>
+
+      <!-- Zone simulée d'un onglet Actions/ETF (Poche Cash TOUJOURS en haut et visible) -->
+      <div class="card" id="account-page-preview">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+          <div>
+            <div class="eyebrow" id="acc-eyebrow">Enveloppe Boursière · Haut de page</div>
+            <h2 style="font-size: 22px; margin-top: 2px;" id="acc-title">PEA Principal</h2>
+          </div>
+          <span class="badge badge-blocked" id="acc-rule-badge">Compté en Bloqué dans la Vue d'ensemble</span>
+        </div>
+
+        <!-- FENÊTRE POCHE CASH (format global unique et simple) -->
+        <div id="cash-window-container"></div>
+
+        <!-- Aperçu léger du reste de la page sous la poche cash -->
+        <div style="border-top: 1px solid var(--divider); padding-top: 14px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; color: var(--text-muted); font-size: 13px;">
+          <span>Tableau des positions &amp; graphiques habituels de l'onglet en dessous…</span>
+          <span class="mono" id="acc-impact-summary">Impact immédiat sur Vue d'ensemble : +1 800 € (Bloqué)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         ONGLET 3 : OBJECTIFS DE LIBERTÉ FINANCIÈRE, DATE DE RETRAITE & REVENUS
+         =================================================================== -->
+    <section id="panel-milestones" class="panel" role="tabpanel" aria-labelledby="tab-milestones" hidden>
+      <!-- Paramètres de vie en direct (Âge actuel via date de naissance + Date de départ retraite + Salaire) -->
+      <div class="card" style="margin-bottom: 16px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px;">
+          <div>
+            <div class="eyebrow">Paramètres personnels &amp; Horizon de projection (/trajectoire)</div>
+            <h2 style="font-size: 18px; margin-top: 2px;">Votre âge actuel, votre date de départ &amp; vos revenus d'activité</h2>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+            <span class="badge badge-blocked mono" id="current-age-pill">Âge actuel : 47 ans 6 mois</span>
+            <span class="badge badge-gain mono" id="retire-age-pill">Départ prévu : 62 ans 3 mois (dans 14 ans 8 mois)</span>
+          </div>
+        </div>
+
+        <div class="life-grid">
+          <div class="field-stack">
+            <label for="input-birth-date">Ma date de naissance</label>
+            <input id="input-birth-date" class="input-control mono" type="date" value="1979-05-15" />
+          </div>
+          <div class="field-stack">
+            <label for="input-retire-date">Date de départ à la retraite</label>
+            <input id="input-retire-date" class="input-control mono" type="date" value="2041-09-01" />
+          </div>
+          <div class="field-stack">
+            <label for="input-salary">Salaire net mensuel avant retraite (€/mois)</label>
+            <input id="input-salary" class="input-control mono" type="text" inputmode="decimal" value="3600" />
+          </div>
+          <div class="field-stack">
+            <label for="input-savings">Épargne mensuelle investie (€/mois)</label>
+            <input id="input-savings" class="input-control mono" type="text" inputmode="decimal" value="1000" />
+          </div>
+        </div>
+
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--divider);">
+          <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
+            <input type="checkbox" id="chk-show-preretirement" checked />
+            <span>Afficher l'avant-retraite (incluant le salaire jusqu'à la date de départ) sur le graphique</span>
+          </label>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;" id="saved-presets-bar"></div>
+        </div>
+      </div>
+
+      <!-- 3 Paliers d'Indépendance tenant compte de l'âge actuel -->
+      <div class="card" style="margin-bottom: 16px;">
+        <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px;">
+          <div>
+            <div class="eyebrow">Objectifs concrets de liberté financière (calculés à partir de votre âge actuel)</div>
+            <h2 style="font-size: 18px; margin-top: 2px;">Vos Paliers d'Indépendance</h2>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+            <div class="badge badge-blocked" id="total-passive-now-badge">Passif actuel : 368 € / mois</div>
+            <div class="badge badge-gain" id="total-passive-retire-badge">Projeté à la retraite : 2 620 € / mois</div>
+          </div>
+        </div>
+
+        <div class="grid-3" id="milestones-grid"></div>
+
+        <!-- Barre empilée des sources à la retraite -->
+        <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--divider);">
+          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px;">
+            <strong>Décomposition mensuelle projetée à la date de départ à la retraite</strong>
+            <span class="mono" id="stacked-legend-total">2 620 € / mois</span>
+          </div>
+          <div class="stacked-track" id="stacked-income-bar" aria-label="Répartition des revenus mensuels à la retraite"></div>
+          <div style="display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-size: 12px; color: var(--text-muted);" id="stacked-legend"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Autres Revenus Complémentaires : Ajout + Suppression + Avant/Après retraite -->
+        <div class="card">
+          <div class="eyebrow">Revenus complémentaires (hors bourse)</div>
+          <h3 style="font-size: 17px; margin: 4px 0 12px;">Assurance Vie (CARAC), Retraite &amp; Flux libres</h3>
+          <div id="other-incomes-list" style="display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;"></div>
+
+          <form id="add-income-form" style="padding-top: 12px; border-top: 1px solid var(--divider);">
+            <div style="font-size: 12px; font-weight: 700; margin-bottom: 8px;">Ajouter une option de revenu complémentaire</div>
+            <div style="display: grid; grid-template-columns: 1.3fr 0.8fr; gap: 8px; margin-bottom: 8px;">
+              <div class="field-stack">
+                <label for="inc-label">Libellé</label>
+                <input id="inc-label" class="input-control" type="text" placeholder="Ex. SCPI / Loyer / PER" required />
+              </div>
+              <div class="field-stack">
+                <label for="inc-amount">Montant (€)</label>
+                <input id="inc-amount" class="input-control mono" type="text" inputmode="decimal" placeholder="450" required />
+              </div>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+              <div class="field-stack">
+                <label for="inc-freq">Fréquence</label>
+                <select id="inc-freq" class="input-control">
+                  <option value="monthly">Mensuel</option>
+                  <option value="quarterly" selected>Trimestriel (÷ 3)</option>
+                  <option value="annual">Annuel (÷ 12)</option>
+                </select>
+              </div>
+              <div class="field-stack">
+                <label for="inc-phase">Période de versement</label>
+                <select id="inc-phase" class="input-control">
+                  <option value="retirement" selected>À partir de la retraite</option>
+                  <option value="before_retirement">Dès maintenant jusqu'à la retraite (ex. Salaire)</option>
+                  <option value="always">Dès maintenant (avant &amp; après retraite)</option>
+                </select>
+              </div>
+            </div>
+            <div style="margin-top: 10px; display: flex; justify-content: flex-end;">
+              <button type="submit" class="btn-primary">+ Ajouter ce revenu</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Graphique moderne animé Avant / Après Date de Départ + Monte-Carlo -->
+        <div class="card">
+          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px;">
+            <div>
+              <div class="eyebrow">Visualisation dynamique selon vos dates</div>
+              <h3 style="font-size: 17px; margin-top: 2px;">Trajectoire Avant &amp; Après Retraite</h3>
+            </div>
+            <span class="badge badge-gain mono" id="mc-confidence-badge">Score de Confiance : 91,2 %</span>
+          </div>
+
+          <div class="segmented" role="group" aria-label="Mode du graphique" style="margin-bottom: 12px;">
+            <button type="button" id="btn-chart-flows" aria-pressed="true">Flux mensuels (Avant / Après retraite)</button>
+            <button type="button" id="btn-chart-capital" aria-pressed="false">Capital Monte-Carlo (P10 / P50 / P90)</button>
+          </div>
+
+          <!-- Vue 1 : Flux mensuels Avant / Après retraite avec Salaire -->
+          <div id="chart-flows-box" class="chart-box">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 12px; margin-bottom: 8px;">
+              <span id="flows-chart-subtitle" style="color: var(--text-secondary);">Inclut votre salaire net jusqu'au départ en retraite</span>
+              <span class="mono" style="color: var(--teal);" id="flows-hover-detail">Survolez une barre pour le détail</span>
+            </div>
+            <svg id="flows-svg" class="chart-svg" viewBox="0 0 560 220" role="img" aria-label="Évolution des revenus mensuels avant et après la date de retraite"></svg>
+            <div style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: var(--text-muted); margin-top: 6px;" id="flows-legend"></div>
+          </div>
+
+          <!-- Vue 2 : Capital Monte-Carlo -->
+          <div id="chart-capital-box" class="chart-box" hidden>
+            <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px;">
+              <span id="mc-scenario-desc" style="color: var(--text-secondary);">Départ à 62 ans 3 mois · Épargne 1 000 €/mois</span>
+              <span class="mono" style="color: var(--gain);" id="mc-p50-label">Médiane 90 ans : 468 000 €</span>
+            </div>
+            <svg class="chart-svg" viewBox="0 0 560 220" role="img" aria-label="Projection Monte-Carlo P10 P50 P90">
+              <defs>
+                <linearGradient id="coneGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#10b981" stop-opacity="0.32" />
+                  <stop offset="100%" stop-color="#10b981" stop-opacity="0.04" />
+                </linearGradient>
+              </defs>
+              <line x1="36" y1="190" x2="545" y2="190" stroke="currentColor" stroke-opacity="0.14" />
+              <line x1="36" y1="115" x2="545" y2="115" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+              <line x1="36" y1="40" x2="545" y2="40" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+              <line id="mc-retire-vline" x1="275" y1="22" x2="275" y2="190" stroke="#10b981" stroke-opacity="0.45" stroke-dasharray="4 4" />
+              <path id="mc-cone-band" class="cone-path" fill="url(#coneGrad)" d="" />
+              <path id="mc-p50-line" class="cone-path" fill="none" stroke="#10b981" stroke-width="3" stroke-linecap="round" d="" />
+              <path id="mc-p10-line" class="cone-path" fill="none" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="5 4" d="" />
+              <text x="40" y="208" fill="currentColor" fill-opacity="0.6" font-size="11" id="mc-start-age-tick">47 ans</text>
+              <text x="275" y="208" fill="currentColor" fill-opacity="0.85" font-size="11" text-anchor="middle" id="mc-retire-age-tick">Départ 62 ans</text>
+              <text x="512" y="208" fill="currentColor" fill-opacity="0.6" font-size="11">90 ans</text>
+            </svg>
+            <div style="display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: var(--text-muted); margin-top: 6px;">
+              <span><strong style="color: var(--gain);">—</strong> Scénario médian (P50)</span>
+              <span><strong style="color: var(--warning);">---</strong> Scénario prudent (P10)</span>
+              <span>Zone ombrée : P10 → P90 (500 trajectoires)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // =========================================================================
+    // État anonymisé de la maquette interactive Mock-First (zéro donnée réelle)
+    // =========================================================================
+    const state = {
+      taxMode: 'brut',
+      privacy: false,
+      activeAccount: 'PEA',
+      editingPocket: null,
+      briefingSteps: { cash: true, plan: false, snapshot: false },
+      proposalsVisible: true,
+      basePatrimoineExclExtraCash: 180450,
+      latentTaxTotal: 14200,
+      stocksByAccount: {
+        PEA: 68400,
+        PEA_FRANCE: 29200,
+        PEA_PME: 12900,
+        CTO: 18750,
+        REVOLUT: 14800,
+        PEA_CASSIO: 7100,
+        PEA_ORPHEE: 6890,
+      },
+      // Cash déjà réconcilié dans Google Sheet pour PEA France (évite le double comptage)
+      peaFranceSheetCash: 350,
+      // 7 poches cash saisissables (y compris CTO, Revolut et PEA Enfants)
+      cashPockets: {
+        PEA: 1800,
+        PEA_FRANCE: 600, // surplus ajouté = max(0, 600 - 350) = 250 €
+        PEA_PME: 600,
+        CTO: 820,
+        REVOLUT: 600,
+        PEA_CASSIO: 150,
+        PEA_ORPHEE: 150,
+      },
+      baseMonthlyDividends: 245,
+      baseMonthlyCrowdfunding: 123,
+      birthDate: '1979-05-15',
+      retirementDate: '2041-09-01',
+      monthlySalaryEur: 3600,
+      monthlySavingsEur: 1000,
+      showPreRetirementWithSalary: true,
+      chartView: 'flows', // 'flows' | 'capital'
+      otherIncomes: [
+        { id: 'carac', label: 'Assurance Vie CARAC', amount: 1200, frequency: 'quarterly', phase: 'retirement', enabled: true },
+        { id: 'pension', label: 'Pension retraite estimée', amount: 1550, frequency: 'monthly', phase: 'retirement', enabled: true },
+      ],
+      milestones: [
+        { id: 'm1', label: 'Loisirs & Voyages', target: 300 },
+        { id: 'm2', label: 'Charges fixes foyer', target: 1500 },
+        { id: 'm3', label: 'Indépendance complète', target: 3000 },
+      ],
+      savedPresets: [
+        { id: 'fav_1', name: 'Départ 62 ans', retirementDate: '2041-09-01', monthlySalaryEur: 3600, monthlySavingsEur: 1000 },
+        { id: 'fav_2', name: 'Départ 64 ans', retirementDate: '2043-09-01', monthlySalaryEur: 3600, monthlySavingsEur: 1200 },
+      ],
+      activePresetId: 'fav_1',
+    };
+
+    const ACCOUNT_META = {
+      PEA: {
+        title: 'PEA Principal',
+        eyebrow: 'Enveloppe PEA > 5 ans · Plafond 150 000 €',
+        rule: 'Ajouté en Bloqué dans la Vue d\'ensemble',
+        badgeClass: 'badge-blocked',
+      },
+      PEA_FRANCE: {
+        title: 'PEA France (Épouse)',
+        eyebrow: 'Enveloppe PEA Conjoint · Réconciliation automatique Google Sheets',
+        rule: 'Surplus seul ajouté en Bloqué (zéro double comptage)',
+        badgeClass: 'badge-blocked',
+      },
+      PEA_PME: {
+        title: 'PEA-PME',
+        eyebrow: 'Enveloppe PEA-PME · Plafond 75 000 €',
+        rule: 'Ajouté en Bloqué dans la Vue d\'ensemble',
+        badgeClass: 'badge-blocked',
+      },
+      CTO: {
+        title: 'Compte-Titres Ordinaire (CTO)',
+        eyebrow: 'Enveloppe CTO · PFU 30 %',
+        rule: 'Ajouté en Disponible dans la Vue d\'ensemble',
+        badgeClass: 'badge-gain',
+      },
+      REVOLUT: {
+        title: 'Revolut (Actions US & EU)',
+        eyebrow: 'Enveloppe Revolut · Multi-devises USD / EUR',
+        rule: 'Ajouté en Disponible dans la Vue d\'ensemble',
+        badgeClass: 'badge-gain',
+      },
+      PEA_ENFANTS: {
+        title: 'PEA Enfants (Cassio & Orphée)',
+        eyebrow: 'Suivi familial isolé',
+        rule: 'Strictement exclu du patrimoine foyer',
+        badgeClass: 'badge-children',
+      },
+      CONSOLIDE: {
+        title: 'Toutes mes Actions & ETF',
+        eyebrow: 'Vue consolidée multi-courtiers',
+        rule: 'Récapitulatif des poches Cash',
+        badgeClass: 'badge-gain',
+      },
+    };
+
+    function fmtEur(val) {
+      if (state.privacy) return '•••• €';
+      return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(val);
+    }
+
+    function announceStatus(msg) {
+      const el = document.getElementById('live-status');
+      el.textContent = msg;
+      clearTimeout(announceStatus._t);
+      announceStatus._t = setTimeout(() => { el.textContent = ''; }, 3500);
+    }
+
+    function computeAccounting() {
+      const peaFranceSurplus = Math.max(0, state.cashPockets.PEA_FRANCE - state.peaFranceSheetCash);
+      const blockedAdded = state.cashPockets.PEA + state.cashPockets.PEA_PME + peaFranceSurplus;
+      const availAdded = state.cashPockets.CTO + state.cashPockets.REVOLUT;
+      const totalAdded = blockedAdded + availAdded;
+      const grossTotal = state.basePatrimoineExclExtraCash + totalAdded;
+      const netTotal = Math.max(0, grossTotal - state.latentTaxTotal);
+      const childrenTotal =
+        state.stocksByAccount.PEA_CASSIO +
+        state.cashPockets.PEA_CASSIO +
+        state.stocksByAccount.PEA_ORPHEE +
+        state.cashPockets.PEA_ORPHEE;
+
+      return { peaFranceSurplus, blockedAdded, availAdded, totalAdded, grossTotal, netTotal, childrenTotal };
+    }
+
+    // =========================================================================
+    // Fallback modern-web-guidance pour progress-ring & popover="hint"
+    // =========================================================================
+    function syncProgressRings() {
+      document.querySelectorAll('progress.progress-ring').forEach((el) => {
+        el.style.setProperty('--value', el.getAttribute('value') || '0');
+      });
+    }
+
+    // Fallback beforetoggle hint -> auto si popover="hint" non supporté (guide tooltip)
+    const hintProbe = document.createElement('div');
+    hintProbe.popover = 'hint';
+    if (hintProbe.popover !== 'hint') {
+      document.addEventListener('beforetoggle', (e) => {
+        const target = e.target;
+        if (target && target.getAttribute('popover') === 'hint' && e.newState === 'open') {
+          target.popover = 'auto';
+        }
+      }, true);
+    }
+
+    // Synchronisation aria-expanded des toggletips via toggle capture (guide tooltip)
+    document.addEventListener('toggle', (e) => {
+      const pop = e.target;
+      if (!pop || !pop.id) return;
+      document.querySelectorAll(`[popovertarget="${pop.id}"]`).forEach((btn) => {
+        btn.setAttribute('aria-expanded', e.newState === 'open' ? 'true' : 'false');
+      });
+    }, true);
+
+    // Detection discrete display transitions (guide animate-element-entry-exit)
+    let supportsDisplayTransition;
+    function canTransitionDisplay() {
+      if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+      if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) return false;
+      const probe = document.createElement('div');
+      probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+      document.body.appendChild(probe);
+      getComputedStyle(probe).display;
+      probe.style.display = 'none';
+      supportsDisplayTransition = getComputedStyle(probe).display === 'block';
+      probe.remove();
+      return supportsDisplayTransition;
+    }
+
+    async function hidePanel(el) {
+      if (canTransitionDisplay()) {
+        el.hidden = true;
+      } else {
+        el.setAttribute('data-closing', '');
+        const anims = el.getAnimations ? el.getAnimations() : [];
+        if (anims.length) {
+          await Promise.race([Promise.allSettled(anims.map((a) => a.finished)), new Promise((r) => setTimeout(r, 400))]);
+        }
+        el.removeAttribute('data-closing');
+        el.hidden = true;
+      }
+    }
+
+    function showPanel(el) {
+      el.removeAttribute('data-closing');
+      el.hidden = false;
+    }
+
+    // Scoped transition helper (guide scoped-component-transitions)
+    const supportsScopedVT = 'startViewTransition' in Element.prototype;
+    function runScopedVT(scopeEl, updateFn) {
+      if (!supportsScopedVT || !scopeEl) {
+        updateFn();
+        return;
+      }
+      const vt = scopeEl.startViewTransition(() => updateFn());
+      vt.ready.catch(() => {});
+    }
+
+    // =========================================================================
+    // Rendu Onglet 1 : Vue d'ensemble & Routine du 5 du mois
+    // =========================================================================
+    function renderOverview() {
+      const acc = computeAccounting();
+      const displayed = state.taxMode === 'brut' ? acc.grossTotal : acc.netTotal;
+      document.getElementById('tax-mode-label').textContent = state.taxMode === 'brut' ? 'Brut' : 'Net fiscal';
+      document.getElementById('hero-total-value').textContent = fmtEur(displayed);
+      document.getElementById('hero-blocked-cash-pill').textContent = `Dont Cash PEA bloqué : ${fmtEur(acc.blockedAdded)}`;
+      document.getElementById('hero-avail-cash-pill').textContent = `Dont Cash CTO/Revolut disponible : ${fmtEur(acc.availAdded)}`;
+      document.getElementById('hero-extra-cash-sum').textContent = `+${fmtEur(acc.totalAdded)}`;
+      document.getElementById('overview-children-pill').textContent = `Total Enfants (Titres + Cash) : ${fmtEur(acc.childrenTotal)}`;
+
+      const doneCount = Object.values(state.briefingSteps).filter(Boolean).length;
+      const pct = Math.round((doneCount / 3) * 100);
+      const ring = document.getElementById('routine-ring');
+      ring.setAttribute('value', String(pct));
+      ring.setAttribute('aria-valuetext', `${doneCount} sur 3 étapes`);
+      document.getElementById('routine-ring-text').textContent = `${doneCount}/3`;
+      document.getElementById('routine-badge').textContent = `${doneCount}/3`;
+      syncProgressRings();
+    }
+
+    // =========================================================================
+    // Rendu Onglet 2 : Fenêtre « Poche Cash » en haut des comptes
+    // =========================================================================
+    function renderSingleCashCard(key, label, stocksVal, impactLabel, extraNote) {
+      const cashVal = state.cashPockets[key];
+      const totalVal = stocksVal + cashVal;
+      const isEditing = state.editingPocket === key;
+
+      return `
+        <div class="cash-window" id="cash-card-${key}">
+          <div class="cash-window-grid">
+            <div>
+              <div class="eyebrow">Poche Cash · ${label}</div>
+              <div class="cash-metrics" style="margin-top: 6px;">
+                <div class="metric-col">
+                  <span style="font-size: 11px; color: var(--text-muted);">Espèces en attente</span>
+                  <span class="metric-val mono" style="color: var(--teal);">${fmtEur(cashVal)}</span>
+                </div>
+                <div class="metric-col">
+                  <span style="font-size: 11px; color: var(--text-muted);">Titres cotés</span>
+                  <span class="metric-val mono">${fmtEur(stocksVal)}</span>
+                </div>
+                <div class="metric-col">
+                  <span style="font-size: 11px; color: var(--text-muted);">Total compte</span>
+                  <span class="metric-val mono" style="color: var(--gain);">${fmtEur(totalVal)}</span>
+                </div>
+              </div>
+              <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px;">
+                ${impactLabel}${extraNote ? ` · ${extraNote}` : ''}
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              ${!isEditing ? `<button type="button" class="btn-primary" data-edit-pocket="${key}">Modifier le cash</button>` : ''}
+            </div>
+          </div>
+          ${isEditing ? `
+            <form class="inline-form" data-save-pocket="${key}">
+              <div class="field-stack">
+                <label for="input-pocket-${key}">Nouveau solde espèces (${label}) en €</label>
+                <input id="input-pocket-${key}" name="amount" class="input-control mono" type="text" inputmode="decimal" value="${cashVal}" required />
+              </div>
+              <button type="button" class="btn-secondary" data-zero-pocket="${key}">Mettre à 0 €</button>
+              <button type="button" class="btn-secondary" data-cancel-edit="1">Annuler</button>
+              <button type="submit" class="btn-primary">Enregistrer</button>
+            </form>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function renderCashTab() {
+      const key = state.activeAccount;
+      const meta = ACCOUNT_META[key];
+      const acc = computeAccounting();
+      document.getElementById('acc-eyebrow').textContent = meta.eyebrow;
+      document.getElementById('acc-title').textContent = meta.title;
+      const badge = document.getElementById('acc-rule-badge');
+      badge.textContent = meta.rule;
+      badge.className = `badge ${meta.badgeClass}`;
+
+      const container = document.getElementById('cash-window-container');
+      const impactEl = document.getElementById('acc-impact-summary');
+
+      if (key === 'PEA_ENFANTS') {
+        container.innerHTML = `<div class="grid-2">
+          ${renderSingleCashCard('PEA_CASSIO', 'PEA Cassio', state.stocksByAccount.PEA_CASSIO, 'Hors patrimoine foyer (isolé)')}
+          ${renderSingleCashCard('PEA_ORPHEE', 'PEA Orphée', state.stocksByAccount.PEA_ORPHEE, 'Hors patrimoine foyer (isolé)')}
+        </div>`;
+        impactEl.textContent = `Total bloc PEA Enfants : ${fmtEur(acc.childrenTotal)} (0 € ajouté au total foyer)`;
+      } else if (key === 'CONSOLIDE') {
+        const rows = [
+          { k: 'PEA', l: 'PEA Principal', s: 'Bloqué' },
+          { k: 'PEA_FRANCE', l: 'PEA France', s: `Surplus bloqué : ${fmtEur(acc.peaFranceSurplus)}` },
+          { k: 'PEA_PME', l: 'PEA-PME', s: 'Bloqué' },
+          { k: 'CTO', l: 'CTO', s: 'Disponible' },
+          { k: 'REVOLUT', l: 'Revolut', s: 'Disponible' },
+        ];
+        container.innerHTML = `
+          <div class="cash-window">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px;">
+              <div>
+                <div class="eyebrow">Cumul des poches Cash boursières (Hors PEA Enfants)</div>
+                <div class="mono" style="font-size: 22px; font-weight: 800; color: var(--teal); margin-top: 2px;">${fmtEur(acc.totalAdded)} intégrés à la Vue d'ensemble</div>
+              </div>
+              <span class="badge badge-children">PEA Enfants isolé : ${fmtEur(state.cashPockets.PEA_CASSIO + state.cashPockets.PEA_ORPHEE)}</span>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+              ${rows.map((r) => `
+                <button type="button" class="pill-btn" data-jump-account="${r.k}">
+                  ${r.l} : <strong class="mono">${fmtEur(state.cashPockets[r.k])}</strong> <span style="opacity: 0.75;">(${r.s})</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        impactEl.textContent = `Impact total sur Vue d'ensemble : +${fmtEur(acc.totalAdded)} (${fmtEur(acc.blockedAdded)} bloqué + ${fmtEur(acc.availAdded)} disponible)`;
+      } else if (key === 'PEA_FRANCE') {
+        container.innerHTML = renderSingleCashCard(
+          'PEA_FRANCE',
+          'PEA France (Épouse)',
+          state.stocksByAccount.PEA_FRANCE,
+          `Déjà dans Google Sheet : ${fmtEur(state.peaFranceSheetCash)} · Surplus ajouté en Bloqué : +${fmtEur(acc.peaFranceSurplus)}`,
+          'Zéro double comptage'
+        );
+        impactEl.textContent = `Impact immédiat sur Vue d'ensemble : +${fmtEur(acc.peaFranceSurplus)} (surplus bloqué)`;
+      } else if (key === 'CTO' || key === 'REVOLUT') {
+        const label = key === 'CTO' ? 'CTO' : 'Revolut';
+        container.innerHTML = renderSingleCashCard(
+          key,
+          label,
+          state.stocksByAccount[key],
+          'Classé en Disponible dans la Vue d\'ensemble (sans impôt latent)',
+          'Absent du Google Sheet'
+        );
+        impactEl.textContent = `Impact immédiat sur Vue d'ensemble : +${fmtEur(state.cashPockets[key])} (Disponible)`;
+      } else {
+        const label = key === 'PEA' ? 'PEA Principal' : 'PEA-PME';
+        container.innerHTML = renderSingleCashCard(
+          key,
+          label,
+          state.stocksByAccount[key],
+          'Classé en Bloqué dans la Vue d\'ensemble (sans impôt latent)',
+          'Absent du Google Sheet'
+        );
+        impactEl.textContent = `Impact immédiat sur Vue d'ensemble : +${fmtEur(state.cashPockets[key])} (Bloqué)`;
+      }
+    }
+
+    // =========================================================================
+    // Rendu Onglet 3 : Âge actuel, Date de retraite, Salaire & Paliers
+    // =========================================================================
+    function toMonthly(amount, freq) {
+      if (freq === 'quarterly') return amount / 3;
+      if (freq === 'annual') return amount / 12;
+      return amount;
+    }
+
+    function freqLabel(freq) {
+      if (freq === 'quarterly') return 'Trimestriel (÷ 3)';
+      if (freq === 'annual') return 'Annuel (÷ 12)';
+      return 'Mensuel';
+    }
+
+    function diffMonthsBetween(dateStrA, dateStrB) {
+      const [ya, ma] = dateStrA.split('-').map(Number);
+      const [yb, mb] = dateStrB.split('-').map(Number);
+      if (!ya || !ma || !yb || !mb) return 0;
+      return Math.max(0, (yb - ya) * 12 + (mb - ma));
+    }
+
+    function formatYearsMonths(totalMonths) {
+      const y = Math.floor(totalMonths / 12);
+      const m = totalMonths % 12;
+      return m > 0 ? `${y} ans ${m} mois` : `${y} ans`;
+    }
+
+    function computeLifeMetrics() {
+      const todayStr = '2026-12-08';
+      const currentAgeMonths = Math.max(18 * 12, diffMonthsBetween(state.birthDate, todayStr));
+      const rawRetireAgeMonths = diffMonthsBetween(state.birthDate, state.retirementDate);
+      const retireAgeMonths = Math.min(90 * 12, Math.max(currentAgeMonths + 1, rawRetireAgeMonths));
+      const monthsToRetirement = Math.max(0, retireAgeMonths - currentAgeMonths);
+      const yearsToRetirement = monthsToRetirement / 12;
+      const retireYear = Number(state.retirementDate.split('-')[0]) || (2026 + Math.round(yearsToRetirement));
+      return { currentAgeMonths, retireAgeMonths, monthsToRetirement, yearsToRetirement, retireYear };
+    }
+
+    function projectPassivePortfolioMonthly(yearsAhead) {
+      // Croissance réaliste des revenus passifs (dividendes + crowdfunding) liée à l'épargne investie
+      const baseM = state.baseMonthlyDividends + state.baseMonthlyCrowdfunding;
+      const annualDivBoostFromSavings = state.monthlySavingsEur * 12 * 0.036;
+      const addedMonthly = (annualDivBoostFromSavings / 12) * yearsAhead * 1.18;
+      return Math.round(baseM + addedMonthly);
+    }
+
+    function computeMilestoneEta(target, life, passiveNow, nowOtherM, retireOtherM) {
+      const totalNow = passiveNow + nowOtherM;
+      if (totalNow >= target) {
+        return { text: `Atteint dès aujourd'hui ✓ (${Math.floor(life.currentAgeMonths / 12)} ans)`, reached: true };
+      }
+
+      // Simulation année par année depuis l'âge actuel jusqu'à 90 ans
+      const currentAgeY = Math.floor(life.currentAgeMonths / 12);
+      const retireAgeY = Math.ceil(life.retireAgeMonths / 12);
+      for (let y = 1; y <= Math.max(1, 90 - currentAgeY); y++) {
+        const ageAtY = currentAgeY + y;
+        const isRetired = y >= life.yearsToRetirement;
+        const portfolioM = projectPassivePortfolioMonthly(Math.min(y, life.yearsToRetirement)) +
+          (isRetired ? Math.round((y - life.yearsToRetirement) * 14) : 0);
+        const totalAtY = portfolioM + (isRetired ? retireOtherM : nowOtherM);
+        if (totalAtY >= target) {
+          const yearEst = 2026 + y;
+          if (isRetired && ageAtY === retireAgeY) {
+            return { text: `Couvert dès votre départ en ${life.retireYear} (${formatYearsMonths(life.retireAgeMonths)})`, reached: false };
+          }
+          return { text: `Estimé en ${yearEst} (à ${ageAtY} ans)`, reached: false };
+        }
+      }
+      const atRetire = projectPassivePortfolioMonthly(life.yearsToRetirement) + retireOtherM;
+      return { text: `À ${formatYearsMonths(life.retireAgeMonths)} : ${fmtEur(atRetire)}/mois`, reached: false };
+    }
+
+    function renderFlowsTimelineSvg(life) {
+      const svg = document.getElementById('flows-svg');
+      const currentAgeY = Math.floor(life.currentAgeMonths / 12);
+      const retireAgeY = life.retireAgeMonths / 12;
+      const maxAge = 90;
+
+      const nowOtherM = state.otherIncomes
+        .filter((i) => i.enabled && (i.phase === 'always' || i.phase === 'before_retirement'))
+        .reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+      const retireOnlyOtherM = state.otherIncomes
+        .filter((i) => i.enabled && (i.phase === 'always' || i.phase === 'retirement'))
+        .reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+
+      // Générer 10 jalons réguliers entre âge actuel et 90 ans
+      const count = 10;
+      const bars = [];
+      for (let idx = 0; idx < count; idx++) {
+        const ratio = idx / (count - 1);
+        const age = Math.round(currentAgeY + ratio * (maxAge - currentAgeY));
+        const yearsFromNow = Math.max(0, age - currentAgeY);
+        const isBeforeRetire = age < retireAgeY;
+
+        const salary = isBeforeRetire && state.showPreRetirementWithSalary ? state.monthlySalaryEur : 0;
+        const passive = projectPassivePortfolioMonthly(Math.min(yearsFromNow, life.yearsToRetirement)) +
+          (!isBeforeRetire ? Math.round((age - retireAgeY) * 12) : 0);
+        const comp = isBeforeRetire ? nowOtherM : retireOnlyOtherM;
+        const total = salary + passive + comp;
+        bars.push({ age, isBeforeRetire, salary, passive, comp, total });
+      }
+
+      const maxTarget = Math.max(...state.milestones.map((m) => m.target), 1000);
+      const maxVal = Math.max(...bars.map((b) => b.total), maxTarget) * 1.12;
+      const chartTop = 22;
+      const chartBottom = 188;
+      const chartHeight = chartBottom - chartTop;
+      const yOf = (val) => chartBottom - (val / maxVal) * chartHeight;
+
+      const leftPad = 42;
+      const rightPad = 542;
+      const stepW = (rightPad - leftPad) / count;
+      const barW = Math.min(34, stepW * 0.66);
+
+      // Position de la ligne de départ à la retraite
+      const retireRatio = Math.min(1, Math.max(0, (retireAgeY - currentAgeY) / Math.max(1, maxAge - currentAgeY)));
+      const retireX = Math.round(leftPad + retireRatio * (rightPad - leftPad - stepW * 0.3));
+      const targetY = yOf(maxTarget);
+
+      let markup = `
+        <line x1="${leftPad}" y1="${chartBottom}" x2="${rightPad}" y2="${chartBottom}" stroke="currentColor" stroke-opacity="0.18" />
+        <line x1="${leftPad}" y1="${yOf(maxVal * 0.5)}" x2="${rightPad}" y2="${yOf(maxVal * 0.5)}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4" />
+        <line x1="${leftPad}" y1="${targetY}" x2="${rightPad}" y2="${targetY}" stroke="#10b981" stroke-opacity="0.55" stroke-dasharray="5 4" />
+        <text x="${leftPad}" y="${Math.max(14, targetY - 5)}" fill="#10b981" font-size="10" font-weight="700">Objectif Indépendance (${fmtEur(maxTarget)}/mois)</text>
+      `;
+
+      bars.forEach((b, i) => {
+        const x = Math.round(leftPad + i * stepW + (stepW - barW) / 2);
+        const hPassive = (b.passive / maxVal) * chartHeight;
+        const hComp = (b.comp / maxVal) * chartHeight;
+        const hSalary = (b.salary / maxVal) * chartHeight;
+
+        const yPassive = chartBottom - hPassive;
+        const yComp = yPassive - hComp;
+        const ySalary = yComp - hSalary;
+
+        markup += `
+          <g class="flow-bar-group" data-bar-idx="${i}" style="cursor: pointer;">
+            <rect class="timeline-bar" x="${x}" y="${yPassive}" width="${barW}" height="${Math.max(1, hPassive)}" rx="2" fill="#10b981" />
+            ${hComp > 0.5 ? `<rect class="timeline-bar" x="${x}" y="${yComp}" width="${barW}" height="${hComp}" rx="2" fill="#3b82f6" />` : ''}
+            ${hSalary > 0.5 ? `<rect class="timeline-bar" x="${x}" y="${ySalary}" width="${barW}" height="${hSalary}" rx="2" fill="#64748b" fill-opacity="0.72" />` : ''}
+            <text x="${x + barW / 2}" y="206" text-anchor="middle" fill="currentColor" fill-opacity="0.65" font-size="10">${b.age} ans</text>
+          </g>
+        `;
+      });
+
+      markup += `
+        <line x1="${retireX}" y1="14" x2="${retireX}" y2="${chartBottom}" stroke="#fbbf24" stroke-width="2" stroke-dasharray="4 3" />
+        <rect x="${Math.min(415, Math.max(46, retireX - 58))}" y="4" width="116" height="18" rx="9" fill="#fbbf24" />
+        <text x="${Math.min(473, Math.max(104, retireX))}" y="16" text-anchor="middle" fill="#09090b" font-size="10" font-weight="800">Départ ${life.retireYear} (${Math.floor(retireAgeY)}a)</text>
+      `;
+
+      svg.innerHTML = markup;
+      svg._bars = bars;
+
+      const legendItems = [
+        ...(state.showPreRetirementWithSalary ? [{ color: '#64748b', label: `Salaire net (${fmtEur(state.monthlySalaryEur)}/mois jusqu'en ${life.retireYear})` }] : []),
+        { color: '#10b981', label: 'Dividendes & Crowdfunding' },
+        { color: '#3b82f6', label: 'Revenus complémentaires (CARAC, Retraite…)' },
+      ];
+      document.getElementById('flows-legend').innerHTML = legendItems
+        .map((l) => `<span><span style="display:inline-block;width:9px;height:9px;border-radius:999px;background:${l.color};margin-right:5px;"></span>${l.label}</span>`)
+        .join('');
+
+      document.getElementById('flows-chart-subtitle').textContent = state.showPreRetirementWithSalary
+        ? `Salaire de ${fmtEur(state.monthlySalaryEur)}/mois inclus jusqu'au ${state.retirementDate}`
+        : `Vue focalisée sur les revenus passifs & complémentaires (hors salaire)`;
+    }
+
+    function renderCapitalConeSvg(life, retireOtherM) {
+      const currentAgeY = Math.floor(life.currentAgeMonths / 12);
+      const retireAgeY = life.retireAgeMonths / 12;
+      const horizonYears = Math.max(5, 90 - currentAgeY);
+      const startCap = computeAccounting().grossTotal;
+      const targetNeed = state.milestones[state.milestones.length - 1]?.target || 3000;
+      const netWithdrawalM = Math.max(0, targetNeed - retireOtherM);
+
+      // Projection déterministe simplifiée P10 / P50 / P90 réactive à la date de départ & CARAC/Retraite
+      const pts = 6;
+      const p10Vals = [];
+      const p50Vals = [];
+      const p90Vals = [];
+      for (let i = 0; i < pts; i++) {
+        const y = (i / (pts - 1)) * horizonYears;
+        const accumY = Math.min(y, life.yearsToRetirement);
+        const retireY = Math.max(0, y - life.yearsToRetirement);
+
+        const cap50Acc = startCap * Math.pow(1.062, accumY) + state.monthlySavingsEur * 12 * ((Math.pow(1.062, accumY) - 1) / 0.062);
+        const cap50 = Math.max(0, cap50Acc * Math.pow(1.045, retireY) - netWithdrawalM * 12 * ((Math.pow(1.045, retireY) - 1) / 0.045));
+
+        const cap90Acc = startCap * Math.pow(1.088, accumY) + state.monthlySavingsEur * 12 * ((Math.pow(1.088, accumY) - 1) / 0.088);
+        const cap90 = Math.max(0, cap90Acc * Math.pow(1.07, retireY) - netWithdrawalM * 12 * ((Math.pow(1.07, retireY) - 1) / 0.07));
+
+        const cap10Acc = startCap * Math.pow(1.028, accumY) + state.monthlySavingsEur * 12 * ((Math.pow(1.028, accumY) - 1) / 0.028);
+        const cap10 = Math.max(0, cap10Acc * Math.pow(1.015, retireY) - netWithdrawalM * 12 * retireY * 1.15);
+
+        p10Vals.push(cap10);
+        p50Vals.push(cap50);
+        p90Vals.push(cap90);
+      }
+
+      const maxCap = Math.max(...p90Vals, 200000);
+      const yScale = (v) => Math.round(186 - (v / maxCap) * 158);
+      const xs = [40, 140, 240, 340, 440, 540];
+      const p90Y = p90Vals.map(yScale);
+      const p50Y = p50Vals.map(yScale);
+      const p10Y = p10Vals.map(yScale);
+
+      const toLine = (ys) => ys.map((y, idx) => `${idx === 0 ? 'M' : 'L'} ${xs[idx]} ${y}`).join(' ');
+      const coneTop = p90Y.map((y, idx) => `${idx === 0 ? 'M' : 'L'} ${xs[idx]} ${y}`).join(' ');
+      const coneBot = [...p10Y].reverse().map((y, idx) => `L ${xs[xs.length - 1 - idx]} ${y}`).join(' ');
+
+      document.getElementById('mc-cone-band').setAttribute('d', `${coneTop} ${coneBot} Z`);
+      document.getElementById('mc-p50-line').setAttribute('d', toLine(p50Y));
+      document.getElementById('mc-p10-line').setAttribute('d', toLine(p10Y));
+
+      const retireRatio = Math.min(1, Math.max(0, life.yearsToRetirement / horizonYears));
+      const retireX = Math.round(40 + retireRatio * 500);
+      document.getElementById('mc-retire-vline').setAttribute('x1', String(retireX));
+      document.getElementById('mc-retire-vline').setAttribute('x2', String(retireX));
+      document.getElementById('mc-start-age-tick').textContent = `${currentAgeY} ans`;
+      document.getElementById('mc-retire-age-tick').setAttribute('x', String(retireX));
+      document.getElementById('mc-retire-age-tick').textContent = `Départ ${Math.floor(retireAgeY)}a (${life.retireYear})`;
+
+      const endP50 = p50Vals[p50Vals.length - 1];
+      const endP10 = p10Vals[p10Vals.length - 1];
+      const confidence = Math.min(99.2, Math.max(38.0, 62 + (endP10 > 0 ? 22 : -18) + Math.min(14, retireOtherM / 180)));
+
+      document.getElementById('mc-confidence-badge').textContent = `Score de Confiance : ${confidence.toFixed(1).replace('.', ',')} %`;
+      document.getElementById('mc-scenario-desc').textContent = `Départ ${formatYearsMonths(life.retireAgeMonths)} (${life.retireYear}) · Épargne ${fmtEur(state.monthlySavingsEur)}/mois`;
+      document.getElementById('mc-p50-label').textContent = `Médiane 90 ans : ${fmtEur(endP50)}`;
+    }
+
+    function renderMilestonesAndScenarios() {
+      const life = computeLifeMetrics();
+      document.getElementById('current-age-pill').textContent = `Âge actuel : ${formatYearsMonths(life.currentAgeMonths)}`;
+      document.getElementById('retire-age-pill').textContent = `Départ prévu : ${formatYearsMonths(life.retireAgeMonths)} (dans ${formatYearsMonths(life.monthsToRetirement)})`;
+
+      const passiveNow = state.baseMonthlyDividends + state.baseMonthlyCrowdfunding;
+      const passiveAtRetire = projectPassivePortfolioMonthly(life.yearsToRetirement);
+      const nowOtherM = state.otherIncomes
+        .filter((i) => i.enabled && (i.phase === 'always' || i.phase === 'before_retirement'))
+        .reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+      const retireAllOtherM = state.otherIncomes
+        .filter((i) => i.enabled && (i.phase === 'always' || i.phase === 'retirement'))
+        .reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+
+      const totalNowM = passiveNow + nowOtherM;
+      const totalAtRetireM = passiveAtRetire + retireAllOtherM;
+
+      document.getElementById('total-passive-now-badge').textContent = `Actuel (${Math.floor(life.currentAgeMonths / 12)} ans) : ${fmtEur(totalNowM)} / mois`;
+      document.getElementById('total-passive-retire-badge').textContent = `À la retraite (${life.retireYear}) : ${fmtEur(totalAtRetireM)} / mois`;
+      document.getElementById('stacked-legend-total').textContent = `${fmtEur(totalAtRetireM)} / mois`;
+
+      // Paliers avec âge actuel & projection datée
+      const grid = document.getElementById('milestones-grid');
+      grid.innerHTML = state.milestones.map((m) => {
+        const pct = Math.min(100, Math.round((totalNowM / m.target) * 100));
+        const pctAtRetire = Math.min(100, Math.round((totalAtRetireM / m.target) * 100));
+        const eta = computeMilestoneEta(m.target, life, passiveNow, nowOtherM, retireAllOtherM);
+        return `
+          <div style="display: flex; align-items: center; gap: 14px; padding: 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--bg-elevated);">
+            <div class="progress-ring-wrapper" style="--ring-size: 80px; --ring-thickness: 8px;">
+              <progress class="progress-ring" value="${pct}" max="100" aria-label="Palier ${m.label}"></progress>
+              <div class="progress-ring-content" aria-hidden="true">
+                <div class="mono" style="font-size: 14px; font-weight: 800;">${pct}%</div>
+              </div>
+            </div>
+            <div>
+              <div style="font-size: 13px; font-weight: 700;">${m.label}</div>
+              <div class="mono" style="font-size: 13px; color: var(--text-secondary);">Cible : ${fmtEur(m.target)} / mois</div>
+              <div style="font-size: 12px; color: ${eta.reached ? 'var(--gain)' : 'var(--teal)'}; margin-top: 2px;">${eta.text}</div>
+              <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Couverture à la retraite : <strong class="mono">${pctAtRetire}%</strong></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Barre empilée à la retraite
+      const denom = Math.max(totalAtRetireM, 1);
+      const caracOnly = state.otherIncomes
+        .filter((i) => i.enabled && i.label.toLowerCase().includes('carac'))
+        .reduce((s, i) => s + toMonthly(i.amount, i.frequency), 0);
+      const restOther = Math.max(0, retireAllOtherM - caracOnly);
+
+      const segments = [
+        { label: `Dividendes projetés (${life.retireYear})`, val: Math.round(passiveAtRetire * 0.68), color: '#10b981' },
+        { label: 'Crowdfunding', val: Math.round(passiveAtRetire * 0.32), color: '#f59e0b' },
+        { label: 'Assurance Vie CARAC (÷3)', val: caracOnly, color: '#3b82f6' },
+        { label: 'Retraite & autres flux', val: restOther, color: '#8b5cf6' },
+      ].filter((s) => s.val > 0);
+
+      document.getElementById('stacked-income-bar').innerHTML = segments
+        .map((s) => `<div class="stacked-segment" style="width: ${(s.val / denom) * 100}%; background: ${s.color};" title="${s.label} : ${fmtEur(s.val)}/mois"></div>`)
+        .join('');
+
+      document.getElementById('stacked-legend').innerHTML = segments
+        .map((s) => `<span><span style="display:inline-block;width:9px;height:9px;border-radius:999px;background:${s.color};margin-right:5px;"></span>${s.label} : <strong class="mono">${fmtEur(s.val)}</strong></span>`)
+        .join('');
+
+      // Liste autres revenus avec phase & bouton Supprimer
+      const listEl = document.getElementById('other-incomes-list');
+      if (state.otherIncomes.length === 0) {
+        listEl.innerHTML = `<div style="font-size: 13px; color: var(--text-muted); padding: 12px; border: 1px dashed var(--border); border-radius: 12px;">Aucun revenu complémentaire configuré. Ajoutez-en un ci-dessous (ex. Assurance Vie CARAC trimestrielle).</div>`;
+      } else {
+        listEl.innerHTML = state.otherIncomes.map((inc) => {
+          const monthlyEq = toMonthly(inc.amount, inc.frequency);
+          const phaseText =
+            inc.phase === 'before_retirement'
+              ? "Jusqu'à la retraite"
+              : inc.phase === 'always'
+                ? 'Avant & après retraite'
+                : 'À la retraite';
+          return `
+            <div class="income-row">
+              <label style="display: flex; align-items: center; gap: 10px; cursor: pointer;">
+                <input type="checkbox" data-toggle-income="${inc.id}" ${inc.enabled ? 'checked' : ''} />
+                <span>
+                  <strong style="display: block; font-size: 13px;">${inc.label}</strong>
+                  <span style="font-size: 12px; color: var(--text-muted);">${fmtEur(inc.amount)} · ${freqLabel(inc.frequency)}</span>
+                </span>
+              </label>
+              <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                <button type="button" class="phase-pill" data-phase="${inc.phase}" data-toggle-phase="${inc.id}" title="Basculer avant/après retraite">
+                  ${phaseText}
+                </button>
+                <span class="mono" style="font-weight: 700; min-width: 92px; text-align: right; color: ${inc.enabled ? 'var(--gain)' : 'var(--text-muted)'};">
+                  ${fmtEur(monthlyEq)}/m
+                </span>
+                <button type="button" class="btn-danger-ghost" data-delete-income="${inc.id}" aria-label="Supprimer ${inc.label}">
+                  Supprimer
+                </button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // Favoris optionnels (sans imposer de scénarios rigides)
+      document.getElementById('saved-presets-bar').innerHTML = `
+        <span style="font-size: 11px; color: var(--text-muted);">Favoris :</span>
+        ${state.savedPresets.map((p) => `
+          <button type="button" class="pill-btn ${p.id === state.activePresetId ? 'active' : ''}" style="min-height: 30px; padding: 4px 10px;" data-load-preset="${p.id}">${p.name}</button>
+        `).join('')}
+        <button type="button" class="pill-btn" style="min-height: 30px; padding: 4px 10px;" id="btn-save-preset">+ Mémoriser cette date</button>
+      `;
+
+      // Rendu des 2 vues graphiques
+      renderFlowsTimelineSvg(life);
+      renderCapitalConeSvg(life, retireAllOtherM);
+      syncProgressRings();
+    }
+
+    // =========================================================================
+    // Événements interactifs
+    // =========================================================================
+    document.querySelectorAll('.main-tab').forEach((tab) => {
+      tab.addEventListener('click', async () => {
+        const targetId = tab.getAttribute('aria-controls');
+        document.querySelectorAll('.main-tab').forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
+        for (const p of document.querySelectorAll('.panel')) {
+          if (p.id === targetId) showPanel(p);
+          else await hidePanel(p);
+        }
+        syncProgressRings();
+      });
+    });
+
+    document.getElementById('btn-brut').addEventListener('click', () => {
+      state.taxMode = 'brut';
+      document.getElementById('btn-brut').setAttribute('aria-pressed', 'true');
+      document.getElementById('btn-net').setAttribute('aria-pressed', 'false');
+      renderOverview();
+    });
+
+    document.getElementById('btn-net').addEventListener('click', () => {
+      state.taxMode = 'net';
+      document.getElementById('btn-brut').setAttribute('aria-pressed', 'false');
+      document.getElementById('btn-net').setAttribute('aria-pressed', 'true');
+      renderOverview();
+    });
+
+    document.getElementById('btn-privacy').addEventListener('click', (e) => {
+      state.privacy = !state.privacy;
+      e.currentTarget.setAttribute('aria-pressed', String(state.privacy));
+      renderOverview();
+      renderCashTab();
+      renderMilestonesAndScenarios();
+    });
+
+    document.getElementById('btn-theme').addEventListener('click', (e) => {
+      const root = document.documentElement;
+      const isLight = root.getAttribute('data-theme') === 'light';
+      root.setAttribute('data-theme', isLight ? 'dark' : 'light');
+      e.currentTarget.textContent = isLight ? 'Thème Clair' : 'Thème Sombre';
+      e.currentTarget.setAttribute('aria-pressed', String(!isLight));
+    });
+
+    document.getElementById('btn-jump-cash').addEventListener('click', () => {
+      document.getElementById('tab-cash').click();
+    });
+
+    document.getElementById('btn-go-plan').addEventListener('click', () => {
+      announceStatus('Navigation vers /ai-analysis avec poches cash pré-remplies.');
+    });
+
+    document.querySelectorAll('.step-tile').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-step');
+        state.briefingSteps[key] = !state.briefingSteps[key];
+        const done = state.briefingSteps[key];
+        btn.setAttribute('aria-pressed', String(done));
+        const idx = key === 'cash' ? '1' : key === 'plan' ? '2' : '3';
+        btn.querySelector('.step-check').textContent = done ? '✓' : idx;
+        renderOverview();
+      });
+    });
+
+    document.getElementById('btn-toggle-proposals').addEventListener('click', (e) => {
+      state.proposalsVisible = !state.proposalsVisible;
+      const propEl = document.getElementById('briefing-proposals');
+      propEl.hidden = !state.proposalsVisible;
+      e.currentTarget.textContent = state.proposalsVisible ? 'Masquer les idées' : 'Afficher les idées';
+      e.currentTarget.setAttribute('aria-expanded', String(state.proposalsVisible));
+    });
+
+    document.getElementById('btn-refresh-briefing').addEventListener('click', () => {
+      runScopedVT(document.getElementById('routine-scope'), () => {
+        document.getElementById('routine-summary-line').textContent =
+          'Briefing actualisé à l\'instant · Dividendes 185 € · EUR/USD 1,084 · Aucun retard critique.';
+      });
+      announceStatus('Briefing du 5 du mois actualisé.');
+    });
+
+    document.getElementById('account-selector').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-account]');
+      if (!btn) return;
+      state.activeAccount = btn.getAttribute('data-account');
+      state.editingPocket = null;
+      document.querySelectorAll('#account-selector [data-account]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderCashTab();
+    });
+
+    document.getElementById('cash-window-container').addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-edit-pocket]');
+      if (editBtn) {
+        state.editingPocket = editBtn.getAttribute('data-edit-pocket');
+        renderCashTab();
+        const inp = document.getElementById(`input-pocket-${state.editingPocket}`);
+        if (inp) inp.focus();
+        return;
+      }
+      if (e.target.closest('[data-cancel-edit]')) {
+        state.editingPocket = null;
+        renderCashTab();
+        return;
+      }
+      const zeroBtn = e.target.closest('[data-zero-pocket]');
+      if (zeroBtn) {
+        const pk = zeroBtn.getAttribute('data-zero-pocket');
+        const inp = document.getElementById(`input-pocket-${pk}`);
+        if (inp) inp.value = '0';
+        return;
+      }
+      const jumpBtn = e.target.closest('[data-jump-account]');
+      if (jumpBtn) {
+        state.activeAccount = jumpBtn.getAttribute('data-jump-account');
+        state.editingPocket = state.activeAccount;
+        document.querySelectorAll('#account-selector [data-account]').forEach((b) =>
+          b.classList.toggle('active', b.getAttribute('data-account') === state.activeAccount)
+        );
+        renderCashTab();
+      }
+    });
+
+    document.getElementById('cash-window-container').addEventListener('submit', (e) => {
+      const form = e.target.closest('[data-save-pocket]');
+      if (!form) return;
+      e.preventDefault();
+      const pk = form.getAttribute('data-save-pocket');
+      const raw = String(new FormData(form).get('amount') || '0').replace(',', '.').replace(/\s/g, '');
+      const parsed = Math.max(0, Number.parseFloat(raw) || 0);
+      state.cashPockets[pk] = Math.round(parsed * 100) / 100;
+      state.editingPocket = null;
+      renderCashTab();
+      renderOverview();
+      const card = document.getElementById(`cash-card-${pk}`);
+      if (card) {
+        card.classList.add('flash-saved');
+        setTimeout(() => card.classList.remove('flash-saved'), 1200);
+      }
+      announceStatus(`Poche Cash ${pk} enregistrée (${fmtEur(state.cashPockets[pk])}) — Vue d'ensemble mise à jour.`);
+    });
+
+    document.getElementById('input-birth-date').addEventListener('change', (e) => {
+      if (e.target.value) {
+        state.birthDate = e.target.value;
+        state.activePresetId = '';
+        renderMilestonesAndScenarios();
+      }
+    });
+
+    document.getElementById('input-retire-date').addEventListener('change', (e) => {
+      if (e.target.value) {
+        state.retirementDate = e.target.value;
+        state.activePresetId = '';
+        renderMilestonesAndScenarios();
+      }
+    });
+
+    document.getElementById('input-salary').addEventListener('input', (e) => {
+      const parsed = Math.max(0, Number.parseFloat(e.target.value.replace(',', '.').replace(/\s/g, '')) || 0);
+      state.monthlySalaryEur = parsed;
+      renderMilestonesAndScenarios();
+    });
+
+    document.getElementById('input-savings').addEventListener('input', (e) => {
+      const parsed = Math.max(0, Number.parseFloat(e.target.value.replace(',', '.').replace(/\s/g, '')) || 0);
+      state.monthlySavingsEur = parsed;
+      renderMilestonesAndScenarios();
+    });
+
+    document.getElementById('chk-show-preretirement').addEventListener('change', (e) => {
+      state.showPreRetirementWithSalary = e.target.checked;
+      renderMilestonesAndScenarios();
+    });
+
+    document.getElementById('btn-chart-flows').addEventListener('click', () => {
+      state.chartView = 'flows';
+      document.getElementById('btn-chart-flows').setAttribute('aria-pressed', 'true');
+      document.getElementById('btn-chart-capital').setAttribute('aria-pressed', 'false');
+      document.getElementById('chart-flows-box').hidden = false;
+      document.getElementById('chart-capital-box').hidden = true;
+    });
+
+    document.getElementById('btn-chart-capital').addEventListener('click', () => {
+      state.chartView = 'capital';
+      document.getElementById('btn-chart-flows').setAttribute('aria-pressed', 'false');
+      document.getElementById('btn-chart-capital').setAttribute('aria-pressed', 'true');
+      document.getElementById('chart-flows-box').hidden = true;
+      document.getElementById('chart-capital-box').hidden = false;
+    });
+
+    document.getElementById('flows-svg').addEventListener('mousemove', (e) => {
+      const grp = e.target.closest('.flow-bar-group');
+      const svg = document.getElementById('flows-svg');
+      if (!grp || !svg._bars) return;
+      const b = svg._bars[Number(grp.getAttribute('data-bar-idx'))];
+      if (!b) return;
+      document.getElementById('flows-hover-detail').textContent =
+        `${b.age} ans : ${fmtEur(b.total)}/m (Salaire ${fmtEur(b.salary)} · Passif ${fmtEur(b.passive)} · Compl. ${fmtEur(b.comp)})`;
+    });
+
+    document.getElementById('other-incomes-list').addEventListener('change', (e) => {
+      const cb = e.target.closest('[data-toggle-income]');
+      if (!cb) return;
+      const id = cb.getAttribute('data-toggle-income');
+      const item = state.otherIncomes.find((i) => i.id === id);
+      if (item) item.enabled = cb.checked;
+      renderMilestonesAndScenarios();
+    });
+
+    document.getElementById('other-incomes-list').addEventListener('click', (e) => {
+      const phaseBtn = e.target.closest('[data-toggle-phase]');
+      if (phaseBtn) {
+        const id = phaseBtn.getAttribute('data-toggle-phase');
+        const item = state.otherIncomes.find((i) => i.id === id);
+        if (item) {
+          const order = ['retirement', 'before_retirement', 'always'];
+          const nextIdx = (order.indexOf(item.phase) + 1) % order.length;
+          item.phase = order[nextIdx];
+          renderMilestonesAndScenarios();
+          const msg =
+            item.phase === 'before_retirement'
+              ? "actif dès maintenant jusqu'à la retraite"
+              : item.phase === 'always'
+                ? 'actif avant et après retraite'
+                : 'actif à partir de la retraite';
+          announceStatus(`${item.label} basculé : ${msg}.`);
+        }
+        return;
+      }
+      const delBtn = e.target.closest('[data-delete-income]');
+      if (delBtn) {
+        const id = delBtn.getAttribute('data-delete-income');
+        const removed = state.otherIncomes.find((i) => i.id === id);
+        state.otherIncomes = state.otherIncomes.filter((i) => i.id !== id);
+        renderMilestonesAndScenarios();
+        if (removed) announceStatus(`Revenu « ${removed.label} » supprimé.`);
+      }
+    });
+
+    document.getElementById('add-income-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const label = document.getElementById('inc-label').value.trim();
+      const rawAmt = document.getElementById('inc-amount').value.replace(',', '.').replace(/\s/g, '');
+      const amount = Math.max(0, Number.parseFloat(rawAmt) || 0);
+      const frequency = document.getElementById('inc-freq').value;
+      const phase = document.getElementById('inc-phase').value;
+      if (!label || amount <= 0) return;
+      state.otherIncomes.push({
+        id: 'inc_' + Date.now(),
+        label,
+        amount,
+        frequency,
+        phase,
+        enabled: true,
+      });
+      e.target.reset();
+      renderMilestonesAndScenarios();
+      announceStatus(`Revenu « ${label} » ajouté aux paliers d'indépendance.`);
+    });
+
+    document.getElementById('saved-presets-bar').addEventListener('click', (e) => {
+      const loadBtn = e.target.closest('[data-load-preset]');
+      if (loadBtn) {
+        const p = state.savedPresets.find((x) => x.id === loadBtn.getAttribute('data-load-preset'));
+        if (p) {
+          state.activePresetId = p.id;
+          state.retirementDate = p.retirementDate;
+          state.monthlySalaryEur = p.monthlySalaryEur;
+          state.monthlySavingsEur = p.monthlySavingsEur;
+          document.getElementById('input-retire-date').value = p.retirementDate;
+          document.getElementById('input-salary').value = String(p.monthlySalaryEur);
+          document.getElementById('input-savings').value = String(p.monthlySavingsEur);
+          renderMilestonesAndScenarios();
+        }
+        return;
+      }
+      if (e.target.id === 'btn-save-preset') {
+        const life = computeLifeMetrics();
+        const id = 'fav_' + Date.now();
+        state.savedPresets.push({
+          id,
+          name: `Départ ${life.retireYear} (${Math.floor(life.retireAgeMonths / 12)}a)`,
+          retirementDate: state.retirementDate,
+          monthlySalaryEur: state.monthlySalaryEur,
+          monthlySavingsEur: state.monthlySavingsEur,
+        });
+        state.activePresetId = id;
+        renderMilestonesAndScenarios();
+        announceStatus('Réglage de départ mémorisé dans vos favoris.');
+      }
+    });
+
+    // Initialisation
+    renderOverview();
+    renderCashTab();
+    renderMilestonesAndScenarios();
+  </script>
+</body>
+</html>
