@@ -1,4 +1,18 @@
 import https from 'https';
+import { getBackendSheetData } from './googleSheetsService';
+import { getAppSettings, type QuotePriority } from './settingsStore';
+import {
+  findCotationsGfOverride,
+  findCotationsGfQuote,
+  findDiskCachedQuote,
+  isGoogleFinanceQuoteFresh,
+  mergeAndPersistQuotesDiskCache,
+  parseCotationsGfSheet,
+  readQuotesDiskCache,
+  type DiskCachedQuoteEntry,
+  type ParsedCotationsGf,
+  type QuoteSource,
+} from './quotesCacheStore';
 
 interface CachedEntry<T> {
   data: T;
@@ -141,20 +155,41 @@ export interface CryptoQuote {
   change24hUsd: number;
   marketCapEur?: number;
   lastUpdated: string;
+  source?: QuoteSource;
+  asOfIso?: string;
+  isStale?: boolean;
 }
 
-export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>> {
+export interface GetCryptoMarketDataOptions {
+  readonly cacheFilePath?: string;
+  readonly coinGeckoFetcher?: () => Promise<any>;
+  readonly skipMemoryCache?: boolean;
+}
+
+export async function getCryptoMarketData(
+  options?: GetCryptoMarketDataOptions
+): Promise<Record<string, CryptoQuote>> {
   const cacheKey = 'crypto_market_all';
   const now = Date.now();
-  if (cache[cacheKey] && now - cache[cacheKey].timestamp < CACHE_TTL_MS) {
+  if (!options?.skipMemoryCache && cache[cacheKey] && now - cache[cacheKey].timestamp < CACHE_TTL_MS) {
     return cache[cacheKey].data;
   }
 
   try {
     const url =
       'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,ripple,cardano&vs_currencies=eur,usd&include_24hr_change=true&include_market_cap=true';
-    const json: any = await fetchJson(url);
+    const json: any = options?.coinGeckoFetcher
+      ? await options.coinGeckoFetcher()
+      : await fetchJson(url);
 
+    const hasValidBtc = typeof json?.bitcoin?.eur === 'number' && json.bitcoin.eur > 0;
+    const hasValidEth = typeof json?.ethereum?.eur === 'number' && json.ethereum.eur > 0;
+    const hasValidSol = typeof json?.solana?.eur === 'number' && json.solana.eur > 0;
+    if (!hasValidBtc && !hasValidEth && !hasValidSol) {
+      throw new Error('Réponse CoinGecko vide ou invalide');
+    }
+
+    const asOfIso = new Date(now).toISOString();
     const result: Record<string, CryptoQuote> = {
       BTC: {
         id: 'bitcoin',
@@ -162,10 +197,13 @@ export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>
         name: 'Bitcoin',
         priceEur: json?.bitcoin?.eur || 82400,
         priceUsd: json?.bitcoin?.usd || 89500,
-        change24h: json?.bitcoin?.eur_24h_change || 1.25,
-        change24hUsd: json?.bitcoin?.usd_24h_change || 1.3,
+        change24h: json?.bitcoin?.eur_24h_change ?? 0,
+        change24hUsd: json?.bitcoin?.usd_24h_change ?? 0,
         marketCapEur: json?.bitcoin?.eur_market_cap,
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: asOfIso,
+        source: 'yahoo',
+        asOfIso,
+        isStale: false,
       },
       ETH: {
         id: 'ethereum',
@@ -173,10 +211,13 @@ export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>
         name: 'Ethereum',
         priceEur: json?.ethereum?.eur || 2450,
         priceUsd: json?.ethereum?.usd || 2660,
-        change24h: json?.ethereum?.eur_24h_change || 0.8,
-        change24hUsd: json?.ethereum?.usd_24h_change || 0.85,
+        change24h: json?.ethereum?.eur_24h_change ?? 0,
+        change24hUsd: json?.ethereum?.usd_24h_change ?? 0,
         marketCapEur: json?.ethereum?.eur_market_cap,
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: asOfIso,
+        source: 'yahoo',
+        asOfIso,
+        isStale: false,
       },
       SOL: {
         id: 'solana',
@@ -184,17 +225,92 @@ export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>
         name: 'Solana',
         priceEur: json?.solana?.eur || 142.5,
         priceUsd: json?.solana?.usd || 155.0,
-        change24h: json?.solana?.eur_24h_change || 3.4,
-        change24hUsd: json?.solana?.usd_24h_change || 3.5,
+        change24h: json?.solana?.eur_24h_change ?? 0,
+        change24hUsd: json?.solana?.usd_24h_change ?? 0,
         marketCapEur: json?.solana?.eur_market_cap,
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: asOfIso,
+        source: 'yahoo',
+        asOfIso,
+        isStale: false,
       },
     };
 
-    cache[cacheKey] = { data: result, timestamp: now };
+    const usdToEur =
+      result.BTC.priceUsd > 0 && result.BTC.priceEur > 0
+        ? Math.round((result.BTC.priceEur / result.BTC.priceUsd) * 100000) / 100000
+        : undefined;
+
+    await mergeAndPersistQuotesDiskCache(
+      {
+        updatedAtIso: asOfIso,
+        ...(usdToEur ? { fxRatesToEur: { USD: usdToEur } } : {}),
+        crypto: {
+          BTC: {
+            priceEur: result.BTC.priceEur,
+            priceUsd: result.BTC.priceUsd,
+            change24hPct: result.BTC.change24h,
+            change24hUsdPct: result.BTC.change24hUsd,
+            asOfIso,
+          },
+          ETH: {
+            priceEur: result.ETH.priceEur,
+            priceUsd: result.ETH.priceUsd,
+            change24hPct: result.ETH.change24h,
+            change24hUsdPct: result.ETH.change24hUsd,
+            asOfIso,
+          },
+          SOL: {
+            priceEur: result.SOL.priceEur,
+            priceUsd: result.SOL.priceUsd,
+            change24hPct: result.SOL.change24h,
+            change24hUsdPct: result.SOL.change24hUsd,
+            asOfIso,
+          },
+        },
+      },
+      options?.cacheFilePath
+    ).catch((persistErr) => {
+      console.warn('[MarketService] Échec persistance cache disque crypto:', persistErr);
+    });
+
+    if (!options?.skipMemoryCache) {
+      cache[cacheKey] = { data: result, timestamp: now };
+    }
     return result;
   } catch (err: any) {
-    console.warn('CoinGecko fetch failed, using fallback:', err.message);
+    console.warn('CoinGecko fetch failed, checking disk cache:', err.message);
+    const diskCache = await readQuotesDiskCache(options?.cacheFilePath).catch(() => null);
+    if (diskCache && (diskCache.crypto.BTC || diskCache.crypto.ETH || diskCache.crypto.SOL)) {
+      const fromDisk: Record<string, CryptoQuote> = {};
+      const cryptoMeta: Array<{ sym: 'BTC' | 'ETH' | 'SOL'; id: string; name: string }> = [
+        { sym: 'BTC', id: 'bitcoin', name: 'Bitcoin' },
+        { sym: 'ETH', id: 'ethereum', name: 'Ethereum' },
+        { sym: 'SOL', id: 'solana', name: 'Solana' },
+      ];
+      for (const meta of cryptoMeta) {
+        const entry = diskCache.crypto[meta.sym];
+        if (entry) {
+          fromDisk[meta.sym] = {
+            id: meta.id,
+            symbol: meta.sym,
+            name: meta.name,
+            priceEur: entry.priceEur,
+            priceUsd: entry.priceUsd,
+            change24h: entry.change24hPct,
+            change24hUsd: entry.change24hUsdPct ?? entry.change24hPct,
+            lastUpdated: entry.asOfIso,
+            source: 'disk_cache',
+            asOfIso: entry.asOfIso,
+            isStale: true,
+          };
+        }
+      }
+      if (Object.keys(fromDisk).length > 0) {
+        return fromDisk;
+      }
+    }
+
+    const fallbackIso = new Date(now).toISOString();
     const fallback: Record<string, CryptoQuote> = {
       BTC: {
         id: 'bitcoin',
@@ -204,7 +320,10 @@ export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>
         priceUsd: 90200,
         change24h: 1.85,
         change24hUsd: 1.9,
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: fallbackIso,
+        source: 'manual',
+        asOfIso: fallbackIso,
+        isStale: true,
       },
       ETH: {
         id: 'ethereum',
@@ -214,7 +333,10 @@ export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>
         priceUsd: 2690,
         change24h: 0.95,
         change24hUsd: 1.0,
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: fallbackIso,
+        source: 'manual',
+        asOfIso: fallbackIso,
+        isStale: true,
       },
       SOL: {
         id: 'solana',
@@ -224,18 +346,22 @@ export async function getCryptoMarketData(): Promise<Record<string, CryptoQuote>
         priceUsd: 158.5,
         change24h: 4.1,
         change24hUsd: 4.2,
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: fallbackIso,
+        source: 'manual',
+        asOfIso: fallbackIso,
+        isStale: true,
       },
     };
     return fallback;
   }
 }
 
-// 3. Stock Quotes Batch (Yahoo Finance Chart endpoint for European / US shares)
+// 3. Stock Quotes Batch (Cascade 4 niveaux : Cotations_GF -> Yahoo -> Cache Disque -> Secours/Journal)
 export interface StockQuote {
   ticker: string;
   name: string;
   price: number;
+  priceEur: number;
   change: number;
   changePercent: number;
   currency: string;
@@ -244,6 +370,20 @@ export interface StockQuote {
   volume?: number;
   previousClose: number;
   timestamp: number;
+  source: QuoteSource;
+  asOfIso: string;
+  isStale: boolean;
+}
+
+export interface GetStockQuotesOptions {
+  readonly quotePriority?: QuotePriority;
+  readonly cotationsGfRows?: ReadonlyArray<Record<string, unknown>>;
+  readonly cotationsGfLoader?: () => Promise<ReadonlyArray<Record<string, unknown>>>;
+  readonly cacheFilePath?: string;
+  readonly lastKnownPrices?: Record<string, number>;
+  readonly yahooFetcher?: (yahooSymbol: string) => Promise<any>;
+  readonly skipMemoryCache?: boolean;
+  readonly now?: Date;
 }
 
 export function clearMarketCache(): number {
@@ -254,81 +394,352 @@ export function clearMarketCache(): number {
   return keys.length;
 }
 
-export async function getStockQuotes(symbols: string[]): Promise<Record<string, StockQuote>> {
+const DEFAULT_FX_TO_EUR: Record<string, number> = {
+  EUR: 1,
+  USD: 1 / 1.085,
+  GBP: 1.195,
+  CHF: 1.068,
+};
+
+function round2(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+function mapTickerToYahooDefault(sym: string): string {
+  const upper = sym.toUpperCase();
+  if (upper === 'BRK.B' || upper === 'BRK/B') return 'BRK-B';
+  if (upper === 'DXSA') return 'DXSA.DE';
+  if (upper === 'EXSG') return 'EXSG.DE';
+  if (upper === 'EPA:FDJ' || upper === 'FDJ.PA' || upper === 'EPA:FDJU' || upper === 'FDJU.PA') {
+    return 'FDJU.PA';
+  }
+  if (upper.startsWith('EPA:')) return upper.replace('EPA:', '') + '.PA';
+  if (upper.startsWith('AMS:')) return upper.replace('AMS:', '') + '.AS';
+  if (upper.startsWith('BIT:')) return upper.replace('BIT:', '') + '.MI';
+  if (upper.startsWith('ETR:') || upper.startsWith('FRA:')) {
+    return upper.replace(/^(ETR|FRA):/, '') + '.DE';
+  }
+  return sym;
+}
+
+export async function getStockQuotes(
+  symbols: string[],
+  options?: GetStockQuotesOptions
+): Promise<Record<string, StockQuote>> {
   const result: Record<string, StockQuote> = {};
   if (!symbols || symbols.length === 0) return result;
 
   const validSymbols = symbols.map((s) => s.trim()).filter(Boolean);
+  if (validSymbols.length === 0) return result;
 
-  // Helper to map ticker prefix to Yahoo suffix (including Euronext ticker renames)
-  const mapTicker = (sym: string) => {
-    const upper = sym.toUpperCase();
-    if (upper === 'BRK.B' || upper === 'BRK/B') return 'BRK-B';
-    if (upper === 'DXSA') return 'DXSA.DE';
-    if (upper === 'EXSG') return 'EXSG.DE';
-    if (upper === 'EPA:FDJ' || upper === 'FDJ.PA' || upper === 'EPA:FDJU' || upper === 'FDJU.PA') return 'FDJU.PA';
-    if (upper.startsWith('EPA:')) return upper.replace('EPA:', '') + '.PA';
-    if (upper.startsWith('AMS:')) return upper.replace('AMS:', '') + '.AS';
-    if (upper.startsWith('BIT:')) return upper.replace('BIT:', '') + '.MI';
-    if (upper.startsWith('ETR:') || upper.startsWith('FRA:')) return upper.replace(/^(ETR|FRA):/, '') + '.DE';
-    return sym;
+  const nowDate = options?.now ?? new Date();
+  const nowMs = nowDate.getTime();
+  const nowIso = nowDate.toISOString();
+
+  const quotePriority: QuotePriority =
+    options?.quotePriority ??
+    (await getAppSettings()
+      .then((s) => s.quotePriority)
+      .catch(() => 'gf_first' as QuotePriority));
+
+  let parsedGf: ParsedCotationsGf = { quotesByKey: {}, overridesByKey: {} };
+  try {
+    const rawGfRows =
+      options?.cotationsGfRows ??
+      (options?.cotationsGfLoader
+        ? await options.cotationsGfLoader()
+        : await getBackendSheetData('Cotations_GF')
+            .then((res) => res.data)
+            .catch(() => []));
+    parsedGf = parseCotationsGfSheet(rawGfRows);
+  } catch {
+    parsedGf = { quotesByKey: {}, overridesByKey: {} };
+  }
+
+  const diskCache = await readQuotesDiskCache(options?.cacheFilePath).catch(() => ({
+    version: 1 as const,
+    updatedAtIso: new Date(0).toISOString(),
+    fxRatesToEur: {},
+    quotes: {},
+    crypto: {},
+  }));
+
+  const defaultYahooFetch = (yahooTicker: string): Promise<any> => {
+    const encoded = encodeURIComponent(yahooTicker);
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`;
+    return fetchJson(url);
+  };
+  const yahooFetch = options?.yahooFetcher ?? defaultYahooFetch;
+
+  const liveFxRatesToEur: Record<string, number> = { ...diskCache.fxRatesToEur };
+  const fxRatesPatch: Record<string, number> = {};
+  const quotesPatch: Record<string, DiskCachedQuoteEntry> = {};
+
+  const resolveFxToEur = async (rawCurrency: string): Promise<{ rate: number; divisor: number }> => {
+    const trimmed = String(rawCurrency || 'EUR').trim();
+    if (trimmed === 'EUR' || trimmed.toUpperCase() === 'EUR') {
+      return { rate: 1, divisor: 1 };
+    }
+    const isPence = trimmed === 'GBp' || trimmed === 'GBX';
+    const cur = isPence ? 'GBP' : trimmed.toUpperCase();
+    const divisor = isPence ? 100 : 1;
+
+    if (typeof liveFxRatesToEur[cur] === 'number' && liveFxRatesToEur[cur] > 0 && fxRatesPatch[cur]) {
+      return { rate: liveFxRatesToEur[cur], divisor };
+    }
+
+    const fxYahooPair =
+      cur === 'USD'
+        ? { symbol: 'EURUSD=X', invert: true }
+        : cur === 'GBP'
+          ? { symbol: 'GBPEUR=X', invert: false }
+          : cur === 'CHF'
+            ? { symbol: 'CHFEUR=X', invert: false }
+            : { symbol: `${cur}EUR=X`, invert: false };
+
+    try {
+      const fxJson = await yahooFetch(fxYahooPair.symbol);
+      const rawFxPrice = fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+      if (typeof rawFxPrice === 'number' && Number.isFinite(rawFxPrice) && rawFxPrice > 0) {
+        const rate = fxYahooPair.invert ? 1 / rawFxPrice : rawFxPrice;
+        const roundedRate = Math.round(rate * 100000) / 100000;
+        liveFxRatesToEur[cur] = roundedRate;
+        fxRatesPatch[cur] = roundedRate;
+        return { rate: roundedRate, divisor };
+      }
+    } catch {
+      // Fall back to disk cache or static FX rate
+    }
+
+    const cachedRate = diskCache.fxRatesToEur[cur];
+    if (typeof cachedRate === 'number' && Number.isFinite(cachedRate) && cachedRate > 0) {
+      return { rate: cachedRate, divisor };
+    }
+
+    return { rate: DEFAULT_FX_TO_EUR[cur] ?? 1, divisor };
+  };
+
+  const tryGoogleFinance = (sym: string): StockQuote | null => {
+    const gf = findCotationsGfQuote(parsedGf, sym);
+    if (!gf || gf.price <= 0) return null;
+    if (!isGoogleFinanceQuoteFresh(gf.tradetimeRaw, nowDate)) return null;
+
+    const price = round2(gf.price);
+    const change = round2(gf.change);
+    const changePercent = round2(gf.changePercent);
+    return {
+      ticker: sym,
+      name: sym,
+      price,
+      priceEur: price,
+      change,
+      changePercent,
+      currency: 'EUR',
+      dayHigh: price,
+      dayLow: price,
+      previousClose: round2(price - change),
+      timestamp: nowMs,
+      source: 'gf',
+      asOfIso: nowIso,
+      isStale: false,
+    };
+  };
+
+  const tryYahooFinance = async (sym: string): Promise<StockQuote | null> => {
+    const override = findCotationsGfOverride(parsedGf, sym);
+    const yahooTicker = override?.tickerYahoo || mapTickerToYahooDefault(sym);
+
+    try {
+      const json = await yahooFetch(yahooTicker);
+      const meta = json?.chart?.result?.[0]?.meta;
+
+      if (meta && typeof meta.regularMarketPrice === 'number' && meta.regularMarketPrice > 0) {
+        const rawPrice = meta.regularMarketPrice;
+        const prev =
+          meta.previousClose ||
+          meta.regularMarketPreviousClose ||
+          meta.chartPreviousClose ||
+          rawPrice;
+        const change =
+          typeof meta.fulldayChange === 'number'
+            ? meta.fulldayChange
+            : typeof meta.regularMarketChange === 'number'
+              ? meta.regularMarketChange
+              : rawPrice - prev;
+        const changePercent =
+          typeof meta.regularMarketChangePercent === 'number'
+            ? meta.regularMarketChangePercent
+            : typeof meta.fulldayChangePercent === 'number'
+              ? meta.fulldayChangePercent
+              : prev > 0
+                ? (change / prev) * 100
+                : 0;
+
+        const currency = String(meta.currency || 'EUR').trim() || 'EUR';
+        const { rate, divisor } = await resolveFxToEur(currency);
+        const priceEur = round2((rawPrice / divisor) * rate);
+        const tsMs = meta.regularMarketTime ? meta.regularMarketTime * 1000 : nowMs;
+        const quoteAsOfIso = new Date(tsMs).toISOString();
+
+        return {
+          ticker: sym,
+          name: meta.shortName || meta.longName || sym,
+          price: round2(rawPrice),
+          priceEur,
+          change: round2(change),
+          changePercent: round2(changePercent),
+          currency,
+          dayHigh: meta.regularMarketDayHigh || rawPrice,
+          dayLow: meta.regularMarketDayLow || rawPrice,
+          volume: meta.regularMarketVolume,
+          previousClose: prev,
+          timestamp: tsMs,
+          source: 'yahoo',
+          asOfIso: quoteAsOfIso,
+          isStale: false,
+        };
+      }
+    } catch (e: any) {
+      console.warn(`Failed to fetch ${sym}:`, e.message);
+    }
+    return null;
   };
 
   const CONCURRENCY_LIMIT = 6;
 
-  const fetchSingleQuote = async (sym: string): Promise<void> => {
-    const cacheKey = `stock_quote_${sym}`;
-    const now = Date.now();
-    if (cache[cacheKey] && now - cache[cacheKey].timestamp < CACHE_TTL_MS) {
-      result[sym] = cache[cacheKey].data;
+  const resolveSingleQuote = async (sym: string): Promise<void> => {
+    const memCacheKey = `stock_quote_${quotePriority}_${sym}`;
+    if (
+      !options?.skipMemoryCache &&
+      cache[memCacheKey] &&
+      nowMs - cache[memCacheKey].timestamp < CACHE_TTL_MS
+    ) {
+      result[sym] = cache[memCacheKey].data;
       return;
     }
 
-    try {
-      const yahooTicker = mapTicker(sym);
-      const encoded = encodeURIComponent(yahooTicker);
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`;
-      const json: any = await fetchJson(url);
-      const meta = json?.chart?.result?.[0]?.meta;
+    // Niveaux 1 & 2 selon priorité configurée (gf_first par défaut ou yahoo_first)
+    let resolvedQuote: StockQuote | null = null;
+    if (quotePriority === 'yahoo_first') {
+      resolvedQuote = (await tryYahooFinance(sym)) ?? tryGoogleFinance(sym);
+    } else {
+      resolvedQuote = tryGoogleFinance(sym) ?? (await tryYahooFinance(sym));
+    }
 
-      if (meta && typeof meta.regularMarketPrice === 'number') {
-        const price = meta.regularMarketPrice;
-        const prev = meta.previousClose || meta.regularMarketPreviousClose || meta.chartPreviousClose || price;
-        const change = typeof meta.fulldayChange === 'number'
-          ? meta.fulldayChange
-          : (typeof meta.regularMarketChange === 'number' ? meta.regularMarketChange : price - prev);
-        const changePercent = typeof meta.regularMarketChangePercent === 'number'
-          ? meta.regularMarketChangePercent
-          : (typeof meta.fulldayChangePercent === 'number'
-            ? meta.fulldayChangePercent
-            : (prev > 0 ? (change / prev) * 100 : 0));
-
-        const quote: StockQuote = {
-          ticker: sym, // Return original ticker
-          name: meta.shortName || meta.longName || sym,
-          price: Math.round(price * 100) / 100,
-          change: Math.round(change * 100) / 100,
-          changePercent: Math.round(changePercent * 100) / 100,
-          currency: meta.currency || 'EUR',
-          dayHigh: meta.regularMarketDayHigh || price,
-          dayLow: meta.regularMarketDayLow || price,
-          volume: meta.regularMarketVolume,
-          previousClose: prev,
-          timestamp: (meta.regularMarketTime ? meta.regularMarketTime * 1000 : now),
-        };
-
-        cache[cacheKey] = { data: quote, timestamp: now };
-        result[sym] = quote;
+    if (resolvedQuote) {
+      if (!options?.skipMemoryCache) {
+        cache[memCacheKey] = { data: resolvedQuote, timestamp: nowMs };
       }
-    } catch (e: any) {
-      console.warn(`Failed to fetch ${sym}:`, e.message);
-      // Silently skip failed individual tickers
+      quotesPatch[sym] = {
+        price: resolvedQuote.price,
+        currency: resolvedQuote.currency,
+        priceEur: resolvedQuote.priceEur,
+        change: resolvedQuote.change,
+        changePercent: resolvedQuote.changePercent,
+        source: resolvedQuote.source,
+        asOfIso: resolvedQuote.asOfIso,
+        name: resolvedQuote.name,
+        previousClose: resolvedQuote.previousClose,
+        dayHigh: resolvedQuote.dayHigh,
+        dayLow: resolvedQuote.dayLow,
+      };
+      result[sym] = resolvedQuote;
+      return;
+    }
+
+    // Niveau 3 : Cache disque atomique (Last Known Good)
+    const cachedDisk = findDiskCachedQuote(diskCache, sym);
+    if (cachedDisk && cachedDisk.price > 0) {
+      const cachedCur = cachedDisk.currency || 'EUR';
+      const isPence = cachedCur === 'GBp' || cachedCur === 'GBX';
+      const normCur = isPence ? 'GBP' : cachedCur.toUpperCase();
+      const fxRate =
+        normCur === 'EUR'
+          ? 1
+          : (diskCache.fxRatesToEur[normCur] ?? DEFAULT_FX_TO_EUR[normCur] ?? 1);
+      const priceEur =
+        cachedDisk.priceEur ?? round2((cachedDisk.price / (isPence ? 100 : 1)) * fxRate);
+
+      result[sym] = {
+        ticker: sym,
+        name: cachedDisk.name || sym,
+        price: round2(cachedDisk.price),
+        priceEur,
+        change: round2(cachedDisk.change),
+        changePercent: round2(cachedDisk.changePercent),
+        currency: cachedCur,
+        dayHigh: cachedDisk.dayHigh ?? round2(cachedDisk.price),
+        dayLow: cachedDisk.dayLow ?? round2(cachedDisk.price),
+        previousClose: cachedDisk.previousClose ?? round2(cachedDisk.price),
+        timestamp: Date.parse(cachedDisk.asOfIso) || nowMs,
+        source: 'disk_cache',
+        asOfIso: cachedDisk.asOfIso,
+        isStale: true,
+      };
+      return;
+    }
+
+    // Niveau 4 : Cours_Secours (Bloc B) puis lastKnownPrice du journal
+    const override = findCotationsGfOverride(parsedGf, sym);
+    if (override?.coursSecours && override.coursSecours > 0) {
+      const price = round2(override.coursSecours);
+      result[sym] = {
+        ticker: sym,
+        name: sym,
+        price,
+        priceEur: price,
+        change: 0,
+        changePercent: 0,
+        currency: 'EUR',
+        dayHigh: price,
+        dayLow: price,
+        previousClose: price,
+        timestamp: nowMs,
+        source: 'manual',
+        asOfIso: nowIso,
+        isStale: true,
+      };
+      return;
+    }
+
+    const journalPrice = options?.lastKnownPrices?.[sym];
+    if (typeof journalPrice === 'number' && Number.isFinite(journalPrice) && journalPrice > 0) {
+      const price = round2(journalPrice);
+      result[sym] = {
+        ticker: sym,
+        name: sym,
+        price,
+        priceEur: price,
+        change: 0,
+        changePercent: 0,
+        currency: 'EUR',
+        dayHigh: price,
+        dayLow: price,
+        previousClose: price,
+        timestamp: nowMs,
+        source: 'journal',
+        asOfIso: nowIso,
+        isStale: true,
+      };
     }
   };
 
   for (let i = 0; i < validSymbols.length; i += CONCURRENCY_LIMIT) {
     const batch = validSymbols.slice(i, i + CONCURRENCY_LIMIT);
-    await Promise.all(batch.map(fetchSingleQuote));
+    await Promise.all(batch.map(resolveSingleQuote));
+  }
+
+  if (Object.keys(quotesPatch).length > 0 || Object.keys(fxRatesPatch).length > 0) {
+    await mergeAndPersistQuotesDiskCache(
+      {
+        updatedAtIso: nowIso,
+        ...(Object.keys(fxRatesPatch).length > 0 ? { fxRatesToEur: fxRatesPatch } : {}),
+        ...(Object.keys(quotesPatch).length > 0 ? { quotes: quotesPatch } : {}),
+      },
+      options?.cacheFilePath
+    ).catch((persistErr) => {
+      console.warn('[MarketService] Échec persistance cache disque actions:', persistErr);
+    });
   }
 
   return result;

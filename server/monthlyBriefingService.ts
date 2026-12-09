@@ -38,6 +38,9 @@ export interface MonthlyBriefingDocument {
   readonly monthLabel: string;
   readonly generatedAt: string;
   readonly triggerKind: MonthlyBriefingTriggerKind;
+  readonly dataSourceMode?: 'legacy_travail' | 'journal_first';
+  readonly householdGrossNetWorthEur?: number;
+  readonly householdNetOfTaxWorthEur?: number;
   readonly eurUsdRate: number;
   readonly trailing12MonthsDividendsEur: EurAmount;
   readonly crowdfundingOverdueCount: number;
@@ -95,6 +98,9 @@ export const monthlyBriefingDocumentSchema = z.object({
   monthLabel: z.string().trim().min(1).max(64),
   generatedAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Horodatage ISO invalide.'),
   triggerKind: z.enum(MONTHLY_BRIEFING_TRIGGER_KINDS),
+  dataSourceMode: z.enum(['legacy_travail', 'journal_first']).optional(),
+  householdGrossNetWorthEur: z.number().finite().optional(),
+  householdNetOfTaxWorthEur: z.number().finite().optional(),
   eurUsdRate: z.number().finite().positive().max(10),
   trailing12MonthsDividendsEur: eurNonNegativeSchema,
   crowdfundingOverdueCount: z.number().int().min(0).max(500),
@@ -115,7 +121,13 @@ export interface MonthlyBriefingDependencies {
   readonly loadSettings?: () => Promise<AppSettingsData>;
   readonly loadMarketSummary?: () => Promise<MarketSummary | null>;
   readonly loadAgentResume?: () => Promise<{
+    dataSourceMode?: 'legacy_travail' | 'journal_first';
+    market?: {
+      eurUsd?: number;
+    };
     householdSummary: {
+      grossNetWorthEur?: number | null;
+      netOfTaxWorthEur?: number | null;
       currentYearDividendsEur: number | null;
       crowdfundingOverdueCount: number;
       envelopes: ReadonlyArray<{
@@ -263,12 +275,22 @@ function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
 
 function findEnvelopeGross(
   resume: Awaited<ReturnType<NonNullable<MonthlyBriefingDependencies['loadAgentResume']>>>,
-  idFragment: string
+  canonicalId: string,
+  aliases: ReadonlyArray<string> = []
 ): EurAmount {
-  const env = resume?.householdSummary?.envelopes?.find((e) =>
-    e.id.toLowerCase().includes(idFragment.toLowerCase())
+  const envelopes = resume?.householdSummary?.envelopes ?? [];
+  const candidates = [canonicalId, ...aliases].map((a) => a.toLowerCase());
+  const nonCashEnvelopes = envelopes.filter((e) => !e.id.toLowerCase().startsWith('cash_'));
+
+  const exact = nonCashEnvelopes.find((e) => candidates.includes(e.id.toLowerCase()));
+  if (exact) {
+    return toNonNegativeEurAmount(exact.grossValueEur ?? 0);
+  }
+
+  const partial = nonCashEnvelopes.find((e) =>
+    candidates.some((c) => e.id.toLowerCase().includes(c))
   );
-  return toNonNegativeEurAmount(env?.grossValueEur ?? 0);
+  return toNonNegativeEurAmount(partial?.grossValueEur ?? 0);
 }
 
 function findChildTotal(
@@ -277,6 +299,23 @@ function findChildTotal(
 ): EurAmount {
   const acc = resume?.childrenExcludedSummary?.accounts?.find((a) => a.account === accountKey);
   return toNonNegativeEurAmount(acc?.totalValueEur ?? 0);
+}
+
+export function extractMonthlyBriefingPortfolioSnapshot(
+  agentResume: Awaited<ReturnType<NonNullable<MonthlyBriefingDependencies['loadAgentResume']>>>
+): NonNullable<InvestmentPlanRequest['portfolioSnapshot']> {
+  return {
+    peaTotalEur: findEnvelopeGross(agentResume, 'pea_principal', ['pea']),
+    peaFranceTotalEur: findEnvelopeGross(agentResume, 'pea_france'),
+    peaPmeTotalEur: findEnvelopeGross(agentResume, 'pea_pme'),
+    ctoTotalEur: findEnvelopeGross(agentResume, 'cto', ['compte_ordi_bourso']),
+    revolutTotalEur: findEnvelopeGross(agentResume, 'revolut', ['invested_actions_revolut']),
+    cryptoTotalEur: findEnvelopeGross(agentResume, 'crypto'),
+    crowdfundingTotalEur: findEnvelopeGross(agentResume, 'crowdfunding'),
+    peaCassioTotalEur: findChildTotal(agentResume, 'PEA_Cassio'),
+    peaOrpheeTotalEur: findChildTotal(agentResume, 'PEA_Orphee'),
+    topPositions: [],
+  };
 }
 
 /**
@@ -311,10 +350,15 @@ export async function generateAndPersistMonthlyBriefing(
     (pockets.PEA_CASSIO ?? 0) + (pockets.PEA_ORPHEE ?? 0)
   );
 
-  const eurUsdRate =
+  const rawEurUsd =
     marketSummary && Number.isFinite(marketSummary.eurUsd.rate) && marketSummary.eurUsd.rate > 0
-      ? Number(marketSummary.eurUsd.rate.toFixed(4))
-      : 1.08;
+      ? marketSummary.eurUsd.rate
+      : agentResume?.market?.eurUsd &&
+          Number.isFinite(agentResume.market.eurUsd) &&
+          agentResume.market.eurUsd > 0
+        ? agentResume.market.eurUsd
+        : 1.08;
+  const eurUsdRate = Number(rawEurUsd.toFixed(4));
 
   const dividendsEur = toNonNegativeEurAmount(
     agentResume?.householdSummary?.currentYearDividendsEur ?? 0
@@ -349,18 +393,7 @@ export async function generateAndPersistMonthlyBriefing(
         eurUsdRate,
         cac40ChangePct: marketSummary?.cac40.changePct,
       },
-      portfolioSnapshot: {
-        peaTotalEur: findEnvelopeGross(agentResume, 'pea_principal'),
-        peaFranceTotalEur: findEnvelopeGross(agentResume, 'pea_france'),
-        peaPmeTotalEur: findEnvelopeGross(agentResume, 'pea_pme'),
-        ctoTotalEur: findEnvelopeGross(agentResume, 'cto'),
-        revolutTotalEur: findEnvelopeGross(agentResume, 'revolut'),
-        cryptoTotalEur: findEnvelopeGross(agentResume, 'crypto'),
-        crowdfundingTotalEur: findEnvelopeGross(agentResume, 'crowdfunding'),
-        peaCassioTotalEur: findChildTotal(agentResume, 'PEA_Cassio'),
-        peaOrpheeTotalEur: findChildTotal(agentResume, 'PEA_Orphee'),
-        topPositions: [],
-      },
+      portfolioSnapshot: extractMonthlyBriefingPortfolioSnapshot(agentResume),
     };
 
     try {
@@ -396,6 +429,13 @@ export async function generateAndPersistMonthlyBriefing(
     monthLabel: paris.monthLabel,
     generatedAt: nowDate.toISOString(),
     triggerKind,
+    dataSourceMode: agentResume?.dataSourceMode ?? settings.dataSourceMode,
+    ...(typeof agentResume?.householdSummary?.grossNetWorthEur === 'number'
+      ? { householdGrossNetWorthEur: agentResume.householdSummary.grossNetWorthEur }
+      : {}),
+    ...(typeof agentResume?.householdSummary?.netOfTaxWorthEur === 'number'
+      ? { householdNetOfTaxWorthEur: agentResume.householdSummary.netOfTaxWorthEur }
+      : {}),
     eurUsdRate,
     trailing12MonthsDividendsEur: dividendsEur,
     crowdfundingOverdueCount: overdueCount,

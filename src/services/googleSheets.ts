@@ -11,6 +11,29 @@ export const PRIVATE_MASTER_SHEET_ID = '1_lDxzDdHzklbWzuOyTNqdv4bu-M51XNIvzZBNqr
 // The published Google Sheets document ID (legacy CSV fallback)
 const SHEET_ID = '2PACX-1vTYsTEcfvPPz7TjOVhk6rpQq-yfgGN-FzrwzWruwrFOfdfizjlKJXBE4CMdoAf6KgEOcpqhm-RttHC1';
 
+export const FINDASH_MASTER_TABS = [
+  'Actions PEA',
+  'Actions_CTO_PEA_PME',
+  'Revolut_action_data',
+  'PEA_France',
+  'PEA_Cassio',
+  'PEA_Orphee',
+  'Crypto',
+  'Crowdfunding',
+  'Patrimoine',
+  'Historique',
+  'Historique_Tableau',
+  'Cotations_GF',
+] as const;
+
+export const OPTIONAL_CLIENT_LEGACY_SHEETS = new Set([
+  'Travail_PEA',
+  'Travail_CTO_PEAPME',
+  'Travail_Revolut',
+  'Dividendes_Annuel',
+  'Cotations_GF',
+]);
+
 // Mapping of sheet names to their respective GIDs
 export const SHEET_GIDS: Record<string, string> = {
   'Actions PEA': '0',
@@ -29,6 +52,7 @@ export const SHEET_GIDS: Record<string, string> = {
   'Historique': '826876759',
   'Patrimoine_Détail': '524707751',
   'Dividendes_Annuel': '1609636632',
+  'Cotations_GF': '',
 };
 
 import { parseNumericString, parseNumberOrZero, parseFinancialDate, ParsedFinancialDate } from './financialParsers';
@@ -101,6 +125,10 @@ function parseCsvSafely(csvText: string): any[] {
 
 // Check whether parsed CSV dataset is non-empty and has actual data
 function isValidDataset(sheetName: string, parsedData: any[]): boolean {
+  if (OPTIONAL_CLIENT_LEGACY_SHEETS.has(sheetName)) {
+    return true;
+  }
+
   if (!parsedData || parsedData.length === 0) return false;
 
   if (sheetName === 'Patrimoine') {
@@ -117,21 +145,6 @@ function isValidDataset(sheetName: string, parsedData: any[]): boolean {
       const nom = String(r['Nom'] || '');
       const val = typeof r['Valeur'] === 'number' ? r['Valeur'] : parseNumericString(r['Valeur']);
       return nom && !nom.includes('Chargement') && typeof val === 'number' && val > 0;
-    });
-  }
-
-  if (sheetName === 'Travail_PEA') {
-    return parsedData.some((r) => {
-      const name = String(r['Nom'] || r['Société'] || r['Ticker'] || '');
-      return name.includes('Airbus') || name.includes('Total') || name.includes('Axa') || name.includes('Orange') || name.includes('Sanofi');
-    });
-  }
-
-  if (sheetName === 'Travail_CTO_PEAPME') {
-    return parsedData.some((r) => {
-      const name = String(r['Nom'] || r['Société'] || r['Ticker'] || '');
-      const comp = String(r['Compte'] || '');
-      return name && !name.includes('Chargement') && (comp.includes('PEA') || comp.toLowerCase().includes('ordinaire'));
     });
   }
 

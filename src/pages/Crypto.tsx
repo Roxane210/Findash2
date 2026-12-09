@@ -5,12 +5,16 @@ import {
   fetchMarketSummary,
   getCachedMarketSummary,
   subscribeMarketSummary,
+  type CryptoQuote,
+  type MarketSummary,
 } from '../services/marketApi';
-import { computeCryptoPortfolio } from '../services/cryptoCalculator';
+import {
+  computeCryptoPortfolio,
+  type LiveCryptoPriceOverride,
+} from '../services/cryptoCalculator';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
-import { computeNetFiscalMetrics } from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import {
   PieChart,
@@ -47,21 +51,34 @@ function formatUSD(val: number): string {
   return formatUSDGlobal(val);
 }
 
+function formatQuoteDayMonth(iso?: string): string {
+  const dt = iso ? new Date(iso) : new Date();
+  const safe = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  const parts = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    day: '2-digit',
+    month: '2-digit',
+  }).formatToParts(safe);
+  const d = parts.find((p) => p.type === 'day')?.value ?? '--';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '--';
+  return `${d}/${m}`;
+}
+
 export default function Crypto() {
   const navigate = useNavigate();
   const { isPrivate, taxMode } = usePrivacy();
-  const { cryptoLatentGain, syncVersion } = usePortfolioTotals();
+  const { syncVersion, dataSourceMode } = usePortfolioTotals();
   const [rawData, setRawData] = useState<Record<string, unknown>[]>([]);
   const [patrimoineData, setPatrimoineData] = useState<Record<string, unknown>[]>([]);
-  const [bannerEurUsdRate, setBannerEurUsdRate] = useState<number | null>(
-    () => getCachedMarketSummary()?.eurUsd.rate ?? null
+  const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(() =>
+    getCachedMarketSummary()
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     return subscribeMarketSummary((summary) => {
-      setBannerEurUsdRate(summary.eurUsd.rate);
+      setMarketSummary(summary);
     });
   }, []);
 
@@ -69,15 +86,15 @@ export default function Crypto() {
     setLoading(true);
     setError(null);
     try {
-      const [cryptoSheet, patSheet, marketSummary] = await Promise.all([
+      const [cryptoSheet, patSheet, fetchedSummary] = await Promise.all([
         fetchSheetData('Crypto'),
-        fetchSheetData('Patrimoine'),
-        fetchMarketSummary(),
+        fetchSheetData('Patrimoine').catch(() => []),
+        fetchMarketSummary().catch(() => getCachedMarketSummary()),
       ]);
       setRawData(cryptoSheet);
       setPatrimoineData(patSheet);
-      if (marketSummary?.eurUsd?.rate) {
-        setBannerEurUsdRate(marketSummary.eurUsd.rate);
+      if (fetchedSummary) {
+        setMarketSummary(fetchedSummary);
       }
     } catch (err: unknown) {
       const message =
@@ -90,20 +107,76 @@ export default function Crypto() {
 
   useEffect(() => {
     loadData();
-  }, [syncVersion]);
+  }, [syncVersion, dataSourceMode]);
 
-  const { positions, totalEUR, totalUSD, eurUsdRate } = useMemo(
-    () => computeCryptoPortfolio({ rawData, patrimoineData, bannerEurUsdRate }),
-    [rawData, patrimoineData, bannerEurUsdRate]
+  const liveCryptoQuotes = useMemo(() => {
+    const map: Record<string, LiveCryptoPriceOverride> = {};
+    if (!marketSummary?.crypto) return map;
+    for (const [sym, q] of Object.entries(marketSummary.crypto) as Array<
+      [string, CryptoQuote | undefined]
+    >) {
+      if (q && typeof q.priceEur === 'number' && q.priceEur > 0) {
+        map[sym.toUpperCase()] = {
+          priceEur: q.priceEur,
+          priceUsd: q.priceUsd,
+          isStale: Boolean(q.isStale || q.source === 'disk_cache'),
+          source: q.source,
+        };
+      }
+    }
+    return map;
+  }, [marketSummary]);
+
+  const { positions, totalEUR, totalUSD, totalCostBasisEur, eurUsdRate } = useMemo(
+    () =>
+      computeCryptoPortfolio({
+        rawData,
+        patrimoineData,
+        bannerEurUsdRate: marketSummary?.eurUsd?.rate ?? null,
+        liveCryptoQuotes,
+        usePatrimoineFallback: dataSourceMode === 'legacy_travail',
+      }),
+    [rawData, patrimoineData, marketSummary?.eurUsd?.rate, liveCryptoQuotes, dataSourceMode]
   );
 
-  const fiscalMetrics = useMemo(
-    () => computeNetFiscalMetrics(totalEUR, cryptoLatentGain, 'CTO_PFU'),
-    [totalEUR, cryptoLatentGain]
+  const heldPositions = useMemo(
+    () => positions.filter((p) => p.amount > 0 || p.valueEUR > 0),
+    [positions]
+  );
+  const positionsWithKnownCost = useMemo(
+    () => heldPositions.filter((p) => p.costBasisEur !== null),
+    [heldPositions]
+  );
+  const positionsMissingCost = useMemo(
+    () => heldPositions.filter((p) => p.costBasisEur === null),
+    [heldPositions]
+  );
+  const staleHeldPositions = useMemo(
+    () =>
+      heldPositions.filter((p) => {
+        const meta = marketSummary?.crypto?.[p.symbol];
+        return p.isStaleQuote || Boolean(meta?.isStale || meta?.source === 'disk_cache');
+      }),
+    [heldPositions, marketSummary?.crypto]
   );
 
-  const displayedTotalEUR = taxMode === 'net' ? fiscalMetrics.netValue : totalEUR;
-  const displayedTotalUSD = taxMode === 'net' ? fiscalMetrics.netValue * eurUsdRate : totalUSD;
+  const estimatedPfuTaxEur = useMemo(
+    () =>
+      positionsWithKnownCost.reduce(
+        (sum, p) => sum + Math.max(0, p.latentGainEur ?? 0) * 0.3,
+        0
+      ),
+    [positionsWithKnownCost]
+  );
+
+  const knownCostGainEur = useMemo(() => {
+    if (positionsWithKnownCost.length === 0) return null;
+    return positionsWithKnownCost.reduce((sum, p) => sum + (p.latentGainEur ?? 0), 0);
+  }, [positionsWithKnownCost]);
+
+  const netTotalEUR = Math.max(0, totalEUR - estimatedPfuTaxEur);
+  const displayedTotalEUR = taxMode === 'net' ? netTotalEUR : totalEUR;
+  const displayedTotalUSD = taxMode === 'net' ? netTotalEUR * eurUsdRate : totalUSD;
 
   if (loading && rawData.length === 0) {
     return <DashboardPageSkeleton rows={3} />;
@@ -129,10 +202,21 @@ export default function Crypto() {
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
-            <Coins className="w-6 h-6 text-purple-400" />
-            Portefeuille Cryptomonnaies
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
+              <Coins className="w-6 h-6 text-purple-400" />
+              Portefeuille Cryptomonnaies
+            </h1>
+            {staleHeldPositions.length > 0 && (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                Cours figé au{' '}
+                {formatQuoteDayMonth(
+                  marketSummary?.crypto?.[staleHeldPositions[0].symbol]?.asOfIso ??
+                    marketSummary?.crypto?.[staleHeldPositions[0].symbol]?.lastUpdated
+                )}
+              </span>
+            )}
+          </div>
           <p className="text-sm text-zinc-400 mt-0.5">
             Suivi des crypto-actifs majeurs, valorisations temps réel EUR / USD et allocation
           </p>
@@ -156,6 +240,23 @@ export default function Crypto() {
         </div>
       </div>
 
+      {positionsMissingCost.length > 0 && (
+        <div
+          role="status"
+          className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 flex items-start gap-2.5"
+        >
+          <Info className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+          <div>
+            <span className="font-semibold text-amber-300">Coût non renseigné</span> sur{' '}
+            <span className="font-mono">{positionsMissingCost.map((p) => p.symbol).join(', ')}</span> :
+            renseignez la colonne <span className="font-mono text-amber-100">Cout_Achat</span> (coût total
+            investi en EUR pour toute la ligne, ou <span className="font-mono">0</span> pour un airdrop /
+            staking) dans l&apos;onglet <span className="font-mono">Crypto</span> pour afficher la plus-value
+            et le PFU 30 % sans estimation artificielle.
+          </div>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total EUR */}
@@ -174,12 +275,25 @@ export default function Crypto() {
             </div>
             <div className="text-xs text-zinc-400 mt-2 flex items-center gap-1.5">
               {taxMode === 'net' ? (
-                <span>
-                  PFU 30% latent : <strong className="font-mono text-amber-300">-{formatEUR(fiscalMetrics.estimatedTax)}</strong>
-                </span>
+                positionsWithKnownCost.length === 0 && heldPositions.length > 0 ? (
+                  <span className="text-amber-300">Coût non renseigné (PFU non calculé)</span>
+                ) : (
+                  <span>
+                    PFU 30% latent :{' '}
+                    <strong className="font-mono text-amber-300">-{formatEUR(estimatedPfuTaxEur)}</strong>
+                    {positionsMissingCost.length > 0 && (
+                      <span className="text-zinc-500">
+                        {' '}
+                        (hors {positionsMissingCost.length} sans coût)
+                      </span>
+                    )}
+                  </span>
+                )
               ) : (
                 <>
-                  <span className="text-purple-400 font-medium">3 actifs détenus</span>
+                  <span className="text-purple-400 font-medium">
+                    {heldPositions.length} {heldPositions.length > 1 ? 'actifs détenus' : 'actif détenu'}
+                  </span>
                   <span>·</span>
                   <span>100% spot</span>
                 </>
@@ -372,58 +486,119 @@ export default function Crypto() {
                   <th className="py-3 px-3 font-medium text-right">Cours Actuel (€)</th>
                   <th className="py-3 px-3 font-medium text-right">Valeur Totale ($)</th>
                   <th className="py-3 px-3 font-medium text-right">Valeur Totale (€)</th>
+                  <th className="py-3 px-3 font-medium text-right">Coût d&apos;achat / +/- Value</th>
                   <th className="py-3 px-4 font-medium text-right">Part Crypto</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
-                {positions.map((pos) => (
-                  <tr key={pos.symbol} className="hover:bg-zinc-800/30 transition-colors">
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-3">
-                        <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs border ${pos.iconBg}`}
-                        >
-                          {pos.symbol}
+                {positions.map((pos) => {
+                  const quoteMeta = marketSummary?.crypto?.[pos.symbol];
+                  const isStale =
+                    pos.isStaleQuote ||
+                    Boolean(quoteMeta?.isStale || quoteMeta?.source === 'disk_cache');
+                  const asOfIso = quoteMeta?.asOfIso ?? quoteMeta?.lastUpdated;
+
+                  return (
+                    <tr key={pos.symbol} className="hover:bg-zinc-800/30 transition-colors">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-3">
+                          <div
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-xs border ${pos.iconBg}`}
+                          >
+                            {pos.symbol}
+                          </div>
+                          <div>
+                            <div className="font-semibold text-white">{pos.name}</div>
+                            <div className="text-[11px] text-zinc-500">{pos.symbol}</div>
+                          </div>
                         </div>
-                        <div>
-                          <div className="font-semibold text-white">{pos.name}</div>
-                          <div className="text-[11px] text-zinc-500">{pos.symbol}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-zinc-200">
-                      {isPrivate
-                        ? `•••• ${pos.symbol}`
-                        : `${pos.amount.toLocaleString('fr-FR', { maximumFractionDigits: 7 })} ${pos.symbol}`}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-zinc-300">
-                      {formatUSD(pos.priceUSD)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-zinc-300">
-                      {formatEUR(pos.priceEUR)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-blue-400">
-                      {formatUSD(pos.valueUSD)}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-purple-400">
-                      {formatEUR(pos.valueEUR)}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-500/10 text-purple-300 border border-purple-500/20">
-                        {pos.share.toFixed(1)}%
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-zinc-200">
+                        {isPrivate
+                          ? `•••• ${pos.symbol}`
+                          : `${pos.amount.toLocaleString('fr-FR', { maximumFractionDigits: 7 })} ${pos.symbol}`}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-zinc-300">
+                        {formatUSD(pos.priceUSD)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-medium text-zinc-300">
+                        <div>{formatEUR(pos.priceEUR)}</div>
+                        {isStale && (
+                          <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            Cours figé au {formatQuoteDayMonth(asOfIso)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-blue-400">
+                        {formatUSD(pos.valueUSD)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-purple-400">
+                        {formatEUR(pos.valueEUR)}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        {pos.costBasisEur === null ? (
+                          <span className="text-[11px] font-sans text-amber-300/90">
+                            Coût non renseigné
+                          </span>
+                        ) : (
+                          <div>
+                            <div
+                              className={`font-semibold ${
+                                (pos.latentGainEur ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {formatEUR(pos.latentGainEur ?? 0, { showSign: true })}
+                              {pos.latentGainPct !== null && (
+                                <span className="ml-1 text-[10px]">
+                                  ({pos.latentGainPct >= 0 ? '+' : ''}
+                                  {pos.latentGainPct.toFixed(1)} %)
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-zinc-400">
+                              Coût : {formatEUR(pos.costBasisEur)}
+                              {pos.costBasisEur === 0 ? ' (airdrop / staking)' : ''}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <span className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                          {pos.share.toFixed(1)}%
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
               <tfoot className="bg-zinc-950/80 border-t border-zinc-800 font-semibold">
                 <tr>
                   <td className="py-3 px-4 text-white">Total Crypto</td>
-                  <td className="py-3 px-3 text-right text-zinc-400">3 actifs</td>
+                  <td className="py-3 px-3 text-right text-zinc-400">
+                    {heldPositions.length} {heldPositions.length > 1 ? 'actifs' : 'actif'}
+                  </td>
                   <td className="py-3 px-3 text-right text-zinc-500">-</td>
                   <td className="py-3 px-3 text-right text-zinc-500">-</td>
                   <td className="py-3 px-3 text-right text-blue-400">{formatUSD(totalUSD)}</td>
                   <td className="py-3 px-3 text-right text-purple-400 text-sm">{formatEUR(totalEUR)}</td>
+                  <td className="py-3 px-3 text-right font-mono tabular-nums">
+                    {knownCostGainEur === null ? (
+                      <span className="text-[11px] font-sans text-amber-300/90">
+                        Coût non renseigné
+                      </span>
+                    ) : (
+                      <div>
+                        <span className={knownCostGainEur >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {formatEUR(knownCostGainEur, { showSign: true })}
+                        </span>
+                        {totalCostBasisEur !== null && (
+                          <div className="text-[10px] text-zinc-400">
+                            Coût : {formatEUR(totalCostBasisEur)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </td>
                   <td className="py-3 px-4 text-right text-white">100.0%</td>
                 </tr>
               </tfoot>

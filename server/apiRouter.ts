@@ -26,6 +26,8 @@ import {
   getMarketSummary,
   getBenchmarkSeries,
   clearMarketCache,
+  type MarketSummary,
+  type StockQuote,
 } from './marketService';
 import {
   getBackendSheetData,
@@ -34,6 +36,7 @@ import {
   clearSheetsCache,
   appendBackendSheetRows,
 } from './googleSheetsService';
+import { ensureDailyBackup, getBackupsStatus, runBackupNow } from './backupService';
 import {
   isAppAuthEnabled,
   getConfiguredUsername,
@@ -51,11 +54,19 @@ import {
 } from './authService';
 import { agentRouter } from './agentRouter';
 import {
+  buildAgentPriceSnapshot,
+  buildAgentSnapshotFromData,
   clearAgentPortfolioCache,
+  collectAgentQuoteSymbols,
+  formatAgentResumePayload,
   getAgentEcheancierPayload,
 } from './agentPortfolioService';
 import { isAgentApiEnabled } from './agentAuthMiddleware';
-import { getSnapshotCronStatus, triggerAutoSnapshotNow } from './snapshotCronService';
+import {
+  computeCronSnapshotPayload,
+  getSnapshotCronStatus,
+  triggerAutoSnapshotNow,
+} from './snapshotCronService';
 import {
   generateAndPersistMonthlyBriefing,
   getOrCreateMonthlyBriefing,
@@ -78,6 +89,8 @@ import {
   type InvestmentPlanRequest,
   type InvestmentRefineRequest,
 } from '../src/services/peaCashDomain';
+import type { SheetRow } from '../src/services/financialParsers';
+import { runShadowCheck } from '../src/services/shadowCheckEngine';
 import { APP_VERSION } from '../src/config/appVersion';
 import { z } from 'zod';
 import {
@@ -106,6 +119,8 @@ import {
   updateSettingsBodySchema,
   investmentPlanRequestSchema,
   investmentRefineRequestSchema,
+  shadowCheckRunBodySchema,
+  backupRunBodySchema,
 } from './schemas';
 
 function sendValidationError(
@@ -133,6 +148,43 @@ function validateOrRespond<T>(
   return parsed.data;
 }
 
+export interface MigrationShadowCheckTestDeps {
+  readonly fetchSheets?: (
+    names: string[],
+    forceRefresh: boolean,
+    googleOAuthToken?: string
+  ) => Promise<Record<string, SheetRow[]>>;
+  readonly fetchMarketSummary?: () => Promise<MarketSummary>;
+  readonly fetchStockQuotes?: (symbols: string[]) => Promise<Record<string, StockQuote>>;
+  readonly getSettings?: () => Promise<AppSettingsData>;
+  readonly nowProvider?: () => Date;
+}
+
+let shadowCheckTestDeps: MigrationShadowCheckTestDeps | null = null;
+
+export function setMigrationShadowCheckDepsForTests(
+  deps: MigrationShadowCheckTestDeps | null
+): void {
+  shadowCheckTestDeps = deps;
+}
+
+const SHADOW_CHECK_SHEET_NAMES = [
+  'Patrimoine',
+  'Historique',
+  'Historique_Tableau',
+  'Actions PEA',
+  'Actions_CTO_PEA_PME',
+  'Revolut_action_data',
+  'PEA_France',
+  'PEA_Cassio',
+  'PEA_Orphee',
+  'Crypto',
+  'Crowdfunding',
+  'Cotations_GF',
+  'Travail_PEA',
+  'Travail_CTO_PEAPME',
+];
+
 async function handleSheetsBatch(
   req: Request,
   res: Response,
@@ -141,6 +193,26 @@ async function handleSheetsBatch(
 ): Promise<void> {
   const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
   const sheets = await getBackendBatchSheetsData(names, forceRefresh, googleOAuthToken);
+
+  const isFullBatch =
+    names.length >= 8 ||
+    (names.includes('Patrimoine') &&
+      names.includes('Actions PEA') &&
+      names.includes('Crypto') &&
+      names.includes('Crowdfunding'));
+  if (isFullBatch && !shadowCheckTestDeps) {
+    const unwrappedSheets: Record<string, SheetRow[]> = {};
+    for (const [k, entry] of Object.entries(sheets)) {
+      unwrappedSheets[k] = Array.isArray(entry?.data) ? entry.data : [];
+    }
+    void ensureDailyBackup({
+      sheets: unwrappedSheets,
+      googleOAuthToken,
+    }).catch((err) => {
+      console.warn('[BackupService] Échec sauvegarde quotidienne NAS:', err);
+    });
+  }
+
   res.json({
     success: true,
     count: Object.keys(sheets).length,
@@ -471,6 +543,15 @@ apiRouter.put('/settings', async (req: Request, res: Response) => {
     if (bodyData.savedRetirementScenarios !== undefined) {
       patch.savedRetirementScenarios =
         bodyData.savedRetirementScenarios as AppSettingsData['savedRetirementScenarios'];
+    }
+    if (bodyData.cashReconciliationState !== undefined) {
+      patch.cashReconciliationState = bodyData.cashReconciliationState;
+    }
+    if (bodyData.dataSourceMode !== undefined) {
+      patch.dataSourceMode = bodyData.dataSourceMode;
+    }
+    if (bodyData.quotePriority !== undefined) {
+      patch.quotePriority = bodyData.quotePriority;
     }
 
     const settings = await updateAppSettings(patch);
@@ -1076,6 +1157,169 @@ apiRouter.patch('/briefing/monthly/steps', async (req: Request, res: Response) =
     res.status(500).json({
       success: false,
       error: getErrorMessage(error, 'Erreur lors de la mise à jour de la routine mensuelle.'),
+    });
+  }
+});
+
+// --- FinDash v4.3 (Lot 2) — Shadow Check & Sauvegardes NAS ---
+
+apiRouter.post('/migration/shadow-check', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, shadowCheckRunBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+    const nowDate = shadowCheckTestDeps?.nowProvider?.() ?? new Date();
+
+    const fetchSheetsFn = shadowCheckTestDeps?.fetchSheets
+      ? shadowCheckTestDeps.fetchSheets
+      : async (names: string[], refresh: boolean, token?: string) => {
+          const batch = await getBackendBatchSheetsData(names, refresh, token);
+          const out: Record<string, SheetRow[]> = {};
+          for (const [k, entry] of Object.entries(batch)) {
+            out[k] = Array.isArray(entry?.data) ? entry.data : [];
+          }
+          return out;
+        };
+    const fetchSummaryFn = shadowCheckTestDeps?.fetchMarketSummary ?? getMarketSummary;
+    const fetchQuotesFn = shadowCheckTestDeps?.fetchStockQuotes ?? getStockQuotes;
+    const getSettingsFn = shadowCheckTestDeps?.getSettings ?? getAppSettings;
+
+    const [rawSheets, settings, marketSummary] = await Promise.all([
+      fetchSheetsFn(SHADOW_CHECK_SHEET_NAMES, bodyData.refreshSheets, googleOAuthToken),
+      getSettingsFn(),
+      fetchSummaryFn().catch(() => null),
+    ]);
+
+    const sheetsInput = {
+      patrimoineRows: rawSheets['Patrimoine'] ?? [],
+      historiqueRows: rawSheets['Historique'] ?? [],
+      historiqueTableauRows: rawSheets['Historique_Tableau'] ?? [],
+      actionsPeaRows: rawSheets['Actions PEA'] ?? [],
+      actionsCtoPmeRows: rawSheets['Actions_CTO_PEA_PME'] ?? [],
+      revolutRows: rawSheets['Revolut_action_data'] ?? [],
+      peaFranceRows: rawSheets['PEA_France'] ?? [],
+      peaCassioRows: rawSheets['PEA_Cassio'] ?? [],
+      peaOrpheeRows: rawSheets['PEA_Orphee'] ?? [],
+      cryptoRows: rawSheets['Crypto'] ?? [],
+      crowdfundingRows: rawSheets['Crowdfunding'] ?? [],
+      cotationsGfRows: rawSheets['Cotations_GF'] ?? [],
+      travailPeaRows: rawSheets['Travail_PEA'] ?? [],
+      travailCtoPmeRows: rawSheets['Travail_CTO_PEAPME'] ?? [],
+    };
+
+    const quoteSymbols = collectAgentQuoteSymbols(sheetsInput);
+    const liveQuotes =
+      quoteSymbols.length > 0
+        ? await fetchQuotesFn(quoteSymbols).catch(() => ({} as Record<string, StockQuote>))
+        : {};
+    const priceSnapshot = buildAgentPriceSnapshot(
+      marketSummary,
+      liveQuotes,
+      nowDate.toISOString()
+    );
+
+    const agentSnap = buildAgentSnapshotFromData({
+      sheets: sheetsInput,
+      priceSnapshot,
+      cac40: marketSummary?.cac40
+        ? { price: marketSummary.cac40.price, changePercent: marketSummary.cac40.changePercent }
+        : null,
+      cryptoSummary: {
+        btcEur: marketSummary?.crypto?.BTC?.priceEur ?? null,
+        ethEur: marketSummary?.crypto?.ETH?.priceEur ?? null,
+      },
+      peaCashPockets: settings.peaCashPockets,
+      fiscalOverrides: settings.fiscalOverrides,
+      dataSourceMode: settings.dataSourceMode,
+      nowDate,
+    });
+    const agentResumeFormatted = formatAgentResumePayload(agentSnap, false);
+
+    const cronPayload = computeCronSnapshotPayload({
+      dataSourceMode: settings.dataSourceMode,
+      peaCashPockets: settings.peaCashPockets,
+      fiscalOverrides: settings.fiscalOverrides,
+      priceSnapshot,
+      nowDate,
+      sheets: sheetsInput,
+    });
+
+    const report = runShadowCheck({
+      sheets: sheetsInput,
+      priceSnapshot,
+      settings: {
+        dataSourceMode: settings.dataSourceMode,
+        quotePriority: settings.quotePriority,
+        peaCashPockets: settings.peaCashPockets,
+        fiscalOverrides: settings.fiscalOverrides,
+        cashReconciliationState: settings.cashReconciliationState,
+      },
+      agentResume: {
+        grossNetWorthEur: agentResumeFormatted.householdSummary.grossNetWorthEur ?? 0,
+        netOfTaxWorthEur: agentResumeFormatted.householdSummary.netOfTaxWorthEur ?? 0,
+        childrenHouseholdContributionEur:
+          agentResumeFormatted.childrenExcludedSummary.includedInHouseholdNetWorth ? 1 : 0,
+      },
+      cronSnapshotPayload: {
+        netWorthEur: cronPayload.netWorthEur,
+        netOfTaxWorthEur: cronPayload.netOfTaxWorthEur,
+        canonicalRows: cronPayload.canonicalRows,
+      },
+      nowDate,
+    });
+
+    res.json({
+      success: true,
+      ...report,
+    });
+  } catch (error: unknown) {
+    console.error('API POST /migration/shadow-check error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, "Erreur lors de l'audit Shadow Check."),
+    });
+  }
+});
+
+apiRouter.get('/backups/status', async (_req: Request, res: Response) => {
+  try {
+    const status = await getBackupsStatus();
+    res.json({
+      success: true,
+      ...status,
+    });
+  } catch (error: unknown) {
+    console.error('API GET /backups/status error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la lecture des sauvegardes NAS.'),
+    });
+  }
+});
+
+apiRouter.post('/backups/run', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, backupRunBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+    const backup = await runBackupNow({
+      forceRefreshSheets: bodyData.refreshSheets,
+      googleOAuthToken,
+    });
+    const status = await getBackupsStatus();
+
+    res.json({
+      success: true,
+      backup,
+      status,
+    });
+  } catch (error: unknown) {
+    console.error('API POST /backups/run error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la sauvegarde NAS.'),
     });
   }
 });

@@ -1,20 +1,22 @@
 ================================================================================
-      FINDASH v3.0 - GUIDE D'UTILISATION, SOURCES GOOGLE SHEETS & SÉCURITÉ
+     FINDASH v4.3.0 - GUIDE DES SOURCES GOOGLE SHEETS (FIN-DASH MASTER)
 ================================================================================
 
-Ce document récapitule le fonctionnement global de FinDash v3.0, les modes de
-connexion sécurisés (Compte de Service IAM 100 % privé en lecture/écriture vs
-OAuth Workspace vs flux CSV de secours), ainsi que l'architecture exacte des
-16 onglets du classeur Google Sheets maître.
+Ce document récapitule l'architecture cible de FinDash v4.3.0 : la migration
+du classeur historique vers le classeur unique autonome « FinDash_Master »
+(12 onglets), le schéma de l'onglet technique Cotations_GF, les 9 types
+d'opérations reconnus, la règle Cout_Achat Crypto, le statut optionnel des
+anciens onglets Travail_* (OPTIONAL_LEGACY_SHEETS), le Shadow Check et la
+stratégie de sauvegarde 3-2-1.
 
 ================================================================================
 1. ARCHITECTURE DE CONNEXION AU CLASSEUR MAÎTRE GOOGLE SHEETS
 ================================================================================
 
-Mode A — RECOMMANDÉ (100 % Privé, Écriture 1-Clic & Autonomie Agent IA 24/7) :
+Mode A — RECOMMANDÉ (100 % Privé, Écriture Historique & Agent IA 24/7) :
 - Protocole : API officielle Google Sheets v4 via Compte de Service IAM (JWT).
-- Scope IAM : https://www.googleapis.com/auth/spreadsheets (permet la lecture des
-  16 feuilles ainsi que l'écriture confirmée via le bouton "Figer le patrimoine").
+- Scope IAM : https://www.googleapis.com/auth/spreadsheets (lecture des onglets
+  et ajout contrôlé dans Historique / Historique_Tableau uniquement).
 - Confidentialité : Le classeur reste en "Accès limité" (privé) sur Google Drive,
   uniquement partagé avec votre compte personnel et l'email du robot IAM
   (client_email) avec le rôle "Éditeur" (ou "Lecteur" en consultation seule).
@@ -22,112 +24,166 @@ Mode A — RECOMMANDÉ (100 % Privé, Écriture 1-Clic & Autonomie Agent IA 24/7
   et variable "GOOGLE_SHEET_ID" renseignés côté serveur.
 
 Mode B — INTERACTIF UTILISATEUR (Google Workspace OAuth 2.0) :
-- Accessible via la page "Google Sheets" (/sheets) pour parcourir vos fichiers
-  Google Drive en direct et exporter un bilan patrimonial consolidé vers une
-  nouvelle feuille Google Sheets.
+- Accessible via la page "Sources Google Sheets" (/sheets) pour parcourir Drive,
+  exporter un bilan patrimonial ou archiver une copie complète du classeur en
+  1 clic sur Google Drive (scope minimal https://www.googleapis.com/auth/drive.file).
 
 Mode C — SECOURS / LEGACY (Flux CSV publié sur le web) :
-- Utilisé uniquement en repli automatique si aucun Compte de Service n'est actif.
-- Identifiant de publication legacy :
-  2PACX-1vTYsTEcfvPPz7TjOVhk6rpQq-yfgGN-FzrwzWruwrFOfdfizjlKJXBE4CMdoAf6KgEOcpqhm-RttHC1
+- Utilisé uniquement en repli si aucun Compte de Service ni jeton OAuth n'est
+  actif, avec disjoncteur automatique 10 min sur HTTP 401/403/404.
 
 ================================================================================
-2. LISTE DÉTAILLÉE DES 16 ONGLETS DU CLASSEUR MAÎTRE
+2. LISTE DES 12 ONGLETS CIBLES DE FIN-DASH MASTER (v4.3.0)
 ================================================================================
 
---- 1. ACTIONS PEA (GID : 0) ---
-* Pages FinDash alimentées : PEA, Dividendes, Actions Consolidées, Échéancier
-* Rôle : Journal chronologique des transactions PEA (Achats, Ventes, Dividendes)
-* Endpoint Backend privé : /api/sheets/Actions%20PEA
+--- 1. ACTIONS PEA (GID : 0) — Lecture seule ---
+* Pages / Services : PEA (/pea), Actions Consolidées, Dividendes, Échéancier, Agent API
+* Rôle : Journal chronologique complet des opérations PEA Principal.
+* Clé d'agrégation : Ticker normalisé.
+* Endpoint Backend : /api/sheets/Actions%20PEA
 
---- 2. TRAVAIL_PEA (GID : 1954309916) ---
-* Pages FinDash alimentées : PEA, Actions Consolidées (/actions-globales)
-* Rôle : Synthèse des lignes actives en portefeuille PEA (PRU, quantité, cours, PV/MV)
-* Endpoint Backend privé : /api/sheets/Travail_PEA
+--- 2. ACTIONS_CTO_PEA_PME (GID : 1539711208) — Lecture seule ---
+* Pages / Services : CTO (/cto), PEA-PME (/pea-pme), Actions Consolidées, Dividendes
+* Rôle : Journal chronologique CTO & PEA-PME.
+* Clé d'agrégation composite stricte : (Compte, Ticker)
+  - Compte contenant "pme" -> PEA-PME (PS 17,2 %, plafond 75 k€)
+  - Compte "Ordinaire" ou contenant "cto" -> CTO (PFU 30 %)
+  - Compte vide ou inconnu sur une ligne active -> ignoré + erreur Shadow Check.
+* Endpoint Backend : /api/sheets/Actions_CTO_PEA_PME
 
---- 3. ACTIONS_CTO_PEA_PME (GID : 1539711208) ---
-* Pages FinDash alimentées : CTO, PEA-PME, Dividendes
-* Rôle : Transactions d'achats, ventes et dividendes différenciées par "Compte" ("Ordinaire" ou "PEA-PME")
-* Endpoint Backend privé : /api/sheets/Actions_CTO_PEA_PME
+--- 3. REVOLUT_ACTION_DATA (GID : 1715849347) — Lecture seule ---
+* Pages / Services : Revolut (/revolut), Actions Consolidées, Dividendes, Échéancier
+* Rôle : Journal brut Revolut Trading (actions US en USD, ETF EU en EUR, splits, FX).
+* Endpoint Backend : /api/sheets/Revolut_action_data
 
---- 4. TRAVAIL_CTO_PEAPME (GID : 1165556749) ---
-* Pages FinDash alimentées : CTO, PEA-PME, Actions Consolidées
-* Rôle : Tableau de synthèse consolidé des positions Compte-Titres et PEA-PME
-* Endpoint Backend privé : /api/sheets/Travail_CTO_PEAPME
+--- 4. PEA_FRANCE (GID : 1065869327) — Lecture seule ---
+* Pages / Services : PEA France (/pea-france), Actions Consolidées (option Foyer)
+* Rôle : Journal d'ordres du PEA Conjoint. En mode journal_first, ses liquidités
+  espèces sont portées par la poche serveur peaCashPockets.PEA_FRANCE (en Bloqué)
+  sans dépendre de Patrimoine["PEA France"].
+* Endpoint Backend : /api/sheets/PEA_France
 
---- 5. REVOLUT_ACTION_DATA (GID : 1715849347) ---
-* Pages FinDash alimentées : Revolut, Actions Consolidées, Dividendes
-* Rôle : Journal complet des transactions Revolut (BUY, SELL, DIVIDEND, SPLIT, USD/EUR)
-* Endpoint Backend privé : /api/sheets/Revolut_action_data
+--- 5. PEA_CASSIO (GID : 108274019) — Lecture seule ---
+* Pages / Services : PEA Enfants (/pea-enfants) — ISOLÉ (0,00 € foyer & Historique)
+* Rôle : Journal des actions de Cassio ("Symbole" = "<Ticker> <Nom>").
+* Endpoint Backend : /api/sheets/PEA_Cassio
 
---- 6. TRAVAIL_REVOLUT (GID : 604417662) ---
-* Pages FinDash alimentées : Dividendes (secours), Synthèse Revolut
-* Rôle : Tableau de synthèse Revolut avec formules Google Finance
-* Endpoint Backend privé : /api/sheets/Travail_Revolut
+--- 6. PEA_ORPHEE (GID : 480993108) — Lecture seule ---
+* Pages / Services : PEA Enfants (/pea-enfants) — ISOLÉ (0,00 € foyer & Historique)
+* Rôle : Journal des actions d'Orphée ("Symbole" = "<Ticker> <Nom>").
+* Endpoint Backend : /api/sheets/PEA_Orphee
 
---- 7. CROWDFUNDING (GID : 809040591) ---
-* Pages FinDash alimentées : Crowdfunding, Échéancier & Radar des Retards (/echeancier)
-* Rôle : Suivi des opérations immobilières actives, remboursements attendus et détection automatique des retards (date de fin dépassée sans statut "Remboursé")
-* Endpoint Backend privé : /api/sheets/Crowdfunding
+--- 7. CRYPTO (GID : 1482184136) — Lecture seule ---
+* Pages / Services : Crypto (/crypto), Vue d'ensemble, Agent API
+* Rôle : Quantités détenues et coût d'achat investi.
+* Règle colonne Cout_Achat (alias Investi / Montant Investi) :
+  - Représente le coût total investi en EUR pour TOUTE la ligne (jamais un PRU unitaire).
+  - Cellule vide -> costBasisEur = null (aucune PV ni PFU calculé, avertissement Orange).
+  - Cellule saisie à 0 -> costBasisEur = 0 (staking / airdrop : 100 % PV latente).
+  - Aucune quantité codée en dur n'est injectée par l'application.
+* Endpoint Backend : /api/sheets/Crypto
 
---- 8. CRYPTO (GID : 1482184136) ---
-* Pages FinDash alimentées : Crypto, Vue d'ensemble
-* Rôle : Quantités de tokens détenus (BTC, ETH, SOL...) valorisées en direct en EUR et USD
-* Endpoint Backend privé : /api/sheets/Crypto
+--- 8. CROWDFUNDING (GID : 809040591) — Lecture seule ---
+* Pages / Services : Crowdfunding (/crowdfunding), Échéancier & Radar des retards
+* Rôle : Suivi des projets immobiliers, rendements, échéances et retards (>= 1 jour).
+* Endpoint Backend : /api/sheets/Crowdfunding
 
---- 9. PATRIMOINE (GID : 202478253) ---
-* Pages FinDash alimentées : Vue d'ensemble, Réconciliation PEA France
-* Rôle : Répartition globale par grande enveloppe (inclut la ligne "PEA France" = titres + espèces, évitant tout double comptage)
-* Endpoint Backend privé : /api/sheets/Patrimoine
+--- 9. PATRIMOINE (GID : 202478253) — Lecture seule ---
+* Pages / Services : Vue d'ensemble (/), Réconciliation legacy, Shadow Check
+* Rôle en mode journal_first : Actifs hors-bourse uniquement (Livrets, Comptes courants,
+  Assurance vie, Immobilier, Revolut Robo, etc.) et passifs ("Passif / Dette" retranchés
+  via -Math.abs(Valeur)).
+* Neutralisation exacte : En journal_first, les 11 libellés boursiers doublons
+  (pea, pea france, pea_france, pea pme, pea-pme, compte ordi bourso, cto, crowdfunding,
+  invested actions revolut, revolut, crypto) sont neutralisés par égalité stricte normalisée
+  (jamais .includes()), ce qui protège "Revolut Robo" et "Compte courant Bourso".
+* Endpoint Backend : /api/sheets/Patrimoine
 
---- 10. PATRIMOINE_DÉTAIL (GID : 524707751) ---
-* Pages FinDash alimentées : Vue d'ensemble (disponible vs bloqué)
-* Rôle : Inventaire exhaustif actif par actif avec statut Bloqué (TRUE/FALSE)
-* Endpoint Backend privé : /api/sheets/Patrimoine_D%C3%A9tail
+--- 10. HISTORIQUE (GID : 826876759) — Lecture + Écriture (append-only) ---
+* Pages / Services : Vue d'ensemble, Historique (/history), Cron & Snapshot manuel
+* Rôle : Relevés chronologiques du patrimoine net foyer (hors PEA Enfants).
+* Endpoint Backend : /api/sheets/Historique
 
---- 11. HISTORIQUE (GID : 826876759) ---
-* Pages FinDash alimentées : Vue d'ensemble, Historique & Benchmarks
-* Rôle : Relevés chronologiques de la valeur globale + écriture en 1 clic via "Figer le patrimoine" (POST /api/sheets/snapshot)
-* Endpoint Backend privé : /api/sheets/Historique
+--- 11. HISTORIQUE_TABLEAU (GID : 524707751, alias Patrimoine_Détail) — Lecture + Écriture ---
+* Pages / Services : Historique > Archives Détaillées (/history), Comparateur Date A vs B
+* Rôle : Ventilation canonique poste par poste (PEA, PEA France, PEA-PME, CTO, Revolut,
+  Crypto, Crowdfunding, Cash PEA, Cash PEA France, Cash PEA-PME, Cash CTO, Cash Revolut,
+  actifs hors-bourse et Passif / Dette) avec horodatage unifié Europe/Paris.
+* Endpoint Backend : /api/sheets/Historique_Tableau
 
---- 12. DIVIDENDES_ANNUEL (GID : 1609636632) ---
-* Pages FinDash alimentées : Dividendes (Historique annuel)
-* Rôle : Table d'archivage des dividendes annuels perçus par année civile
-* Endpoint Backend privé : /api/sheets/Dividendes_Annuel
-
---- 13. PEA_FRANCE (GID : 1065869327) ---
-* Pages FinDash alimentées : PEA France (/pea-france), Actions Consolidées (mode Foyer)
-* Rôle : Journal des opérations du PEA de votre épouse. Liquidités calculées automatiquement par différence avec la ligne "PEA France" de l'onglet Patrimoine (zéro double comptage).
-* Endpoint Backend privé : /api/sheets/PEA_France
-
---- 14. PEA_CASSIO (GID : 108274019) ---
-* Pages FinDash alimentées : PEA Enfants (/pea-enfants) — EXCLU du patrimoine personnel
-* Rôle : Journal des actions de Cassio. Colonne B "Symbole" = "<Ticker> <Nom>". Gestion des actions gratuites à 0 € et cotations Euronext en direct.
-* Endpoint Backend privé : /api/sheets/PEA_Cassio
-
---- 15. PEA_ORPHEE (GID : 480993108) ---
-* Pages FinDash alimentées : PEA Enfants (/pea-enfants) — EXCLU du patrimoine personnel
-* Rôle : Journal des actions d'Orphée. Colonne B "Symbole" = "<Ticker> <Nom>". Gestion des actions gratuites à 0 € et cotations Euronext en direct.
-* Endpoint Backend privé : /api/sheets/PEA_Orphee
-
---- 16. HISTORIQUE_TABLEAU (GID : 1626661139) ---
-* Pages FinDash alimentées : Historique > Archives Détaillées (/history)
-* Rôle : Matrice chronologique détaillée ventilant l'historique poste par poste
-* Endpoint Backend privé : /api/sheets/Historique_Tableau
+--- 12. COTATIONS_GF (Technique, optionnel avant bascule) — Lecture seule ---
+* Rôle : Fournit les cours Google Finance et la table d'exceptions sans risque de
+  décalage entre formules dynamiques et saisies manuelles.
+* Schéma exact en deux blocs indépendants :
+  - BLOC A (colonnes A:E) — Cotations Google Finance :
+    * A : Ticker
+    * B : Cours
+    * C : Chgt_day
+    * D : Chgt_pct
+    * E : Tradetime (fraîcheur validée si <= 2 jours ouvrés en fuseau Europe/Paris)
+  - BLOC B (colonnes G:I, indépendant du numéro de ligne du Bloc A) :
+    * G : Ticker_Cle (clé normalisée exacte, ex. EPA:CEU2-EUR)
+    * H : Ticker_Yahoo (ex. CEU2.PA, utilisé en priorité lors du passage sur Yahoo)
+    * I : Cours_Secours (dernier cours manuel utilisé uniquement au Niveau 4)
+* Endpoint Backend : /api/sheets/Cotations_GF
 
 ================================================================================
-3. NOUVEAUTÉS CLÉS FINDASH v3.0
+3. STATUT DES ONGLETS LEGACY OPTIONNELS (OPTIONAL_LEGACY_SHEETS)
 ================================================================================
 
-- Recherche rapide (⌘K / Ctrl+K) : Accès instantané à toute action, ETF, crypto,
-  projet Crowdfunding ou page de l'application.
-- Interrupteur Brut / Net de fiscalité : Déduction estimée à la volée des
-  prélèvements sociaux (17,2 % sur PEA / PEA France / PEA-PME) et du PFU (30 %
-  sur CTO / Revolut / Crypto / Crowdfunding) sur les plus-values latentes positives.
-- Calcul du TRI réel annualisé (XIRR) : Pondération exacte des flux datés par
-  algorithme de Newton-Raphson.
-- Mode Discret 100 % intégral : Masque tous les montants EUR (•••• €), USD (•••• $),
-  les quantités sensibles et les axes des graphiques sur 100 % des écrans.
-- Synchronisation globale en 1 clic : Bouton "Synchroniser" dans l'en-tête vidant
-  le cache serveur (60 s) avec horodatage précis ("Lu à HH:mm:ss").
+Les onglets suivants sont tolérés absents sans aucune erreur (renvoient []) :
+- Travail_PEA (GID : 1954309916)
+- Travail_CTO_PEAPME (GID : 1165556749) — alias "Nombre d'actions" / "Valeur Totale du jour" corrigés
+- Travail_Revolut (GID : 604417662)
+- Dividendes_Annuel (GID : 1609636632)
+- Cotations_GF (toléré absent avant migration sur l'ancien classeur)
+
+Cycle de transition J+30 :
+1. Avant J+30 : mode "legacy_travail" -> audit comparatif complet dans /sheets (Shadow Check).
+2. Bascule réversible vers "journal_first" via modale de confirmation dans /sheets.
+3. Après J+30 : suppression définitive de Travail_PEA et Travail_CTO_PEAPME ;
+   les contrôles Quantités et PRU du Shadow Check passent automatiquement en "ARCHIVÉ (N/A)".
+
+================================================================================
+4. TYPES D'OPÉRATIONS RECONNUS & RÈGLES COMPTABLES (equitiesJournalEngine)
+================================================================================
+
+Les 9 types reconnus explicitement (zéro "else" fourre-tout) et leur ordre de tri
+déterministe à date identique :
+  1. SOLDE_INITIAL        : Initialisation ou reprise de position (+|Q|, fixe coût & CMP)
+  2. SPLIT / REGROUPEMENT : Division/regroupement par ratio > 0 (coût inchangé, CMP / ratio)
+  3. FUSION_SORTIE        : Sortie ancien titre (0 € PV réalisée, transfère coût vers entrée)
+  4. FUSION_ENTREE        : Entrée nouveau titre (reprend le coût transféré même date/compte)
+  5. ACHAT / BUY          : Achat pondéré (+|Q|, privilégie Cout Achat > 0 sinon |Q|*Prix+Frais)
+     OST_GRATUIT          : Attribution d'actions gratuites (+|Q|, coût inchangé, dilue CMP)
+  6. VENTE / SELL         : Cession (-|Q|, CMP inchangé, PV/MV ; erreur si stock négatif)
+  7. ROMPUS               : Si Q vide/0 = crédit cash ; si Q > 0 = -|Q| + ajustement coût
+  8. DIVIDENDE / DIV      : Encaissement dividende (quantité & PRU inchangés)
+
+Notes :
+- Un ACHAT avec Prix = 0 et Cout Achat = 0 est traité à 0 € avec alerte incitant à
+  utiliser OST_GRATUIT ; un ACHAT sans prix ni montant est rejeté en erreur.
+- Les lignes vierges pré-remplies (Date, Type et Ticker vides, même avec 0 / €0,00)
+  sont silencieusement ignorées.
+- Les types techniques (SOLDE_INITIAL, OST_GRATUIT, SPLIT, REGROUPEMENT, FUSION_SORTIE,
+  FUSION_ENTREE) sont exclus du Radar Cash v4.2 (0 faux positif).
+
+================================================================================
+5. CASCADE DE COTATIONS 4 NIVEAUX & SAUVEGARDE 3-2-1
+================================================================================
+
+Cascade marché (quotePriority : "gf_first" par défaut ou "yahoo_first") :
+  1. Cotations_GF (Bloc A valide et Tradetime <= 2 jours ouvrés Europe/Paris)
+  2. Yahoo Finance live (Ticker_Yahoo du Bloc B en priorité, conversion FX EUR)
+  3. Cache disque atomique NAS (/app/data/findash-quotes-cache.json -> badge "Cours figé au JJ/MM")
+  4. Cours_Secours (Bloc B) ou dernier cours du journal (-> badge "Cours manuel / journal")
+
+Sauvegarde 3-2-1 :
+  - Niveau 1 (NAS quotidien auto + bouton manuel) : /app/data/backups/YYYY-MM-DD/
+    (sheets-raw.json + 12 CSV UTF-8 BOM + settings-public.json zéro secret).
+    Rétention : 30 derniers jours + conservation permanente de chaque YYYY-MM-05.
+  - Niveau 2 (Drive hebdo auto) : Script Google Apps Script (docs/scripts/apps_script_backup_drive.gs)
+    dans le dossier Archives_FinDash, rotation automatique sur les 12 dernières copies.
+  - Niveau 3 (Drive manuel 1 clic) : Copie horodatée "FinDash_Master - Archive (JJ/MM/AAAA)"
+    dans /sheets via OAuth navigateur (scope drive.file).
 ================================================================================

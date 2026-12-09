@@ -1,7 +1,29 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseFinancialDate, parseNumericString, parseNumberOrZero } from '../services/googleSheets';
+import {
+  fetchMultipleSheetsData,
+  parseFinancialDate,
+  parseNumericString,
+  parseNumberOrZero,
+} from '../services/googleSheets';
+import {
+  fetchMarketSummary,
+  fetchStockQuotes,
+  getCachedMarketSummary,
+  type StockQuote,
+} from '../services/marketApi';
+import {
+  buildFrontendPriceSnapshot,
+  collectFrontendQuoteSymbols,
+  usePortfolioTotals,
+} from '../context/PortfolioTotalsContext';
+import { consolidatePatrimoinePortfolio } from '../services/patrimoineConsolidationEngine';
+import {
+  readLegacyTravailRowMetrics,
+  reconstructActionsPeaJournal,
+} from '../services/equitiesJournalEngine';
+import { normalizeFrenchTickerForYahoo } from '../services/peaJournalCore';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   BarChart,
@@ -44,7 +66,6 @@ import FiscalPEACard from '../components/FiscalPEACard';
 import MarketHeatmap, { HeatmapItem } from '../components/MarketHeatmap';
 import AssetDetailDrawer, { AssetTransactionItem } from '../components/AssetDetailDrawer';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
-import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { computeNetFiscalMetrics, calculateXIRR, CashflowEntry } from '../services/financeAnalytics';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 import Sparkline, { generateSparklinePoints } from '../components/Sparkline';
@@ -69,7 +90,51 @@ export interface PEAPosition {
   totalReturnPct: number;
   weightPct: number;
   isActive: boolean;
+  quoteSource?: 'gf' | 'yahoo' | 'disk_cache' | 'manual' | 'journal' | 'travail';
+  quoteAsOfIso?: string;
+  isStaleQuote?: boolean;
   raw: any;
+}
+
+function formatQuoteDayMonth(iso?: string): string {
+  const dt = iso ? new Date(iso) : new Date();
+  const safe = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  const parts = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    day: '2-digit',
+    month: '2-digit',
+  }).formatToParts(safe);
+  const d = parts.find((p) => p.type === 'day')?.value ?? '--';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '--';
+  return `${d}/${m}`;
+}
+
+function resolveLiveQuote(
+  quotesMap: Record<string, StockQuote>,
+  ticker: string,
+  tickerYahoo?: string
+): StockQuote | null {
+  const candidates = new Set<string>();
+  const add = (raw?: string) => {
+    const t = String(raw || '').trim();
+    if (!t) return;
+    const u = t.toUpperCase();
+    candidates.add(t);
+    candidates.add(u);
+    const norm = normalizeFrenchTickerForYahoo(u).quoteSymbol;
+    if (norm) candidates.add(norm);
+    if (u.startsWith('EPA:')) candidates.add(`${u.slice(4)}.PA`);
+    if (u.endsWith('.PA')) candidates.add(`EPA:${u.slice(0, -3)}`);
+  };
+  add(tickerYahoo);
+  add(ticker);
+  for (const key of candidates) {
+    const q = quotesMap[key];
+    if (q && ((typeof q.priceEur === 'number' && q.priceEur > 0) || q.price > 0)) {
+      return q;
+    }
+  }
+  return null;
 }
 
 function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number; bypassPrivacy?: boolean }): string {
@@ -87,7 +152,7 @@ function formatPct(val: number, options?: { showSign?: boolean }): string {
 export default function PEA() {
   const navigate = useNavigate();
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion, overviewTotal } = usePortfolioTotals();
+  const { syncVersion, overviewTotal, dataSourceMode, peaCashPockets } = usePortfolioTotals();
   const [data, setData] = useState<PEAPosition[]>([]);
   const [txRows, setTxRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -110,85 +175,164 @@ export default function PEA() {
     setError(null);
 
     try {
-      const [sheetData, actionsPea] = await Promise.all([
-        fetchSheetData('Travail_PEA'),
-        fetchSheetData('Actions PEA').catch(() => []),
+      const [batchSheets, marketSummary] = await Promise.all([
+        fetchMultipleSheetsData(['Actions PEA', 'Travail_PEA', 'Cotations_GF'], isManualRefresh),
+        fetchMarketSummary().catch(() => getCachedMarketSummary()),
       ]);
-      setTxRows(actionsPea || []);
+      const actionsPea = batchSheets['Actions PEA'] || [];
+      const sheetData = batchSheets['Travail_PEA'] || [];
+      setTxRows(actionsPea);
 
-      if (!sheetData || sheetData.length === 0) {
+      if (actionsPea.length === 0 && sheetData.length === 0) {
         throw new Error('Impossible de charger les données du PEA depuis Google Sheets.');
       }
 
-      // Parse and normalize all PEA positions
-      const parsedPositions: PEAPosition[] = sheetData
-        .map((item) => {
-          const name = String(item['Nom'] || item['Société'] || item['Entreprise'] || item['Ticker'] || '').trim();
-          const ticker = String(item['Ticker'] || '').trim();
+      const peaJournal = reconstructActionsPeaJournal(actionsPea);
+      const useJournalMode = dataSourceMode === 'journal_first' || sheetData.length === 0;
 
-          // Shares
-          const rawShares = item['Nombre Actions'] ?? item['Nbre actions'] ?? item['Nombre'] ?? item['Quantité'];
-          const shares = typeof rawShares === 'number' ? rawShares : Number(rawShares) || 0;
+      let parsedPositions: PEAPosition[] = [];
 
-          // Unit Price
-          const rawUnitPrice = item['Prx Individuel'] ?? item['Prix'] ?? item['Cours'];
-          const unitPrice = typeof rawUnitPrice === 'number' ? rawUnitPrice : Number(rawUnitPrice) || 0;
+      if (useJournalMode) {
+        const quoteSymbols = collectFrontendQuoteSymbols({ actionsPeaRows: actionsPea });
+        const liveQuotes =
+          quoteSymbols.length > 0
+            ? await fetchStockQuotes(quoteSymbols).catch(() => ({} as Record<string, StockQuote>))
+            : {};
+        const priceSnapshot = buildFrontendPriceSnapshot(marketSummary, liveQuotes);
+        const consolidated = consolidatePatrimoinePortfolio({
+          dataSourceMode: 'journal_first',
+          peaCashPockets,
+          priceSnapshot,
+          sheets: { actionsPeaRows: actionsPea },
+        });
 
-          // Current total valuation
-          const rawValTotale = item['Valeur Totale'] ?? item['Valeur'] ?? item['Montant'];
-          let currentValue = typeof rawValTotale === 'number' ? rawValTotale : Number(rawValTotale) || 0;
-          if (currentValue === 0 && shares > 0 && unitPrice > 0) {
-            currentValue = shares * unitPrice;
-          }
-
-          // Initial total cost (Prix Achat)
-          const rawPrixAchat = item['Prix Achat'] ?? item['Cout Achat'] ?? item['Montant Investi'];
-          let initialCost = typeof rawPrixAchat === 'number' ? rawPrixAchat : Number(rawPrixAchat) || 0;
-
-          // Average Unit Cost (PRU)
-          const pru = shares > 0 && initialCost > 0 ? initialCost / shares : unitPrice;
-
-          // Dividends
-          const rawDividends = item['Somme de Dividendes'] ?? item['Dividende'] ?? item['Dividendes'];
-          const dividends = typeof rawDividends === 'number' ? rawDividends : Number(rawDividends) || 0;
-
-          // Daily Change
-          const parsedChgtDay = parseNumberOrZero(item['Chgt_day'] ?? item['Variation Jour']);
-          const parsedChgtPct = parseNumberOrZero(item['Chgt_pct'] ?? item['Variation %']);
-
-          const { dayChangeEur: changeDayEur, dayChangePct: changeDayPct } =
-            resolveHoldingDailyMetrics(currentValue, parsedChgtDay, parsedChgtPct);
-
-          // Gains
-          const capitalGain = currentValue - initialCost;
-          const capitalGainPct = initialCost > 0 ? (capitalGain / initialCost) * 100 : 0;
-
+        parsedPositions = consolidated.details.peaPositions.map((pos) => {
+          const jPos = peaJournal.positionsByKey[`PEA::${pos.ticker}`];
+          const quote = resolveLiveQuote(liveQuotes, pos.ticker, pos.tickerYahoo);
+          const isStaleQuote =
+            pos.isStaleQuote ||
+            pos.quoteSource === 'disk_cache' ||
+            pos.quoteSource === 'manual' ||
+            pos.quoteSource === 'journal';
+          const daily = isStaleQuote
+            ? { dayChangeEur: 0, dayChangePct: 0 }
+            : resolveHoldingDailyMetrics(
+                pos.totalValueEur,
+                quote ? quote.change * pos.shares : 0,
+                pos.dayChangePercent
+              );
+          const dividends = jPos?.dividendsEur ?? 0;
+          const capitalGain = pos.latentGainEur;
+          const capitalGainPct = pos.totalCostEur > 0 ? (capitalGain / pos.totalCostEur) * 100 : 0;
           const totalReturn = capitalGain + dividends;
-          const totalReturnPct = initialCost > 0 ? (totalReturn / initialCost) * 100 : 0;
-
-          const isActive = shares > 0 && (currentValue > 0 || initialCost > 0);
+          const totalReturnPct = pos.totalCostEur > 0 ? (totalReturn / pos.totalCostEur) * 100 : 0;
 
           return {
-            name,
-            ticker,
-            shares,
-            unitPrice,
-            currentValue,
-            initialCost,
-            pru,
+            name: pos.name,
+            ticker: pos.ticker,
+            shares: pos.shares,
+            unitPrice: pos.currentPriceEur,
+            currentValue: pos.totalValueEur,
+            initialCost: pos.totalCostEur,
+            pru: pos.pruEur,
             dividends,
-            changeDayEur,
-            changeDayPct,
+            changeDayEur: daily.dayChangeEur,
+            changeDayPct: daily.dayChangePct,
             capitalGain,
             capitalGainPct,
             totalReturn,
             totalReturnPct,
-            weightPct: 0, // calculated below
-            isActive,
-            raw: item,
+            weightPct: 0,
+            isActive: pos.shares > 0 && (pos.totalValueEur > 0 || pos.totalCostEur > 0),
+            quoteSource: pos.quoteSource,
+            quoteAsOfIso: quote?.asOfIso,
+            isStaleQuote,
+            raw: {},
           };
-        })
-        .filter((pos) => pos.name && pos.name !== 'Inconnu' && !pos.name.startsWith(','));
+        });
+
+        for (const closed of peaJournal.closedPositions) {
+          if (closed.dividendsEur <= 0) continue;
+          parsedPositions.push({
+            name: closed.name,
+            ticker: closed.ticker,
+            shares: 0,
+            unitPrice: 0,
+            currentValue: 0,
+            initialCost: 0,
+            pru: 0,
+            dividends: closed.dividendsEur,
+            changeDayEur: 0,
+            changeDayPct: 0,
+            capitalGain: closed.realizedGainEur,
+            capitalGainPct: 0,
+            totalReturn: closed.realizedGainEur + closed.dividendsEur,
+            totalReturnPct: 0,
+            weightPct: 0,
+            isActive: false,
+            quoteSource: 'journal',
+            isStaleQuote: false,
+            raw: {},
+          });
+        }
+      } else {
+        // Mode legacy_travail (Travail_PEA présent)
+        parsedPositions = sheetData
+          .map((item) => {
+            const metrics = readLegacyTravailRowMetrics(item);
+            const name = metrics.name || metrics.ticker;
+            const ticker = metrics.ticker;
+            const shares = metrics.shares;
+            const unitPrice = metrics.unitPrice;
+            const currentValue =
+              metrics.totalValue > 0
+                ? metrics.totalValue
+                : shares > 0 && unitPrice > 0
+                  ? shares * unitPrice
+                  : 0;
+            const initialCost = metrics.totalCost;
+            const pru = shares > 0 && initialCost > 0 ? initialCost / shares : unitPrice;
+
+            const rawDividends = item['Somme de Dividendes'] ?? item['Dividende'] ?? item['Dividendes'];
+            const dividends =
+              typeof rawDividends === 'number' ? rawDividends : parseNumberOrZero(rawDividends);
+
+            const parsedChgtDay = parseNumberOrZero(item['Chgt_day'] ?? item['Variation Jour']);
+            const parsedChgtPct = parseNumberOrZero(item['Chgt_pct'] ?? item['Variation %']);
+
+            const { dayChangeEur: changeDayEur, dayChangePct: changeDayPct } =
+              resolveHoldingDailyMetrics(currentValue, parsedChgtDay, parsedChgtPct);
+
+            const capitalGain = currentValue - initialCost;
+            const capitalGainPct = initialCost > 0 ? (capitalGain / initialCost) * 100 : 0;
+            const totalReturn = capitalGain + dividends;
+            const totalReturnPct = initialCost > 0 ? (totalReturn / initialCost) * 100 : 0;
+            const isActive = shares > 0 && (currentValue > 0 || initialCost > 0);
+
+            return {
+              name,
+              ticker,
+              shares,
+              unitPrice,
+              currentValue,
+              initialCost,
+              pru,
+              dividends,
+              changeDayEur,
+              changeDayPct,
+              capitalGain,
+              capitalGainPct,
+              totalReturn,
+              totalReturnPct,
+              weightPct: 0,
+              isActive,
+              quoteSource: 'travail' as const,
+              isStaleQuote: false,
+              raw: item,
+            };
+          })
+          .filter((pos) => pos.name && pos.name !== 'Inconnu' && !pos.name.startsWith(','));
+      }
 
       // Calculate total portfolio value for weights
       const totalPEAValuation = parsedPositions
@@ -212,12 +356,15 @@ export default function PEA() {
 
   useEffect(() => {
     loadData();
-  }, [syncVersion]);
+  }, [syncVersion, dataSourceMode]);
 
   // Summary Metrics
   const summary = useMemo(() => {
     const activePositions = data.filter((p) => p.isActive);
+    const liveDailyPositions = activePositions.filter((p) => !p.isStaleQuote);
+    const staleActivePositions = activePositions.filter((p) => p.isStaleQuote);
     const totalValuation = activePositions.reduce((sum, p) => sum + p.currentValue, 0);
+    const liveDailyValuation = liveDailyPositions.reduce((sum, p) => sum + p.currentValue, 0);
     const totalInvested = activePositions.reduce((sum, p) => sum + p.initialCost, 0);
     const totalCapitalGain = totalValuation - totalInvested;
     const totalCapitalGainPct = totalInvested > 0 ? (totalCapitalGain / totalInvested) * 100 : 0;
@@ -227,10 +374,10 @@ export default function PEA() {
     const totalReturn = totalCapitalGain + totalDividends;
     const totalReturnPct = totalInvested > 0 ? (totalReturn / totalInvested) * 100 : 0;
 
-    // Daily variation
-    const dayChangeEur = activePositions.reduce((sum, p) => sum + p.changeDayEur, 0);
-    const dayChangePct = totalValuation > 0 && dayChangeEur !== 0
-      ? (dayChangeEur / (totalValuation - dayChangeEur)) * 100
+    // Daily variation (strictement calculée sur les lignes live non stale)
+    const dayChangeEur = liveDailyPositions.reduce((sum, p) => sum + p.changeDayEur, 0);
+    const dayChangePct = liveDailyValuation > 0 && dayChangeEur !== 0
+      ? (dayChangeEur / (liveDailyValuation - dayChangeEur)) * 100
       : 0;
 
     const gainersCount = activePositions.filter((p) => p.capitalGain >= 0).length;
@@ -281,6 +428,7 @@ export default function PEA() {
       dayChangePct,
       gainersCount,
       losersCount,
+      staleHoldings: staleActivePositions,
     };
   }, [data, txRows]);
 
@@ -491,7 +639,7 @@ export default function PEA() {
         defaultBenchmark="CAC40"
         storageKey="findash_daily_pulse_open_pea_v1"
         holdings={data
-          .filter((p) => p.isActive)
+          .filter((p) => p.isActive && !p.isStaleQuote)
           .map((p, idx) => ({
             id: p.ticker || `${p.name}-${idx}`,
             ticker: p.ticker,
@@ -503,6 +651,18 @@ export default function PEA() {
             weightPct: p.weightPct,
           }))}
       />
+
+      {summary.staleHoldings.length > 0 && (
+        <div
+          role="status"
+          className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 flex flex-wrap items-center gap-2"
+        >
+          <span className="font-semibold text-amber-300">Variation jour indisponible</span>
+          <span className="text-amber-200/80">
+            pour {summary.staleHoldings.map((h) => h.name).join(', ')} (cours figé/manuel exclu de la moyenne pondérée).
+          </span>
+        </div>
+      )}
 
       {/* 2. Top Metric Cards (KPI Summary) */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1148,12 +1308,26 @@ export default function PEA() {
 
                           {/* Current unit price */}
                           <td className="px-4 py-3.5 text-right font-mono font-bold text-zinc-100 whitespace-nowrap">
-                            {pos.unitPrice > 0 ? formatEUR(pos.unitPrice) : '—'}
+                            <div>{pos.unitPrice > 0 ? formatEUR(pos.unitPrice) : '—'}</div>
+                            {pos.quoteSource === 'disk_cache' && (
+                              <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                Cours figé au {formatQuoteDayMonth(pos.quoteAsOfIso)}
+                              </span>
+                            )}
+                            {(pos.quoteSource === 'manual' || pos.quoteSource === 'journal') && (
+                              <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                Cours manuel / journal
+                              </span>
+                            )}
                           </td>
 
                           {/* Daily Change */}
                           <td className="px-4 py-3.5 text-right font-mono whitespace-nowrap">
-                            {pos.changeDayPct === 0 && pos.changeDayEur === 0 ? (
+                            {pos.isStaleQuote ? (
+                              <span className="text-[11px] font-sans text-amber-300/90">
+                                Variation jour indisponible
+                              </span>
+                            ) : pos.changeDayPct === 0 && pos.changeDayEur === 0 ? (
                               <span className="text-zinc-500">—</span>
                             ) : (
                               <div className={`flex flex-col items-end ${isDayUp ? 'text-emerald-400' : 'text-red-400'}`}>

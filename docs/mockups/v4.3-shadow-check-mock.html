@@ -1,0 +1,2623 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>FinDash v4.3.0 — Maquette Mock-First « Shadow Check » (/sheets)</title>
+  <style>
+    /* =====================================================================
+       FinDash DESIGN.md Tokens + Google Chrome modern-web-guidance
+       Maquette autonome Mock-First (zéro dépendance externe, zéro réseau)
+       ===================================================================== */
+    :root {
+      color-scheme: dark;
+      --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --accent-light: #059669;
+      --accent-dark: #10b981;
+      --accent: var(--accent-dark);
+
+      --bg-canvas: #09090b;
+      --bg-surface: #18181b;
+      --bg-subtle: #27272a;
+      --bg-elevated: #202024;
+      --border: rgb(255 255 255 / 0.10);
+      --border-strong: rgb(255 255 255 / 0.18);
+      --divider: rgb(255 255 255 / 0.06);
+      --backdrop-bg: rgb(0 0 0 / 0.76);
+
+      --text-primary: #f4f4f5;
+      --text-secondary: #d4d4d8;
+      --text-muted: #a1a1aa;
+
+      --gain: #34d399;
+      --loss: #fb7185;
+      --warning: #fbbf24;
+      --info: #60a5fa;
+      --neutral: #a1a1aa;
+
+      --shadow-card: 0 1px 2px rgb(0 0 0 / 0.35), 0 8px 24px rgb(0 0 0 / 0.25);
+
+      accent-color: var(--accent);
+      scrollbar-color: #52525b #18181b;
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --accent: var(--accent-light);
+
+      --bg-canvas: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-subtle: #e2e8f0;
+      --bg-elevated: #f1f5f9;
+      --border: rgb(15 23 42 / 0.12);
+      --border-strong: rgb(15 23 42 / 0.22);
+      --divider: rgb(15 23 42 / 0.08);
+      --backdrop-bg: rgb(15 23 42 / 0.45);
+
+      --text-primary: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #475569;
+
+      --gain: #047857;
+      --loss: #be123c;
+      --warning: #b45309;
+      --info: #1d4ed8;
+      --neutral: #475569;
+
+      --shadow-card: 0 1px 3px rgb(15 23 42 / 0.08), 0 8px 20px rgb(15 23 42 / 0.05);
+      scrollbar-color: #94a3b8 #f1f5f9;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100dvh;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    h1, h2, h3, h4 {
+      margin: 0;
+      text-wrap: balance;
+      letter-spacing: -0.02em;
+    }
+
+    p {
+      margin: 0;
+      text-wrap: pretty;
+    }
+
+    .mono, .tabular, td, th, code {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    code {
+      font-size: 0.875em;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    :where(a[href], button, input, select, summary, [tabindex="0"]):focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* =====================================================================
+       Layout & Top Demo Bar
+       ===================================================================== */
+    .app-shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 16px 20px 64px;
+    }
+
+    @media (max-width: 640px) {
+      .app-shell {
+        padding: 12px 12px 48px;
+      }
+    }
+
+    .demo-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      border-radius: 14px;
+      border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+      background: color-mix(in srgb, var(--accent) 9%, var(--bg-surface));
+      box-shadow: var(--shadow-card);
+    }
+
+    .demo-bar-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .demo-bar-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+
+    .demo-bar-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .scenario-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .scenario-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 40px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    @media (max-width: 640px) {
+      .scenario-btn {
+        min-height: 44px;
+        flex: 1 1 calc(50% - 4px);
+        justify-content: center;
+      }
+    }
+
+    .scenario-btn:hover {
+      color: var(--text-primary);
+      background: var(--bg-elevated);
+    }
+
+    .scenario-btn[aria-pressed="true"][data-tone="loss"] {
+      background: color-mix(in srgb, var(--loss) 16%, var(--bg-surface));
+      border-color: var(--loss);
+      color: var(--loss);
+    }
+
+    .scenario-btn[aria-pressed="true"][data-tone="warning"] {
+      background: color-mix(in srgb, var(--warning) 16%, var(--bg-surface));
+      border-color: var(--warning);
+      color: var(--warning);
+    }
+
+    .scenario-btn[aria-pressed="true"][data-tone="gain"] {
+      background: color-mix(in srgb, var(--gain) 16%, var(--bg-surface));
+      border-color: var(--gain);
+      color: var(--gain);
+    }
+
+    .scenario-btn[aria-pressed="true"][data-tone="neutral"] {
+      background: color-mix(in srgb, var(--info) 16%, var(--bg-surface));
+      border-color: var(--info);
+      color: var(--info);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      background: currentColor;
+    }
+
+    /* =====================================================================
+       Page Header & Toolbar
+       ===================================================================== */
+    .page-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 20px;
+      border-radius: 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-card);
+      margin-bottom: 18px;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      background: linear-gradient(135deg, var(--accent), #047857);
+      color: #09090b;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .page-title {
+      font-size: clamp(1.25rem, 2.2vw, 1.75rem);
+      font-weight: 700;
+    }
+
+    .page-sub {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .header-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 40px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .pill-btn:hover {
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+    }
+
+    .pill-btn[aria-pressed="true"] {
+      background: color-mix(in srgb, var(--warning) 16%, var(--bg-surface));
+      border-color: color-mix(in srgb, var(--warning) 50%, var(--border));
+      color: var(--warning);
+    }
+
+    @media (max-width: 640px) {
+      .pill-btn {
+        min-height: 44px;
+      }
+    }
+
+    /* =====================================================================
+       Cards, Badges, Buttons
+       ===================================================================== */
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: var(--shadow-card);
+      min-width: 0;
+    }
+
+    .card-hero {
+      background: linear-gradient(135deg, var(--bg-surface) 0%, var(--bg-canvas) 65%, color-mix(in srgb, var(--accent) 9%, var(--bg-surface)) 100%);
+      margin-bottom: 18px;
+    }
+
+    .eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.35;
+    }
+
+    .badge-gain {
+      background: color-mix(in srgb, var(--gain) 14%, transparent);
+      color: var(--gain);
+      border-color: color-mix(in srgb, var(--gain) 32%, transparent);
+    }
+
+    .badge-warning {
+      background: color-mix(in srgb, var(--warning) 14%, transparent);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+    }
+
+    .badge-loss {
+      background: color-mix(in srgb, var(--loss) 14%, transparent);
+      color: var(--loss);
+      border-color: color-mix(in srgb, var(--loss) 32%, transparent);
+    }
+
+    .badge-info {
+      background: color-mix(in srgb, var(--info) 14%, transparent);
+      color: var(--info);
+      border-color: color-mix(in srgb, var(--info) 32%, transparent);
+    }
+
+    .badge-neutral {
+      background: var(--bg-subtle);
+      color: var(--neutral);
+      border-color: var(--border-strong);
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 0;
+      background: var(--accent);
+      color: #09090b;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: filter 0.15s ease, transform 0.12s ease, opacity 0.15s ease;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    .btn-primary:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-height: 44px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--bg-subtle);
+    }
+
+    .btn-secondary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* =====================================================================
+       Hero Verdict Banner + Traffic Light
+       ===================================================================== */
+    .verdict-grid {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .verdict-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      min-width: 0;
+      flex: 1 1 420px;
+    }
+
+    .traffic-light {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 14px;
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-strong);
+      flex-shrink: 0;
+    }
+
+    .tl-lamp {
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      opacity: 0.22;
+      border: 1px solid rgb(255 255 255 / 0.15);
+      transition: opacity 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    .tl-lamp.red { background: var(--loss); }
+    .tl-lamp.amber { background: var(--warning); }
+    .tl-lamp.green { background: var(--gain); }
+
+    .tl-lamp.active {
+      opacity: 1;
+      transform: scale(1.06);
+      box-shadow: 0 0 14px currentColor;
+    }
+
+    .tl-lamp.red.active { color: var(--loss); }
+    .tl-lamp.amber.active { color: var(--warning); }
+    .tl-lamp.green.active { color: var(--gain); }
+
+    .verdict-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    .verdict-heading {
+      font-size: clamp(1.2rem, 2vw, 1.5rem);
+      font-weight: 800;
+    }
+
+    .verdict-summary {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .verdict-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+
+    .verdict-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    @media (max-width: 640px) {
+      .verdict-actions {
+        width: 100%;
+      }
+      .verdict-actions > button {
+        flex: 1 1 100%;
+      }
+    }
+
+    /* =====================================================================
+       PEA France Cash Action Block
+       ===================================================================== */
+    .cash-action-card {
+      margin-bottom: 18px;
+      border-radius: 16px;
+      padding: 18px 20px;
+      border: 1px solid color-mix(in srgb, var(--info) 34%, var(--border));
+      background: linear-gradient(95deg, color-mix(in srgb, var(--info) 8%, var(--bg-surface)) 0%, var(--bg-surface) 60%);
+      box-shadow: var(--shadow-card);
+      transition: border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .cash-action-card.is-aligned {
+      border-color: color-mix(in srgb, var(--gain) 40%, var(--border));
+      background: linear-gradient(95deg, color-mix(in srgb, var(--gain) 8%, var(--bg-surface)) 0%, var(--bg-surface) 60%);
+    }
+
+    .cash-action-flex {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .cash-kpis {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(140px, 1fr));
+      gap: 16px;
+      flex: 1 1 480px;
+      min-width: 0;
+    }
+
+    @media (max-width: 720px) {
+      .cash-kpis {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+    }
+
+    .kpi-box {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      min-width: 0;
+    }
+
+    .kpi-val {
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 4px;
+    }
+
+    /* =====================================================================
+       Section Headers & 6 <details> Disclosure Cards
+       (modern-web-guidance: accordion — exact rules from src/index.css)
+       ===================================================================== */
+    .section-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .checks-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+
+    details.findash-disclosure {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    details.findash-disclosure[data-status="loss"] {
+      border-color: color-mix(in srgb, var(--loss) 42%, var(--border));
+    }
+
+    details.findash-disclosure[data-status="warning"] {
+      border-color: color-mix(in srgb, var(--warning) 42%, var(--border));
+    }
+
+    details.findash-disclosure[data-status="gain"] {
+      border-color: color-mix(in srgb, var(--gain) 32%, var(--border));
+    }
+
+    details.findash-disclosure > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      padding: 15px 18px;
+      cursor: pointer;
+      user-select: none;
+      min-height: 56px;
+    }
+
+    details.findash-disclosure > summary:hover {
+      background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
+    }
+
+    details.findash-disclosure > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.findash-disclosure > summary::before {
+      content: "";
+      inline-size: 1.1em;
+      block-size: 1.1em;
+      flex-shrink: 0;
+      background-color: currentColor;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+        no-repeat center / contain;
+      rotate: -90deg;
+    }
+
+    details.findash-disclosure[open] > summary::before {
+      rotate: 0deg;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      details.findash-disclosure > summary::before {
+        transition: rotate 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+    }
+
+    details.findash-disclosure::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+
+    details.findash-disclosure:not([open])::details-content {
+      block-size: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      details.findash-disclosure::details-content {
+        transition: block-size, content-visibility, display;
+        transition-duration: 0.28s;
+        transition-timing-function: ease-in-out;
+        transition-behavior: allow-discrete;
+      }
+    }
+
+    .summary-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .summary-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .summary-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .summary-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .summary-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .disclosure-body {
+      padding: 0 18px 18px;
+      border-top: 1px solid var(--divider);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .threshold-note {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      align-items: center;
+    }
+
+    /* =====================================================================
+       Data Tables
+       ===================================================================== */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    th {
+      text-align: left;
+      padding: 9px 12px;
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--divider);
+      color: var(--text-secondary);
+      vertical-align: middle;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* =====================================================================
+       Copy-Ready Remediation Snippets
+       ===================================================================== */
+    .fix-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .fix-box {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .fix-box[data-tone="loss"] {
+      border-color: color-mix(in srgb, var(--loss) 40%, var(--border));
+      background: color-mix(in srgb, var(--loss) 6%, var(--bg-elevated));
+    }
+
+    .fix-box[data-tone="warning"] {
+      border-color: color-mix(in srgb, var(--warning) 40%, var(--border));
+      background: color-mix(in srgb, var(--warning) 6%, var(--bg-elevated));
+    }
+
+    .fix-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .fix-cause {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .snippet-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .snippet-code {
+      flex: 1 1 320px;
+      min-width: 0;
+      overflow-x: auto;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      white-space: pre;
+    }
+
+    .btn-copy {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 40px;
+      padding: 7px 13px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .btn-copy:hover {
+      background: var(--bg-subtle);
+    }
+
+    .btn-copy.copied {
+      background: color-mix(in srgb, var(--gain) 18%, var(--bg-surface));
+      border-color: var(--gain);
+      color: var(--gain);
+    }
+
+    /* =====================================================================
+       Pilotage & Sauvegarde 3-2-1 Grid
+       ===================================================================== */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    @media (max-width: 920px) {
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .segmented-wide {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+    }
+
+    @media (max-width: 520px) {
+      .segmented-wide {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .seg-option {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 3px;
+      padding: 10px 12px;
+      min-height: 44px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      text-align: left;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .seg-option strong {
+      font-size: 13px;
+      color: inherit;
+    }
+
+    .seg-option span {
+      font-size: 11.5px;
+      opacity: 0.88;
+    }
+
+    .seg-option[aria-pressed="true"] {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+      box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
+    }
+
+    .backup-box {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .backup-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .backup-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--bg-surface);
+      border: 1px solid var(--divider);
+    }
+
+    .oauth-notice {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border));
+      background: color-mix(in srgb, var(--warning) 10%, var(--bg-surface));
+      color: var(--warning);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .toast-inline {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--gain);
+    }
+
+    /* =====================================================================
+       Native <dialog> Top-Layer & Scroll Containment
+       (modern-web-guidance: dialog, light-dismiss-a-dialog,
+        animate-to-from-top-layer, prevent-page-scroll-under-modal-dialog)
+       ===================================================================== */
+    dialog.mwg-dialog {
+      margin: auto;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--text-primary);
+      width: min(620px, calc(100vw - 1.5rem));
+      max-width: calc(100vw - 1.5rem);
+      max-height: calc(100dvh - 1.5rem);
+      overscroll-behavior: contain;
+      opacity: 0;
+      transform: translateY(10px) scale(0.97);
+      transition:
+        opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+        transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+        display 180ms allow-discrete,
+        overlay 180ms allow-discrete;
+    }
+
+    dialog.mwg-dialog[open] {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    @starting-style {
+      dialog.mwg-dialog[open] {
+        opacity: 0;
+        transform: translateY(10px) scale(0.97);
+      }
+    }
+
+    dialog.mwg-dialog::backdrop {
+      overflow: hidden;
+      overscroll-behavior: contain;
+      background-color: rgb(0 0 0 / 0);
+      backdrop-filter: blur(0px);
+      transition:
+        background-color 180ms ease-out,
+        backdrop-filter 180ms ease-out,
+        display 180ms allow-discrete,
+        overlay 180ms allow-discrete;
+    }
+
+    dialog.mwg-dialog[open]::backdrop {
+      background-color: var(--backdrop-bg);
+      backdrop-filter: blur(4px);
+    }
+
+    @starting-style {
+      dialog.mwg-dialog[open]::backdrop {
+        background-color: rgb(0 0 0 / 0);
+        backdrop-filter: blur(0px);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      dialog.mwg-dialog,
+      dialog.mwg-dialog::backdrop {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+
+    .dialog-panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      box-shadow: 0 24px 60px rgb(0 0 0 / 0.45);
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100dvh - 1.5rem);
+      overflow: hidden;
+    }
+
+    .dialog-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dialog-body {
+      padding: 18px 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .dialog-foot {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-elevated);
+    }
+
+    .md-preview {
+      margin: 0;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 360px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ===================================================================
+         1. Barre de test Mock-First (4 scénarios de démonstration)
+         =================================================================== -->
+    <section class="demo-bar" aria-label="Sélecteur de scénarios de démonstration">
+      <div class="demo-bar-info">
+        <span class="demo-bar-title">Maquette Mock-First v4.3.0 · Jalon 0</span>
+        <span class="demo-bar-sub">Écran <code>/sheets</code> › Audit Migration (Shadow Check) · Données fictives, zéro appel réseau ni écriture Sheets</span>
+      </div>
+      <div class="scenario-pills" role="group" aria-label="Scénarios Shadow Check">
+        <button type="button" class="scenario-btn" data-scenario="BLOQUANT" data-tone="loss" aria-pressed="false">
+          <span class="dot" aria-hidden="true"></span>1. BLOQUANT
+        </button>
+        <button type="button" class="scenario-btn" data-scenario="AJUSTEMENTS_MINEURS" data-tone="warning" aria-pressed="true">
+          <span class="dot" aria-hidden="true"></span>2. AJUSTEMENTS MINEURS
+        </button>
+        <button type="button" class="scenario-btn" data-scenario="PRET" data-tone="gain" aria-pressed="false">
+          <span class="dot" aria-hidden="true"></span>3. PRÊT À BASCULER
+        </button>
+        <button type="button" class="scenario-btn" data-scenario="POST_J30" data-tone="neutral" aria-pressed="false">
+          <span class="dot" aria-hidden="true"></span>4. POST J+30
+        </button>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         2. En-tête FinDash (/sheets)
+         =================================================================== -->
+    <header class="page-header">
+      <div class="header-left">
+        <div class="brand-mark" aria-hidden="true">F</div>
+        <div>
+          <h1 class="page-title">Audit Migration (Shadow Check)</h1>
+          <p class="page-sub">Classeur cible <code>FinDash_Master</code> (12 onglets) · Comparaison <code>legacy_travail</code> vs <code>journal_first</code></p>
+        </div>
+      </div>
+      <div class="header-controls">
+        <button type="button" id="btn-theme-toggle" class="pill-btn" aria-pressed="false">
+          ☀️ Mode Clair
+        </button>
+        <button type="button" id="btn-privacy-toggle" class="pill-btn" aria-pressed="false">
+          👁️ Mode Discret (•••• €)
+        </button>
+        <button type="button" id="btn-reset-demo" class="pill-btn" title="Réinitialiser les actions simulées de la démo">
+          ↺ Réinit. démo
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <!-- =================================================================
+           3. Bandeau de verdict global (Hero Card)
+           ================================================================= -->
+      <section class="card card-hero" aria-labelledby="verdict-title">
+        <div class="verdict-grid">
+          <div class="verdict-left">
+            <div class="traffic-light" aria-label="Feu tricolore Shadow Check">
+              <span id="lamp-red" class="tl-lamp red" aria-hidden="true"></span>
+              <span id="lamp-amber" class="tl-lamp amber" aria-hidden="true"></span>
+              <span id="lamp-green" class="tl-lamp green" aria-hidden="true"></span>
+            </div>
+            <div style="min-width: 0; flex: 1;">
+              <div class="eyebrow">Verdict global de migration</div>
+              <div class="verdict-title-row">
+                <h2 id="verdict-title" class="verdict-heading">AJUSTEMENTS MINEURS</h2>
+                <span id="verdict-badge" class="badge badge-warning">⚠ 0 bloquant · À vérifier</span>
+              </div>
+              <p id="verdict-summary" class="verdict-summary"></p>
+              <div class="verdict-meta">
+                <span id="meta-counts" class="badge badge-neutral"></span>
+                <span class="badge badge-info">Snapshot figé : <span id="snapshot-time" class="mono">09/12/2026 11:42:08 Europe/Paris</span></span>
+                <span class="badge badge-neutral">🔒 Lecture seule Google Sheets</span>
+                <span id="meta-mode-badge" class="badge badge-neutral"></span>
+              </div>
+            </div>
+          </div>
+          <div class="verdict-actions">
+            <button type="button" id="btn-run-audit" class="btn-primary">
+              ▶ Lancer l'audit Shadow Check
+            </button>
+            <button type="button" id="btn-export-md" class="btn-secondary">
+              ⬇ Exporter le rapport (.md)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           4. Bloc d'action « Cash PEA France »
+           ================================================================= -->
+      <section id="cash-pea-france-card" class="cash-action-card" aria-labelledby="pea-fr-title">
+        <div class="cash-action-flex">
+          <div style="min-width: 0; flex: 1 1 560px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px;">
+              <h2 id="pea-fr-title" style="font-size: 15px; font-weight: 700;">Réconciliation Poche Cash « PEA France »</h2>
+              <span id="pea-fr-badge" class="badge badge-warning">Écart à reporter</span>
+            </div>
+            <div class="cash-kpis">
+              <div class="kpi-box">
+                <div class="eyebrow">Cash déduit actuel (legacy)</div>
+                <div id="pea-fr-deduced" class="kpi-val mono"></div>
+              </div>
+              <div class="kpi-box">
+                <div class="eyebrow">Poche serveur PEA_FRANCE</div>
+                <div id="pea-fr-pocket" class="kpi-val mono"></div>
+              </div>
+              <div class="kpi-box">
+                <div class="eyebrow">Écart à reporter</div>
+                <div id="pea-fr-delta" class="kpi-val mono"></div>
+              </div>
+            </div>
+          </div>
+          <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
+            <button type="button" id="btn-report-pea-fr" class="btn-secondary">
+              Reporter ce solde dans la Poche Cash PEA France
+            </button>
+            <span id="pea-fr-feedback" class="toast-inline" aria-live="polite"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           5. Les 6 Contrôles dépliables (<details>) — Section 6.3
+           ================================================================= -->
+      <div class="section-bar">
+        <div>
+          <h2 style="font-size: 17px; font-weight: 700;">Les 6 contrôles Shadow Check</h2>
+          <p style="font-size: 12.5px; color: var(--text-muted);">
+            Évalués sur un <code>priceSnapshot</code> unique et identique pour les deux moteurs et le Cron.
+          </p>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" id="btn-expand-all" class="pill-btn">Tout déplier</button>
+          <button type="button" id="btn-collapse-all" class="pill-btn">Tout replier</button>
+        </div>
+      </div>
+
+      <div id="checks-container" class="checks-stack"></div>
+
+      <!-- =================================================================
+           6. Panneau Pilotage & Sauvegarde 3-2-1
+           ================================================================= -->
+      <section class="grid-2" aria-label="Pilotage de bascule et Sauvegarde 3-2-1">
+        <!-- Carte Pilotage -->
+        <article class="card control-group" aria-labelledby="pilotage-title">
+          <div>
+            <div class="eyebrow">Pilotage réversible (Lot 2)</div>
+            <h2 id="pilotage-title" style="font-size: 16px; font-weight: 700; margin-top: 4px;">Source de calcul &amp; Priorité des cotations</h2>
+          </div>
+
+          <div>
+            <div style="font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px;">
+              Mode source de données (<code>dataSourceMode</code>)
+            </div>
+            <div class="segmented-wide" role="group" aria-label="Mode source de données">
+              <button type="button" class="seg-option" data-mode-target="legacy_travail" aria-pressed="true">
+                <strong>legacy_travail</strong>
+                <span>Onglets <code>Travail_*</code> (défaut sécurisé)</span>
+              </button>
+              <button type="button" class="seg-option" data-mode-target="journal_first" aria-pressed="false">
+                <strong>journal_first</strong>
+                <span>Moteur pur sur journaux bruts (cible)</span>
+              </button>
+            </div>
+            <p id="mode-helper" style="font-size: 12px; color: var(--text-muted); margin-top: 6px;"></p>
+          </div>
+
+          <div>
+            <div style="font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px;">
+              Priorité de résolution des cotations (<code>quotePriority</code>)
+            </div>
+            <div class="segmented-wide" role="group" aria-label="Priorité des cotations">
+              <button type="button" class="seg-option" data-priority="gf_first" aria-pressed="true">
+                <strong>Google Finance → Yahoo</strong>
+                <span><code>gf_first</code> (défaut) · <code>Cotations_GF</code> puis Yahoo</span>
+              </button>
+              <button type="button" class="seg-option" data-priority="yahoo_first" aria-pressed="false">
+                <strong>Yahoo → Google Finance</strong>
+                <span><code>yahoo_first</code> · Yahoo live puis <code>Cotations_GF</code></span>
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Carte Backups 3-2-1 -->
+        <article class="card control-group" aria-labelledby="backup-title">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+            <div>
+              <div class="eyebrow">Règle 3-2-1 · Continuité &amp; Reprise</div>
+              <h2 id="backup-title" style="font-size: 16px; font-weight: 700; margin-top: 4px;">Backups NAS &amp; Google Drive</h2>
+            </div>
+            <span class="badge badge-gain">🔒 Zéro secret</span>
+          </div>
+
+          <!-- Bloc NAS -->
+          <div class="backup-box">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+              <div>
+                <div style="font-size: 13px; font-weight: 700;">Archive quotidienne NAS</div>
+                <div style="font-size: 12px; color: var(--text-muted);">
+                  <code>/app/data/backups/<span id="nas-latest-date">2026-12-09</span>/</code> · Rétention <strong>30 j + 05 du mois</strong>
+                </div>
+              </div>
+              <button type="button" id="btn-backup-nas" class="btn-secondary">
+                💾 Sauvegarder sur NAS maintenant
+              </button>
+            </div>
+            <div style="font-size: 11.5px; color: var(--text-secondary);">
+              Contenu : <code>sheets-raw.json</code> (atomique), <code>csv/*.csv</code> (12 onglets UTF-8 BOM), <code>settings-public.json</code> (liste blanche sans clés/jetons).
+            </div>
+            <div id="nas-history-list" class="backup-list"></div>
+            <div id="nas-feedback" class="toast-inline" aria-live="polite"></div>
+          </div>
+
+          <!-- Bloc Drive -->
+          <div class="backup-box">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+              <div>
+                <div style="font-size: 13px; font-weight: 700;">Copie Google Drive</div>
+                <div style="font-size: 12px; color: var(--text-muted);">
+                  Hebdo auto (<code>apps_script_backup_drive.gs</code>, 12 copies dans <code>Archives_FinDash</code>) + copie manuelle
+                </div>
+              </div>
+              <button type="button" id="btn-oauth-demo-toggle" class="pill-btn" aria-pressed="true" title="Basculer entre OAuth connecté et Compte de Service seul">
+                Démo OAuth : Connecté (drive.file)
+              </button>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px;">
+              <button type="button" id="btn-backup-drive" class="btn-secondary">
+                ☁ Archiver une copie sur Drive maintenant
+              </button>
+              <span id="drive-feedback" class="toast-inline" aria-live="polite"></span>
+            </div>
+            <div id="drive-oauth-warning" class="oauth-notice" hidden>
+              Connectez votre compte Google (OAuth) ci-dessus pour activer la copie Drive en 1 clic
+            </div>
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <!-- Annonceur accessibilité -->
+    <div id="live-announcer" class="sr-only" aria-live="polite"></div>
+  </div>
+
+  <!-- =====================================================================
+       Modale native <dialog> 1 : Confirmation bascule dataSourceMode
+       ===================================================================== -->
+  <dialog id="mode-dialog" class="mwg-dialog" aria-labelledby="mode-dialog-title" closedby="any">
+    <div class="dialog-panel">
+      <div class="dialog-head">
+        <h2 id="mode-dialog-title" style="font-size: 16px; font-weight: 700;">Confirmer la bascule de source</h2>
+        <button type="button" class="pill-btn" id="mode-dialog-close" aria-label="Fermer la fenêtre">✕</button>
+      </div>
+      <div class="dialog-body" id="mode-dialog-body"></div>
+      <div class="dialog-foot">
+        <button type="button" class="btn-secondary" id="mode-dialog-cancel">Annuler</button>
+        <button type="button" class="btn-primary" id="mode-dialog-confirm">Confirmer la bascule</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- =====================================================================
+       Modale native <dialog> 2 : Aperçu & Téléchargement Rapport (.md)
+       ===================================================================== -->
+  <dialog id="report-dialog" class="mwg-dialog" aria-labelledby="report-dialog-title" closedby="any">
+    <div class="dialog-panel">
+      <div class="dialog-head">
+        <h2 id="report-dialog-title" style="font-size: 16px; font-weight: 700;">Rapport Shadow Check (.md)</h2>
+        <button type="button" class="pill-btn" id="report-dialog-close" aria-label="Fermer l'aperçu du rapport">✕</button>
+      </div>
+      <div class="dialog-body">
+        <p style="font-size: 12.5px; color: var(--text-muted);">
+          Aperçu du rapport Markdown généré sur le <code>priceSnapshot</code> courant (aucune écriture distante).
+        </p>
+        <pre id="report-md-preview" class="md-preview"></pre>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn-secondary" id="btn-copy-md">📋 Copier le Markdown</button>
+        <button type="button" class="btn-primary" id="btn-download-md">⬇ Télécharger shadow-check-report.md</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ===================================================================
+      // État de la maquette (en mémoire, zéro réseau)
+      // ===================================================================
+      const state = {
+        scenario: 'AJUSTEMENTS_MINEURS',
+        theme: 'dark',
+        privacy: false,
+        dataSourceMode: 'legacy_travail',
+        quotePriority: 'gf_first',
+        oauthDriveConnected: true,
+        peaFranceReported: false,
+        snapshotTime: '09/12/2026 11:42:08 Europe/Paris',
+        pendingModeTarget: null,
+        nasBackups: [
+          { date: '2026-12-09', label: 'Quotidien 08:04', size: '1,42 Mo', anchor: false },
+          { date: '2026-12-08', label: 'Quotidien 08:02', size: '1,41 Mo', anchor: false },
+          { date: '2026-12-05', label: 'Routine du 05 (Permanent)', size: '1,39 Mo', anchor: true },
+        ],
+      };
+
+      // ===================================================================
+      // Utilitaires formatage & Mode Discret
+      // ===================================================================
+      function fmtEur(value, opts) {
+        if (state.privacy) return '•••• €';
+        const v = Number(value) || 0;
+        const decimals = opts && typeof opts.decimals === 'number' ? opts.decimals : 2;
+        const formatted = Math.abs(v).toLocaleString('fr-FR', {
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals,
+        });
+        const sign = v < 0 ? '-' : (opts && opts.plus && v > 0 ? '+' : '');
+        return `${sign}${formatted} €`;
+      }
+
+      function fmtQty(value) {
+        const v = Number(value) || 0;
+        return v.toLocaleString('fr-FR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      }
+
+      function announce(msg) {
+        const el = document.getElementById('live-announcer');
+        if (el) el.textContent = msg;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function statusMeta(status) {
+        switch (status) {
+          case 'loss':
+            return { label: 'Rouge · Bloquant', badgeClass: 'badge-loss', icon: '⛔' };
+          case 'warning':
+            return { label: 'Orange · À vérifier', badgeClass: 'badge-warning', icon: '⚠' };
+          case 'gain':
+            return { label: 'Vert · OK', badgeClass: 'badge-gain', icon: '✓' };
+          case 'archived':
+            return { label: 'ARCHIVÉ (N/A)', badgeClass: 'badge-neutral', icon: '🗄' };
+          default:
+            return { label: 'Info', badgeClass: 'badge-info', icon: 'ℹ' };
+        }
+      }
+
+      // ===================================================================
+      // Jeux de données fictives des 4 scénarios (fidèles à §6.3)
+      // ===================================================================
+      function buildScenarioModel() {
+        const s = state.scenario;
+        const mode = state.dataSourceMode;
+        const priorityLabel = state.quotePriority === 'gf_first'
+          ? 'Google Finance → Yahoo'
+          : 'Yahoo → Google Finance';
+
+        // Réconciliation PEA France
+        const peaFrDeduced = 1245.80;
+        const hasPendingCash = (s === 'BLOQUANT' || s === 'AJUSTEMENTS_MINEURS') && !state.peaFranceReported;
+        const peaFrPocket = hasPendingCash ? 0 : peaFrDeduced;
+        const peaFrDelta = Number((peaFrDeduced - peaFrPocket).toFixed(2));
+
+        // -----------------------------------------------------------------
+        // Contrôle 1 : Quantités (PEA, CTO, PEA-PME)
+        // -----------------------------------------------------------------
+        let c1;
+        if (s === 'POST_J30') {
+          c1 = {
+            id: 1,
+            title: 'Contrôle 1 — Quantités (PEA, CTO, PEA-PME)',
+            subtitle: 'Cycle Post J+30 · Travail_PEA et Travail_CTO_PEAPME supprimés',
+            status: 'archived',
+            openByDefault: false,
+            thresholds: 'Vert : 0,0000 écart · Rouge : écart ≠ 0, stock négatif ou FUSION_* orpheline · Post J+30 : ARCHIVÉ (N/A)',
+            summaryText: 'Les onglets intermédiaires Travail_PEA et Travail_CTO_PEAPME étant retirés à J+30 (OPTIONAL_LEGACY_SHEETS), la référence legacy est archivée sans erreur.',
+            rows: [],
+            fixes: [],
+          };
+        } else if (s === 'BLOQUANT') {
+          c1 = {
+            id: 1,
+            title: 'Contrôle 1 — Quantités (PEA, CTO, PEA-PME)',
+            subtitle: '3 anomalies bloquantes détectées (stock négatif, écart historique, fusion orpheline)',
+            status: 'loss',
+            openByDefault: true,
+            thresholds: 'Vert : 0,0000 écart sur 100 % des titres · Rouge : écart ≠ 0, titre manquant, stock négatif ou FUSION_* orpheline',
+            rows: [
+              { env: 'PEA', ticker: 'EPA:AIR', refQty: 18, tgtQty: 0, delta: -18, note: 'Stock négatif (-4,0000 borné à 0) : vente de 22 avant SOLDE_INITIAL', rowStatus: 'loss' },
+              { env: 'PEA', ticker: 'EPA:TTE', refQty: 45, tgtQty: 42, delta: -3, note: '3 actions manquantes (reliquat pré-2018 hors journal)', rowStatus: 'loss' },
+              { env: 'CTO', ticker: 'EPA:SU', refQty: 12, tgtQty: 0, delta: -12, note: 'FUSION_SORTIE orpheline le 14/06/2024 sans FUSION_ENTREE appariée', rowStatus: 'loss' },
+              { env: 'PEA-PME', ticker: 'EPA:ES', refQty: 60, tgtQty: 60, delta: 0, note: 'Aligné (clé composite PEA_PME + EPA:ES)', rowStatus: 'gain' },
+            ],
+            fixes: [
+              {
+                tone: 'loss',
+                target: 'Actions PEA (nouvelle ligne)',
+                cause: 'Vente de 22 titres EPA:AIR sans position initiale d’ouverture dans le journal brut → stock négatif (-4,0000).',
+                line: '02/01/2018\tSOLDE_INITIAL\tEPA:AIR\t4,0000\t88,50\t354,00\tPEA\tReprise stock initial pré-journal',
+              },
+              {
+                tone: 'loss',
+                target: 'Actions PEA (nouvelle ligne)',
+                cause: 'Écart de +3,0000 titres sur EPA:TTE par rapport à Travail_PEA.',
+                line: '02/01/2018\tSOLDE_INITIAL\tEPA:TTE\t3,0000\t46,20\t138,60\tPEA\tAlignement quantité initiale',
+              },
+              {
+                tone: 'loss',
+                target: 'Actions_CTO_PEA_PME (nouvelle ligne)',
+                cause: 'FUSION_SORTIE orpheline sur EPA:SU (CTO) sans FUSION_ENTREE correspondante à même date & enveloppe.',
+                line: '14/06/2024\tOrdinaire\tFUSION_ENTREE\tEPA:SU\t12,0000\t0,00\t\tAppariement fusion CTO',
+              },
+            ],
+          };
+        } else {
+          c1 = {
+            id: 1,
+            title: 'Contrôle 1 — Quantités (PEA, CTO, PEA-PME)',
+            subtitle: '24/24 lignes à 0,0000 écart · Clé composite (Compte, Ticker) validée',
+            status: 'gain',
+            openByDefault: false,
+            thresholds: 'Vert : 0,0000 écart sur 100 % des titres · Rouge : écart ≠ 0, stock négatif ou FUSION_* orpheline',
+            rows: [
+              { env: 'PEA', ticker: 'EPA:AI', refQty: 112, tgtQty: 112, delta: 0, note: 'Aligné (OST_GRATUIT + achats)', rowStatus: 'gain' },
+              { env: 'PEA', ticker: 'EPA:MC', refQty: 14, tgtQty: 14, delta: 0, note: 'Aligné', rowStatus: 'gain' },
+              { env: 'CTO', ticker: 'EPA:SU', refQty: 12, tgtQty: 12, delta: 0, note: 'Clé (CTO, EPA:SU) alignée', rowStatus: 'gain' },
+              { env: 'PEA-PME', ticker: 'EPA:ES', refQty: 60, tgtQty: 60, delta: 0, note: 'Clé (PEA_PME, EPA:ES) alignée', rowStatus: 'gain' },
+            ],
+            fixes: [],
+          };
+        }
+
+        // -----------------------------------------------------------------
+        // Contrôle 2 : PRU & Prix de revient (frais/TTF inclus)
+        // -----------------------------------------------------------------
+        let c2;
+        if (s === 'POST_J30') {
+          c2 = {
+            id: 2,
+            title: 'Contrôle 2 — PRU & Prix de revient (frais/TTF inclus)',
+            subtitle: 'Cycle Post J+30 · Référence Travail_* archivée',
+            status: 'archived',
+            openByDefault: false,
+            thresholds: 'Vert : ≤ 0,05 € ou ≤ 0,10 % · Orange : 0,10 %–1 % (frais/TTF) ou ACHAT à 0 € · Rouge : > 1 %, coût nul ou ACHAT sans prix',
+            summaryText: 'Comparaison PRU contre Travail_PEA / Travail_CTO_PEAPME désactivée proprement après suppression des onglets temporaires à J+30.',
+            rows: [],
+            fixes: [],
+          };
+        } else if (s === 'BLOQUANT') {
+          c2 = {
+            id: 2,
+            title: 'Contrôle 2 — PRU & Prix de revient (frais/TTF inclus)',
+            subtitle: 'Écart PRU > 1 % sur EPA:AI et ligne ACHAT incomplète sur EPA:OR',
+            status: 'loss',
+            openByDefault: true,
+            thresholds: 'Vert : ≤ 0,05 € ou ≤ 0,10 % · Orange : 0,10 %–1 % ou ACHAT à 0 € · Rouge : > 1 %, coût nul ou ACHAT sans prix/montant',
+            rows: [
+              { env: 'PEA', ticker: 'EPA:AI', refPru: 142.10, cmp: 146.14, diffEur: 4.04, diffPct: '+2,84 %', note: 'Actions gratuites attribuées saisies sans coût 0 / OST_GRATUIT', rowStatus: 'loss' },
+              { env: 'CTO', ticker: 'EPA:OR', refPru: 382.50, cmp: 0, diffEur: -382.50, diffPct: '-100,00 %', note: 'ACHAT du 11/09/2025 avec Prix vide et Cout Achat vide (rejeté)', rowStatus: 'loss' },
+              { env: 'PEA-PME', ticker: 'EPA:ES', refPru: 41.20, cmp: 41.22, diffEur: 0.02, diffPct: '+0,05 %', note: 'Sous seuil 0,05 € / 0,10 %', rowStatus: 'gain' },
+            ],
+            fixes: [
+              {
+                tone: 'loss',
+                target: 'Actions PEA (remplacer la ligne d’attribution)',
+                cause: 'Écart PRU de +2,84 % sur EPA:AI : attribution d’actions gratuites comptée en ACHAT avec prix unitaire estimé au lieu d’OST_GRATUIT.',
+                line: '12/06/2024\tOST_GRATUIT\tEPA:AI\t10,0000\t0,00\t0,00\tPEA\tAttribution gratuite 1 pour 10',
+              },
+              {
+                tone: 'loss',
+                target: 'Actions_CTO_PEA_PME (compléter la ligne du 11/09/2025)',
+                cause: 'Ligne ACHAT sur EPA:OR avec Quantité > 0 mais Prix et Cout Achat vides (interdit, jamais converti en gratuit).',
+                line: '11/09/2025\tOrdinaire\tACHAT\tEPA:OR\t5,0000\t382,50\t1917,28\tFrais courtage + TTF inclus',
+              },
+            ],
+          };
+        } else if (s === 'AJUSTEMENTS_MINEURS') {
+          c2 = {
+            id: 2,
+            title: 'Contrôle 2 — PRU & Prix de revient (frais/TTF inclus)',
+            subtitle: 'Écart documenté de frais/TTF (0,38 %) + 1 ligne ACHAT à 0 € à clarifier en OST_GRATUIT',
+            status: 'warning',
+            openByDefault: true,
+            thresholds: 'Vert : ≤ 0,05 € ou ≤ 0,10 % · Orange : 0,10 %–1 % ou ACHAT à 0 € · Rouge : > 1 %, coût nul ou ACHAT sans prix/montant',
+            rows: [
+              { env: 'PEA', ticker: 'EPA:AI', refPru: 168.40, cmp: 169.04, diffEur: 0.64, diffPct: '+0,38 %', note: 'Frais de courtage + TTF inclus dans CMP journal (hors-frais dans Travail_PEA)', rowStatus: 'warning' },
+              { env: 'PEA', ticker: 'EPA:MC', refPru: 642.00, cmp: 642.00, diffEur: 0.00, diffPct: '0,00 %', note: '1 ligne historique ACHAT à 0,00 € tolérée mais à renommer OST_GRATUIT', rowStatus: 'warning' },
+              { env: 'CTO', ticker: 'EPA:SU', refPru: 194.15, cmp: 194.17, diffEur: 0.02, diffPct: '+0,01 %', note: 'Dans la tolérance (≤ 0,05 €)', rowStatus: 'gain' },
+            ],
+            fixes: [
+              {
+                tone: 'warning',
+                target: 'Actions PEA (renommer Type = ACHAT → OST_GRATUIT)',
+                cause: 'Ligne historique ACHAT avec Prix = 0,00 € et Cout Achat = 0,00 € sur EPA:MC : tolérée en action gratuite mais à clarifier en OST_GRATUIT.',
+                line: '15/06/2023\tOST_GRATUIT\tEPA:MC\t1,0000\t0,00\t0,00\tPEA\tRemplace ACHAT à 0,00 €',
+              },
+            ],
+          };
+        } else {
+          c2 = {
+            id: 2,
+            title: 'Contrôle 2 — PRU & Prix de revient (frais/TTF inclus)',
+            subtitle: '100 % des titres dans la tolérance (≤ 0,05 € ou ≤ 0,10 %)',
+            status: 'gain',
+            openByDefault: false,
+            thresholds: 'Vert : ≤ 0,05 € ou ≤ 0,10 % · Orange : 0,10 %–1 % ou ACHAT à 0 € · Rouge : > 1 %, coût nul ou ACHAT sans prix/montant',
+            rows: [
+              { env: 'PEA', ticker: 'EPA:AI', refPru: 169.04, cmp: 169.04, diffEur: 0.00, diffPct: '0,00 %', note: 'CMP aligné frais/TTF inclus', rowStatus: 'gain' },
+              { env: 'PEA', ticker: 'EPA:MC', refPru: 642.00, cmp: 642.00, diffEur: 0.00, diffPct: '0,00 %', note: 'Typé OST_GRATUIT', rowStatus: 'gain' },
+              { env: 'CTO', ticker: 'EPA:SU', refPru: 194.15, cmp: 194.17, diffEur: 0.02, diffPct: '+0,01 %', note: 'Arrondi conforme (≤ 0,05 €)', rowStatus: 'gain' },
+            ],
+            fixes: [],
+          };
+        }
+
+        // -----------------------------------------------------------------
+        // Contrôle 3 : Continuité Patrimoine Foyer & PEA France
+        // -----------------------------------------------------------------
+        const hasResidualDuplicates = s !== 'POST_J30' && s !== 'PRET';
+        const duplicatesRows = [
+          { rawName: 'PEA', val: 84250.40, isDup: true },
+          { rawName: 'PEA France', val: 14820.80, isDup: true },
+          { rawName: 'Compte ordi Bourso', val: 19450.00, isDup: true },
+          { rawName: 'Crypto', val: 16210.50, isDup: true },
+          { rawName: 'Crowdfunding', val: 24500.00, isDup: true },
+          { rawName: 'Revolut Robo', val: 4850.00, isDup: false },
+          { rawName: 'Compte courant Bourso', val: 7240.00, isDup: false },
+          { rawName: 'Résidence Principale', val: 285000.00, isDup: false },
+          { rawName: 'Emprunt Immobilier', val: -138400.00, isDup: false },
+        ].filter((r) => !(s === 'POST_J30' && r.isDup));
+
+        const dupBehaviorInAdjustments = mode === 'legacy_travail'
+          ? { badgeClass: 'badge-info', badgeText: 'Vert / Info · Neutralisé en simulation', statusImpact: 'gain' }
+          : { badgeClass: 'badge-warning', badgeText: 'Orange · À nettoyer (0 € compté)', statusImpact: 'warning' };
+
+        let c3Status = 'gain';
+        let c3DeltaEur = 0.00;
+        let c3Note = 'Écart foyer ≤ 1,00 € et poche PEA_FRANCE alignée.';
+        if (s === 'BLOQUANT') {
+          c3DeltaEur = peaFrDelta > 0 ? -peaFrDelta : 0.42;
+          c3Status = peaFrDelta > 0 ? 'warning' : 'gain';
+          if (mode === 'journal_first' && hasResidualDuplicates) c3Status = 'warning';
+          c3Note = peaFrDelta > 0
+            ? 'Cash PEA France non encore reporté dans peaCashPockets.PEA_FRANCE (+ doublons neutralisés).'
+            : 'Doublons Patrimoine neutralisés en simulation.';
+        } else if (s === 'AJUSTEMENTS_MINEURS') {
+          c3DeltaEur = peaFrDelta > 0 ? -peaFrDelta : 0.18;
+          if (peaFrDelta > 0) {
+            c3Status = 'warning';
+            c3Note = 'Cash PEA France à reporter (1 245,80 €). ' + (mode === 'legacy_travail'
+              ? 'Doublons Patrimoine en Vert/Info sous legacy_travail.'
+              : 'Doublons Patrimoine en Orange À nettoyer sous journal_first.');
+          } else if (mode === 'journal_first') {
+            c3Status = 'warning';
+            c3Note = 'Cash PEA France aligné, mais 5 lignes doublons restent à retirer dans Patrimoine (statut Orange À nettoyer en journal_first).';
+          } else {
+            c3Status = 'gain';
+            c3Note = 'Cash PEA France reporté ; doublons Patrimoine neutralisés en simulation (Vert/Info sous legacy_travail).';
+          }
+        } else if (s === 'PRET') {
+          c3Status = 'gain';
+          c3DeltaEur = 0.12;
+          c3Note = 'Total foyer aligné (0,12 € ≤ 1,00 €), poche PEA_FRANCE reportée, neutralisation exacte validée.';
+        } else {
+          c3Status = 'gain';
+          c3DeltaEur = 0.00;
+          c3Note = 'Onglet Patrimoine nettoyé (0 doublon résiduel), total foyer continu (0,00 € d’écart).';
+        }
+
+        const c3 = {
+          id: 3,
+          title: 'Contrôle 3 — Continuité Patrimoine Foyer & PEA France',
+          subtitle: c3Note,
+          status: c3Status,
+          openByDefault: s === 'AJUSTEMENTS_MINEURS' || c3Status !== 'gain',
+          thresholds: 'Vert : écart ≤ 1,00 € (en legacy_travail, doublons Patrimoine = Vert/Info) · Orange : 1–50 €, cash PEA France à reporter ou doublons à nettoyer en journal_first · Rouge : > 50 €',
+          legacyTotal: 329466.70,
+          journalTotal: Number((329466.70 + c3DeltaEur).toFixed(2)),
+          deltaEur: c3DeltaEur,
+          duplicatesRows,
+          dupBehaviorInAdjustments,
+        };
+
+        // -----------------------------------------------------------------
+        // Contrôle 4 : Parité Front / Back / Cron
+        // -----------------------------------------------------------------
+        const c4 = {
+          id: 4,
+          title: 'Contrôle 4 — Parité Front / Back / Cron (7 poches cash & fiscalOverrides)',
+          subtitle: 'Vue d’ensemble vs /api/agent/resume vs dry-run snapshotCronService (écart 0,01 € ≤ 0,02 €)',
+          status: 'gain',
+          openByDefault: false,
+          thresholds: 'Vert : écart ≤ 0,02 € (arrondi flottant, 7 poches cash & fiscalOverrides inclus) · Orange : 0,02 € à 1,00 € · Rouge : > 1,00 €',
+          frontBrut: 329466.70,
+          backBrut: 329466.71,
+          cronBrut: 329466.70,
+          frontNet: 309842.15,
+          backNet: 309842.15,
+          cronNet: 309842.15,
+          pocketsSummary: '5 poches foyer incluses (PEA, PEA_FRANCE, PEA_PME en Bloqué ; CTO, REVOLUT en Disponible) + 2 poches enfants isolées à 0,00 € + fiscalOverrides appliqués.',
+        };
+
+        // -----------------------------------------------------------------
+        // Contrôle 5 : Santé des cotations & Pouls du jour
+        // -----------------------------------------------------------------
+        let c5;
+        if (s === 'BLOQUANT') {
+          c5 = {
+            id: 5,
+            title: 'Contrôle 5 — Santé des cotations (Cotations_GF / Yahoo) & Pouls du jour',
+            subtitle: '1 titre actif valorisé à 0,00 € (EPA:CEU2-EUR) + ETH sans Cout_Achat',
+            status: 'loss',
+            openByDefault: true,
+            thresholds: 'Vert : 100 % Niveau 1/2 Live + Chgt_pct valide · Orange : Niveau 3/4, Tradetime périmé, absent Cotations_GF ou Crypto.Cout_Achat vide · Rouge : 1+ titre à 0 € ou suffixe non résolu',
+            quotes: [
+              { ticker: 'EPA:CEU2-EUR', env: 'PEA', level: 'Non résolu', price: 0, chg: 'N/A', pulse: 'Bloqué (0,00 €)', rowStatus: 'loss' },
+              { ticker: 'EPA:MC', env: 'PEA', level: 'Niveau 2 · Yahoo (GF périmé > 2 j ouvrés)', price: 658.40, chg: '+0,84 %', pulse: 'Inclus', rowStatus: 'warning' },
+              { ticker: 'ETH (Crypto)', env: 'Crypto', level: 'Live EUR + Cout_Achat vide', price: 3240.00, chg: '+1,42 %', pulse: 'Coût non renseigné', rowStatus: 'warning' },
+              { ticker: 'AAPL', env: 'Revolut', level: 'Niveau 2 · Yahoo US (FX EURUSD=X)', price: 229.10, chg: '+0,55 %', pulse: 'Inclus', rowStatus: 'gain' },
+            ],
+            fixes: [
+              {
+                tone: 'loss',
+                target: 'Cotations_GF Bloc B (G:I — Table d’exceptions indépendante)',
+                cause: 'Suffixe courtier -EUR sur EPA:CEU2-EUR non résolu (absent de Cotations_GF, valorisé à 0,00 €). Renseigner Ticker_Yahoo en colonne H.',
+                line: 'EPA:CEU2-EUR\tCEU2.PA\t',
+              },
+              {
+                tone: 'warning',
+                target: 'Crypto (colonne Cout_Achat pour ETH)',
+                cause: 'Cout_Achat vide : costBasisEur = null (pas de fallback silencieux à 0 €). Renseigner le coût total investi en EUR pour la ligne ETH.',
+                line: 'ETH\t1,8500\t4650,00\tCoût total investi EUR (pas un PRU unitaire)',
+              },
+            ],
+          };
+        } else if (s === 'AJUSTEMENTS_MINEURS') {
+          c5 = {
+            id: 5,
+            title: 'Contrôle 5 — Santé des cotations (Cotations_GF / Yahoo) & Pouls du jour',
+            subtitle: '1 titre en cache disque NAS (Cours figé au 08/12) + SOL sans Cout_Achat',
+            status: 'warning',
+            openByDefault: true,
+            thresholds: 'Vert : 100 % Niveau 1/2 Live + Chgt_pct valide · Orange : Niveau 3/4, Tradetime périmé, absent Cotations_GF ou Crypto.Cout_Achat vide · Rouge : 1+ titre à 0 € ou suffixe non résolu',
+            quotes: [
+              { ticker: 'EPA:AI', env: 'PEA', level: `Niveau 1 · ${state.quotePriority === 'gf_first' ? 'Cotations_GF (Tradetime 09/12)' : 'Yahoo Live'}`, price: 172.40, chg: '+0,70 %', pulse: 'Inclus', rowStatus: 'gain' },
+              { ticker: 'EPA:SAF', env: 'CTO', level: 'Niveau 3 · Cache disque NAS (Cours figé au 08/12)', price: 214.80, chg: '—', pulse: 'Exclu · Variation jour indisponible', rowStatus: 'warning' },
+              { ticker: 'SOL (Crypto)', env: 'Crypto', level: 'Live EUR + Cout_Achat vide', price: 212.50, chg: '+2,15 %', pulse: 'Coût non renseigné', rowStatus: 'warning' },
+            ],
+            fixes: [
+              {
+                tone: 'warning',
+                target: 'Crypto (colonne Cout_Achat pour SOL)',
+                cause: 'SOL.Cout_Achat est vide : l’écran affiche « Coût non renseigné » (pas de PFU à 100 % artificiel). Renseigner le coût total EUR investi.',
+                line: 'SOL\t14,0000\t1960,00\tCoût total investi EUR',
+              },
+            ],
+          };
+        } else {
+          c5 = {
+            id: 5,
+            title: 'Contrôle 5 — Santé des cotations (Cotations_GF / Yahoo) & Pouls du jour',
+            subtitle: `100 % Niveau 1 ou 2 Live (${priorityLabel}) · Pouls du jour & Crypto.Cout_Achat complets`,
+            status: 'gain',
+            openByDefault: false,
+            thresholds: 'Vert : 100 % Niveau 1/2 Live + Chgt_pct valide · Orange : Niveau 3/4, Tradetime périmé, absent Cotations_GF ou Crypto.Cout_Achat vide · Rouge : 1+ titre à 0 € ou suffixe non résolu',
+            quotes: [
+              { ticker: 'EPA:AI', env: 'PEA', level: `Niveau 1 · ${state.quotePriority === 'gf_first' ? 'Cotations_GF (Tradetime 09/12)' : 'Yahoo Live'}`, price: 172.40, chg: '+0,70 %', pulse: 'Inclus', rowStatus: 'gain' },
+              { ticker: 'EPA:CEU2-EUR', env: 'PEA', level: 'Niveau 2 · Yahoo via Bloc B (CEU2.PA)', price: 28.64, chg: '+0,31 %', pulse: 'Inclus', rowStatus: 'gain' },
+              { ticker: 'AAPL', env: 'Revolut', level: 'Niveau 2 · Yahoo US (EURUSD=X 0,945)', price: 229.10, chg: '+0,55 %', pulse: 'Inclus', rowStatus: 'gain' },
+              { ticker: 'BTC / ETH / SOL', env: 'Crypto', level: 'Live EUR + Cout_Achat 100 % renseigné', price: 92500.00, chg: '+1,80 %', pulse: 'Inclus', rowStatus: 'gain' },
+            ],
+            fixes: [],
+          };
+        }
+
+        // -----------------------------------------------------------------
+        // Contrôle 6 : Non-régression Radar Cash v4.2 & Isolation PEA Enfants
+        // -----------------------------------------------------------------
+        let c6;
+        if (s === 'BLOQUANT') {
+          c6 = {
+            id: 6,
+            title: 'Contrôle 6 — Non-régression Radar Cash v4.2 & Isolation PEA Enfants',
+            subtitle: 'Type inconnu + colonne Compte vide détectés · Enfants isolés à 0,00 €',
+            status: 'loss',
+            openByDefault: true,
+            thresholds: 'Vert : 0 faux positif Radar, 0 type inconnu, 0 Compte vide, 0,00 € enfants dans foyer & Historique · Rouge : type inconnu, Compte invalide, faux débit ou fuite enfant',
+            items: [
+              { check: 'Classification stricte (zéro else fourre-tout)', detail: '1 ligne Type = "AJUSTEMENT" ignorée dans Actions PEA (0 impact quantité/PRU/cash)', rowStatus: 'loss' },
+              { check: 'Colonne Compte (Actions_CTO_PEA_PME)', detail: '1 ligne avec Compte vide (clé composite impossible)', rowStatus: 'loss' },
+              { check: 'Empreintes Radar Cash v4.2 (types techniques exclus)', detail: '0 faux positif sur SOLDE_INITIAL / OST_GRATUIT / SPLIT / FUSION_*', rowStatus: 'gain' },
+              { check: 'Isolation PEA_Cassio & PEA_Orphee', detail: '0,00 € dans patrimoine foyer & Historique (valorisation dédiée /pea-enfants maintenue)', rowStatus: 'gain' },
+            ],
+          };
+        } else {
+          c6 = {
+            id: 6,
+            title: 'Contrôle 6 — Non-régression Radar Cash v4.2 & Isolation PEA Enfants',
+            subtitle: '0 faux positif Radar Cash · 0 type inconnu · PEA_Cassio & PEA_Orphee = 0,00 € foyer',
+            status: 'gain',
+            openByDefault: false,
+            thresholds: 'Vert : 0 faux positif Radar, 0 type inconnu, 0 Compte vide, 0,00 € enfants dans foyer & Historique · Rouge : type inconnu, Compte invalide, faux débit ou fuite enfant',
+            items: [
+              { check: 'Classification stricte (zéro else fourre-tout)', detail: '100 % des types reconnus (SOLDE_INITIAL, ACHAT, VENTE, OST_GRATUIT, ROMPUS, SPLIT, FUSION_*, DIVIDENDE)', rowStatus: 'gain' },
+              { check: 'Colonne Compte (Actions_CTO_PEA_PME)', detail: '100 % des lignes affectées à CTO ou PEA_PME', rowStatus: 'gain' },
+              { check: 'Empreintes Radar Cash v4.2 (30 derniers jours gelés)', detail: '0 faux positif / 0 faux débit après gel des IMPORTRANGE', rowStatus: 'gain' },
+              { check: 'Isolation PEA_Cassio & PEA_Orphee', detail: '0,00 € dans Overview, Trajectoire, Historique, Historique_Tableau et /api/agent/resume', rowStatus: 'gain' },
+            ],
+          };
+        }
+
+        const checks = [c1, c2, c3, c4, c5, c6];
+        const counts = { gain: 0, warning: 0, loss: 0, archived: 0 };
+        checks.forEach((c) => { counts[c.status] = (counts[c.status] || 0) + 1; });
+
+        let verdict;
+        if (counts.loss > 0) {
+          verdict = {
+            tone: 'loss',
+            lamp: 'red',
+            title: 'BLOQUANT',
+            badgeText: `⛔ ${counts.loss} bloquant(s) détecté(s)`,
+            summary: 'Bascule vers journal_first déconseillée : corrigez les anomalies Rouges ci-dessous (lignes prêtes à copier fournies) puis relancez Shadow Check.',
+          };
+        } else if (counts.warning > 0) {
+          verdict = {
+            tone: 'warning',
+            lamp: 'amber',
+            title: 'AJUSTEMENTS MINEURS',
+            badgeText: `⚠ 0 bloquant · ${counts.warning} point(s) à vérifier`,
+            summary: 'Aucun bloquant comptable : vérifiez les écarts mineurs documentés, reportez le cash PEA France si nécessaire ou nettoyez les doublons Patrimoine.',
+          };
+        } else if (s === 'POST_J30') {
+          verdict = {
+            tone: 'gain',
+            lamp: 'green',
+            title: 'POST J+30 — OPÉRATIONNEL',
+            badgeText: '✓ 4/4 contrôles actifs au Vert · 2 Archivés (N/A)',
+            summary: 'Cycle J+30 clôturé après le premier arrêté du 5 : Travail_PEA et Travail_CTO_PEAPME retirés proprement en ARCHIVÉ (N/A), système autonome.',
+          };
+        } else {
+          verdict = {
+            tone: 'gain',
+            lamp: 'green',
+            title: 'PRÊT À BASCULER',
+            badgeText: '✓ 6/6 contrôles au Vert',
+            summary: 'Parité complète validée sur le même priceSnapshot : vous pouvez basculer sereinement dataSourceMode vers journal_first.',
+          };
+        }
+
+        return {
+          verdict,
+          counts,
+          checks,
+          peaFrDeduced,
+          peaFrPocket,
+          peaFrDelta,
+          priorityLabel,
+        };
+      }
+
+      // ===================================================================
+      // Rendu HTML des 6 contrôles
+      // ===================================================================
+      function renderFixBoxes(fixes) {
+        if (!fixes || fixes.length === 0) return '';
+        return `
+          <div>
+            <div class="eyebrow" style="margin-bottom: 8px;">Assistance à la correction prête à copier</div>
+            <div class="fix-list">
+              ${fixes.map((fix, idx) => `
+                <div class="fix-box" data-tone="${escapeHtml(fix.tone)}">
+                  <div class="fix-head">
+                    <span class="badge ${fix.tone === 'loss' ? 'badge-loss' : 'badge-warning'}">Cible : ${escapeHtml(fix.target)}</span>
+                  </div>
+                  <p class="fix-cause">${escapeHtml(fix.cause)}</p>
+                  <div class="snippet-row">
+                    <div class="snippet-code" tabindex="0">${escapeHtml(fix.line)}</div>
+                    <button type="button" class="btn-copy" data-copy-text="${escapeHtml(fix.line)}" data-copy-id="fix-${idx}">
+                      📋 Copier
+                    </button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      function renderCheckBody(c, model) {
+        const thresholdHtml = `<div class="threshold-note"><strong>Seuils :</strong><span>${escapeHtml(c.thresholds)}</span></div>`;
+
+        if (c.status === 'archived') {
+          return `
+            ${thresholdHtml}
+            <p style="font-size: 13px; color: var(--text-secondary);">${escapeHtml(c.summaryText)}</p>
+          `;
+        }
+
+        if (c.id === 1) {
+          return `
+            ${thresholdHtml}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Enveloppe</th>
+                    <th>Ticker</th>
+                    <th class="num">Réf. Travail_*</th>
+                    <th class="num">Cible Journal</th>
+                    <th class="num">Écart</th>
+                    <th>Diagnostic</th>
+                    <th>Statut</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${c.rows.map((r) => {
+                    const sm = statusMeta(r.rowStatus);
+                    return `
+                      <tr>
+                        <td><strong>${escapeHtml(r.env)}</strong></td>
+                        <td class="mono">${escapeHtml(r.ticker)}</td>
+                        <td class="num">${fmtQty(r.refQty)}</td>
+                        <td class="num">${fmtQty(r.tgtQty)}</td>
+                        <td class="num">${fmtQty(r.delta)}</td>
+                        <td>${escapeHtml(r.note)}</td>
+                        <td><span class="badge ${sm.badgeClass}">${sm.icon} ${sm.label}</span></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${renderFixBoxes(c.fixes)}
+          `;
+        }
+
+        if (c.id === 2) {
+          return `
+            ${thresholdHtml}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Enveloppe</th>
+                    <th>Ticker</th>
+                    <th class="num">PRU Travail_*</th>
+                    <th class="num">CMP Journal</th>
+                    <th class="num">Écart €</th>
+                    <th class="num">Écart %</th>
+                    <th>Explication</th>
+                    <th>Statut</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${c.rows.map((r) => {
+                    const sm = statusMeta(r.rowStatus);
+                    return `
+                      <tr>
+                        <td><strong>${escapeHtml(r.env)}</strong></td>
+                        <td class="mono">${escapeHtml(r.ticker)}</td>
+                        <td class="num">${fmtEur(r.refPru)}</td>
+                        <td class="num">${fmtEur(r.cmp)}</td>
+                        <td class="num">${fmtEur(r.diffEur, { plus: true })}</td>
+                        <td class="num">${escapeHtml(r.diffPct)}</td>
+                        <td>${escapeHtml(r.note)}</td>
+                        <td><span class="badge ${sm.badgeClass}">${sm.icon} ${sm.label}</span></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${renderFixBoxes(c.fixes)}
+          `;
+        }
+
+        if (c.id === 3) {
+          return `
+            ${thresholdHtml}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Indicateur consolidé Foyer (même priceSnapshot)</th>
+                    <th class="num">legacy_travail</th>
+                    <th class="num">journal_first</th>
+                    <th class="num">Écart</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Patrimoine Brut Foyer (hors PEA Enfants)</strong></td>
+                    <td class="num">${fmtEur(c.legacyTotal)}</td>
+                    <td class="num">${fmtEur(c.journalTotal)}</td>
+                    <td class="num">${fmtEur(c.deltaEur, { plus: true })}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <div class="eyebrow" style="margin-bottom: 8px;">
+                Neutralisation exacte des doublons <code>Patrimoine</code> (égalité stricte sur libellé normalisé — mode actif : <code>${escapeHtml(state.dataSourceMode)}</code>)
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ligne onglet <code>Patrimoine</code></th>
+                      <th class="num">Valeur brute feuille</th>
+                      <th class="num">Impact simulé</th>
+                      <th>Statut (<code>${escapeHtml(state.dataSourceMode)}</code>)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${c.duplicatesRows.map((row) => {
+                      if (!row.isDup) {
+                        return `
+                          <tr>
+                            <td><strong>${escapeHtml(row.rawName)}</strong></td>
+                            <td class="num">${fmtEur(row.val)}</td>
+                            <td class="num">${fmtEur(row.val)}</td>
+                            <td><span class="badge badge-gain">✓ Conservé (hors-bourse légitime)</span></td>
+                          </tr>
+                        `;
+                      }
+                      const dupBadge = state.scenario === 'AJUSTEMENTS_MINEURS' || state.scenario === 'BLOQUANT' || state.scenario === 'PRET'
+                        ? (state.dataSourceMode === 'legacy_travail'
+                            ? { cls: 'badge-info', txt: 'ℹ Vert / Info · Neutralisé en simulation (0 €)' }
+                            : { cls: 'badge-warning', txt: '⚠ Orange · À nettoyer dans Patrimoine (0 €)' })
+                        : { cls: 'badge-gain', txt: '✓ Nettoyé' };
+                      return `
+                        <tr>
+                          <td><strong>${escapeHtml(row.rawName)}</strong></td>
+                          <td class="num">${fmtEur(row.val)}</td>
+                          <td class="num">${fmtEur(0)}</td>
+                          <td><span class="badge ${dupBadge.cls}">${dupBadge.txt}</span></td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        }
+
+        if (c.id === 4) {
+          return `
+            ${thresholdHtml}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Périmètre</th>
+                    <th class="num">Vue d'ensemble (Front)</th>
+                    <th class="num">/api/agent/resume (Back)</th>
+                    <th class="num">Dry-run Cron</th>
+                    <th class="num">Écart max</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Patrimoine Brut Foyer</strong></td>
+                    <td class="num">${fmtEur(c.frontBrut)}</td>
+                    <td class="num">${fmtEur(c.backBrut)}</td>
+                    <td class="num">${fmtEur(c.cronBrut)}</td>
+                    <td class="num">${fmtEur(0.01)}</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Patrimoine Net Fiscal (<code>fiscalOverrides</code>)</strong></td>
+                    <td class="num">${fmtEur(c.frontNet)}</td>
+                    <td class="num">${fmtEur(c.backNet)}</td>
+                    <td class="num">${fmtEur(c.cronNet)}</td>
+                    <td class="num">${fmtEur(0.00)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p style="font-size: 12.5px; color: var(--text-secondary);">${escapeHtml(c.pocketsSummary)}</p>
+          `;
+        }
+
+        if (c.id === 5) {
+          return `
+            ${thresholdHtml}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Titre / Actif</th>
+                    <th>Enveloppe</th>
+                    <th>Cascade résolue (<code>${escapeHtml(state.quotePriority)}</code>)</th>
+                    <th class="num">Cours</th>
+                    <th class="num">Chgt % jour</th>
+                    <th>Pouls du jour</th>
+                    <th>Statut</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${c.quotes.map((q) => {
+                    const sm = statusMeta(q.rowStatus);
+                    return `
+                      <tr>
+                        <td class="mono"><strong>${escapeHtml(q.ticker)}</strong></td>
+                        <td>${escapeHtml(q.env)}</td>
+                        <td>${escapeHtml(q.level)}</td>
+                        <td class="num">${q.price === 0 ? fmtEur(0) : fmtEur(q.price)}</td>
+                        <td class="num">${escapeHtml(q.chg)}</td>
+                        <td>${escapeHtml(q.pulse)}</td>
+                        <td><span class="badge ${sm.badgeClass}">${sm.icon} ${sm.label}</span></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+            ${renderFixBoxes(c.fixes)}
+          `;
+        }
+
+        if (c.id === 6) {
+          return `
+            ${thresholdHtml}
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Garde-fou vérifié</th>
+                    <th>Résultat observé</th>
+                    <th>Statut</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${c.items.map((it) => {
+                    const sm = statusMeta(it.rowStatus);
+                    return `
+                      <tr>
+                        <td><strong>${escapeHtml(it.check)}</strong></td>
+                        <td>${escapeHtml(it.detail)}</td>
+                        <td><span class="badge ${sm.badgeClass}">${sm.icon} ${sm.label}</span></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }
+
+        return '';
+      }
+
+      // ===================================================================
+      // Génération du rapport Markdown (.md)
+      // ===================================================================
+      function buildMarkdownReport(model) {
+        const lines = [
+          `# Rapport Audit Migration (Shadow Check) — FinDash v4.3.0`,
+          ``,
+          `- **Verdict :** ${model.verdict.title}`,
+          `- **Scénario démo :** \`${state.scenario}\``,
+          `- **Mode source actif :** \`${state.dataSourceMode}\``,
+          `- **Priorité cotations :** \`${state.quotePriority}\``,
+          `- **Snapshot figé (\`priceSnapshot\`) :** ${state.snapshotTime}`,
+          `- **Synthèse :** ${model.counts.gain} Vert · ${model.counts.warning} Orange · ${model.counts.loss} Rouge · ${model.counts.archived} Archivé (N/A)`,
+          ``,
+          `## Réconciliation Poche Cash PEA France`,
+          `- Cash déduit actuel : ${state.privacy ? '•••• €' : model.peaFrDeduced.toFixed(2) + ' €'}`,
+          `- Poche serveur \`PEA_FRANCE\` : ${state.privacy ? '•••• €' : model.peaFrPocket.toFixed(2) + ' €'}`,
+          `- Écart à reporter : ${state.privacy ? '•••• €' : model.peaFrDelta.toFixed(2) + ' €'}`,
+          ``,
+          `## Détail des 6 contrôles`,
+        ];
+
+        model.checks.forEach((c) => {
+          const sm = statusMeta(c.status);
+          lines.push(`- **${c.title}** — [${sm.label}] : ${c.subtitle}`);
+          if (c.fixes && c.fixes.length > 0) {
+            c.fixes.forEach((f) => {
+              lines.push(`  - Ligne à copier (\`${f.target}\`) : \`${f.line}\``);
+            });
+          }
+        });
+
+        return lines.join('\n');
+      }
+
+      // ===================================================================
+      // Rendu principal
+      // ===================================================================
+      function renderAll(preserveOpenStates) {
+        const previousOpen = {};
+        if (preserveOpenStates) {
+          document.querySelectorAll('#checks-container details[data-check-id]').forEach((d) => {
+            previousOpen[d.getAttribute('data-check-id')] = d.open;
+          });
+        }
+
+        const model = buildScenarioModel();
+
+        // Sélecteur de scénario
+        document.querySelectorAll('.scenario-btn').forEach((btn) => {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-scenario') === state.scenario ? 'true' : 'false');
+        });
+
+        // Feu tricolore + Verdict
+        document.getElementById('lamp-red').classList.toggle('active', model.verdict.lamp === 'red');
+        document.getElementById('lamp-amber').classList.toggle('active', model.verdict.lamp === 'amber');
+        document.getElementById('lamp-green').classList.toggle('active', model.verdict.lamp === 'green');
+
+        document.getElementById('verdict-title').textContent = model.verdict.title;
+        const vBadge = document.getElementById('verdict-badge');
+        vBadge.className = `badge badge-${model.verdict.tone}`;
+        vBadge.textContent = model.verdict.badgeText;
+        document.getElementById('verdict-summary').textContent = model.verdict.summary;
+
+        document.getElementById('meta-counts').textContent =
+          `${model.counts.gain} Vert · ${model.counts.warning} Orange · ${model.counts.loss} Rouge` +
+          (model.counts.archived > 0 ? ` · ${model.counts.archived} Archivé (N/A)` : '');
+        document.getElementById('snapshot-time').textContent = state.snapshotTime;
+        document.getElementById('meta-mode-badge').textContent = `Mode : ${state.dataSourceMode}`;
+
+        // Bloc Cash PEA France
+        const cashCard = document.getElementById('cash-pea-france-card');
+        const cashBadge = document.getElementById('pea-fr-badge');
+        const btnReport = document.getElementById('btn-report-pea-fr');
+        document.getElementById('pea-fr-deduced').textContent = fmtEur(model.peaFrDeduced);
+        document.getElementById('pea-fr-pocket').textContent = fmtEur(model.peaFrPocket);
+        document.getElementById('pea-fr-delta').textContent = fmtEur(model.peaFrDelta, { plus: true });
+
+        if (model.peaFrDelta > 0) {
+          cashCard.classList.remove('is-aligned');
+          cashBadge.className = 'badge badge-warning';
+          cashBadge.textContent = '⚠ Écart à reporter';
+          btnReport.disabled = false;
+        } else {
+          cashCard.classList.add('is-aligned');
+          cashBadge.className = 'badge badge-gain';
+          cashBadge.textContent = '✓ Poche PEA_FRANCE alignée';
+          btnReport.disabled = true;
+        }
+
+        // Les 6 contrôles <details>
+        const container = document.getElementById('checks-container');
+        container.innerHTML = model.checks.map((c) => {
+          const sm = statusMeta(c.status);
+          const isOpen = preserveOpenStates && c.id in previousOpen ? previousOpen[c.id] : c.openByDefault;
+          return `
+            <details class="findash-disclosure" data-check-id="${c.id}" data-status="${escapeHtml(c.status)}" ${isOpen ? 'open' : ''}>
+              <summary>
+                <div class="summary-main">
+                  <div class="summary-title-group">
+                    <span class="summary-title">${escapeHtml(c.title)}</span>
+                    <span class="summary-sub">${escapeHtml(c.subtitle)}</span>
+                  </div>
+                  <div class="summary-right">
+                    <span class="badge ${sm.badgeClass}">${sm.icon} ${sm.label}</span>
+                  </div>
+                </div>
+              </summary>
+              <div class="disclosure-body">
+                ${renderCheckBody(c, model)}
+              </div>
+            </details>
+          `;
+        }).join('');
+
+        // Sélecteur dataSourceMode & quotePriority
+        document.querySelectorAll('[data-mode-target]').forEach((btn) => {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-mode-target') === state.dataSourceMode ? 'true' : 'false');
+        });
+        document.getElementById('mode-helper').textContent = state.dataSourceMode === 'legacy_travail'
+          ? 'Mode sécurisé actif : les chiffres affichés utilisent encore Travail_*. Les doublons Patrimoine apparaissent en Vert/Info dans la simulation.'
+          : 'Mode cible actif : 100 % des calculs viennent des journaux bruts. Les doublons résiduels dans Patrimoine sont neutralisés (0 €) et signalés Orange À nettoyer.';
+
+        document.querySelectorAll('[data-priority]').forEach((btn) => {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-priority') === state.quotePriority ? 'true' : 'false');
+        });
+
+        // Backups NAS
+        document.getElementById('nas-latest-date').textContent = state.nasBackups[0].date;
+        document.getElementById('nas-history-list').innerHTML = state.nasBackups.map((b) => `
+          <div class="backup-row">
+            <span class="mono"><strong>${escapeHtml(b.date)}</strong> · ${escapeHtml(b.label)}</span>
+            <span class="badge ${b.anchor ? 'badge-info' : 'badge-neutral'}">${b.anchor ? '📌 Permanent (05)' : '30 j'} · ${escapeHtml(b.size)}</span>
+          </div>
+        `).join('');
+
+        // Backups Drive OAuth
+        const oauthBtn = document.getElementById('btn-oauth-demo-toggle');
+        const driveBtn = document.getElementById('btn-backup-drive');
+        const driveWarn = document.getElementById('drive-oauth-warning');
+        oauthBtn.setAttribute('aria-pressed', state.oauthDriveConnected ? 'true' : 'false');
+        oauthBtn.textContent = state.oauthDriveConnected
+          ? 'Démo OAuth : Connecté (drive.file)'
+          : 'Démo OAuth : Compte de Service seul';
+        driveBtn.disabled = !state.oauthDriveConnected;
+        driveWarn.hidden = state.oauthDriveConnected;
+      }
+
+      // ===================================================================
+      // Helpers <dialog> natifs (closedby="any" + fallback pointerdown/up)
+      // ===================================================================
+      function setupLightDismissFallback(dialog) {
+        if ('closedBy' in HTMLDialogElement.prototype) return;
+        let pressedOutside = false;
+        const isOutside = (e) => {
+          const rect = dialog.getBoundingClientRect();
+          return (
+            e.clientX < rect.left ||
+            e.clientX > rect.right ||
+            e.clientY < rect.top ||
+            e.clientY > rect.bottom
+          );
+        };
+        dialog.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
+        dialog.addEventListener('pointerup', (e) => {
+          if (pressedOutside && isOutside(e)) dialog.close();
+          pressedOutside = false;
+        });
+      }
+
+      const modeDialog = document.getElementById('mode-dialog');
+      const reportDialog = document.getElementById('report-dialog');
+      setupLightDismissFallback(modeDialog);
+      setupLightDismissFallback(reportDialog);
+
+      // ===================================================================
+      // Événements interactifs
+      // ===================================================================
+      document.querySelectorAll('.scenario-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.scenario = btn.getAttribute('data-scenario');
+          state.peaFranceReported = false;
+          document.getElementById('pea-fr-feedback').textContent = '';
+          renderAll(false);
+          announce(`Scénario basculé sur ${state.scenario}.`);
+        });
+      });
+
+      document.getElementById('btn-theme-toggle').addEventListener('click', (e) => {
+        state.theme = state.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', state.theme);
+        document.querySelector('meta[name="color-scheme"]').setAttribute('content', state.theme === 'dark' ? 'dark light' : 'light dark');
+        e.currentTarget.textContent = state.theme === 'dark' ? '☀️ Mode Clair' : '🌙 Mode Sombre';
+        e.currentTarget.setAttribute('aria-pressed', state.theme === 'light' ? 'true' : 'false');
+        announce(`Thème ${state.theme === 'dark' ? 'sombre' : 'clair'} activé.`);
+      });
+
+      document.getElementById('btn-privacy-toggle').addEventListener('click', (e) => {
+        state.privacy = !state.privacy;
+        e.currentTarget.setAttribute('aria-pressed', state.privacy ? 'true' : 'false');
+        e.currentTarget.textContent = state.privacy ? '🙈 Mode Discret actif' : '👁️ Mode Discret (•••• €)';
+        renderAll(true);
+        announce(state.privacy ? 'Mode discret activé : montants masqués.' : 'Mode discret désactivé.');
+      });
+
+      document.getElementById('btn-reset-demo').addEventListener('click', () => {
+        state.peaFranceReported = false;
+        state.dataSourceMode = 'legacy_travail';
+        state.quotePriority = 'gf_first';
+        state.oauthDriveConnected = true;
+        document.getElementById('pea-fr-feedback').textContent = '';
+        document.getElementById('nas-feedback').textContent = '';
+        document.getElementById('drive-feedback').textContent = '';
+        renderAll(false);
+        announce('Démo réinitialisée.');
+      });
+
+      document.getElementById('btn-run-audit').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = '⏳ Audit en cours sur priceSnapshot…';
+        window.setTimeout(() => {
+          const now = new Date();
+          const pad = (n) => String(n).padStart(2, '0');
+          state.snapshotTime = `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} Europe/Paris`;
+          btn.disabled = false;
+          btn.textContent = "▶ Lancer l'audit Shadow Check";
+          renderAll(true);
+          announce('Audit Shadow Check terminé.');
+        }, 380);
+      });
+
+      document.getElementById('btn-report-pea-fr').addEventListener('click', () => {
+        state.peaFranceReported = true;
+        document.getElementById('pea-fr-feedback').textContent = '✓ Solde reporté dans peaCashPockets.PEA_FRANCE (simulé)';
+        renderAll(true);
+        announce('Solde cash PEA France reporté dans la poche serveur.');
+      });
+
+      document.getElementById('btn-expand-all').addEventListener('click', () => {
+        document.querySelectorAll('#checks-container details').forEach((d) => { d.open = true; });
+      });
+
+      document.getElementById('btn-collapse-all').addEventListener('click', () => {
+        document.querySelectorAll('#checks-container details').forEach((d) => { d.open = false; });
+      });
+
+      // Délégation Copier dans les 6 contrôles
+      function copyTextWithFallback(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          return navigator.clipboard.writeText(text).catch(() => fallbackExecCopy(text));
+        }
+        return fallbackExecCopy(text);
+      }
+
+      function fallbackExecCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } finally {
+          ta.remove();
+        }
+        return Promise.resolve();
+      }
+
+      document.getElementById('checks-container').addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-copy');
+        if (!btn) return;
+        const text = btn.getAttribute('data-copy-text') || '';
+        copyTextWithFallback(text).then(() => {
+          btn.classList.add('copied');
+          btn.textContent = '✓ Copié';
+          announce('Ligne copiée dans le presse-papiers.');
+          window.setTimeout(() => {
+            btn.classList.remove('copied');
+            btn.textContent = '📋 Copier';
+          }, 1800);
+        });
+      });
+
+      // Sélecteur dataSourceMode protégé par <dialog>
+      document.querySelectorAll('[data-mode-target]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-mode-target');
+          if (!target || target === state.dataSourceMode) return;
+          state.pendingModeTarget = target;
+          const model = buildScenarioModel();
+          const hasBlocker = model.counts.loss > 0;
+          const body = document.getElementById('mode-dialog-body');
+          body.innerHTML = `
+            <p>
+              Vous êtes sur le point de basculer <code>dataSourceMode</code> de
+              <code>${escapeHtml(state.dataSourceMode)}</code> vers <code>${escapeHtml(target)}</code>.
+            </p>
+            ${target === 'journal_first' && hasBlocker ? `
+              <div class="fix-box" data-tone="loss">
+                <strong>⚠ Attention (${model.counts.loss} bloquant(s) dans le scénario actif) :</strong>
+                <span>En production, la bascule vers <code>journal_first</code> est déconseillée tant que les contrôles Rouges ne sont pas résolus. Vous pouvez tout de même confirmer pour tester le rendu Mock-First.</span>
+              </div>
+            ` : ''}
+            <p>
+              <strong>Réversibilité garantie :</strong> cette bascule ne modifie ni ne supprime aucune donnée dans Google Sheets. Vous pouvez revenir à <code>legacy_travail</code> en 10 secondes.
+            </p>
+          `;
+          modeDialog.showModal();
+        });
+      });
+
+      document.getElementById('mode-dialog-close').addEventListener('click', () => modeDialog.close());
+      document.getElementById('mode-dialog-cancel').addEventListener('click', () => modeDialog.close());
+      document.getElementById('mode-dialog-confirm').addEventListener('click', () => {
+        if (state.pendingModeTarget) {
+          state.dataSourceMode = state.pendingModeTarget;
+          state.pendingModeTarget = null;
+          renderAll(true);
+          announce(`Mode basculé sur ${state.dataSourceMode}.`);
+        }
+        modeDialog.close();
+      });
+
+      // Sélecteur quotePriority
+      document.querySelectorAll('[data-priority]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.quotePriority = btn.getAttribute('data-priority');
+          renderAll(true);
+          announce(`Priorité de cotations réglée sur ${state.quotePriority}.`);
+        });
+      });
+
+      // Export rapport (.md) via <dialog>
+      document.getElementById('btn-export-md').addEventListener('click', () => {
+        const model = buildScenarioModel();
+        document.getElementById('report-md-preview').textContent = buildMarkdownReport(model);
+        reportDialog.showModal();
+      });
+
+      document.getElementById('report-dialog-close').addEventListener('click', () => reportDialog.close());
+
+      document.getElementById('btn-copy-md').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const md = document.getElementById('report-md-preview').textContent || '';
+        copyTextWithFallback(md).then(() => {
+          btn.textContent = '✓ Markdown copié';
+          announce('Rapport Markdown copié.');
+          window.setTimeout(() => { btn.textContent = '📋 Copier le Markdown'; }, 1800);
+        });
+      });
+
+      document.getElementById('btn-download-md').addEventListener('click', () => {
+        const md = document.getElementById('report-md-preview').textContent || '';
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `shadow-check-${state.scenario.toLowerCase()}.md`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        announce('Fichier Markdown téléchargé.');
+      });
+
+      // Backups NAS & Drive
+      document.getElementById('btn-backup-nas').addEventListener('click', () => {
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const stamp = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        state.nasBackups[0].label = `Manuel ${stamp} (sheets-raw + 12 CSV + settings-public)`;
+        renderAll(true);
+        document.getElementById('nas-feedback').textContent = `✓ Archive /app/data/backups/${state.nasBackups[0].date}/ mise à jour (${stamp}, zéro secret)`;
+        announce('Sauvegarde NAS exécutée.');
+      });
+
+      document.getElementById('btn-oauth-demo-toggle').addEventListener('click', () => {
+        state.oauthDriveConnected = !state.oauthDriveConnected;
+        document.getElementById('drive-feedback').textContent = '';
+        renderAll(true);
+        announce(state.oauthDriveConnected ? 'OAuth drive.file connecté.' : 'Mode Compte de Service seul simulé.');
+      });
+
+      document.getElementById('btn-backup-drive').addEventListener('click', () => {
+        if (!state.oauthDriveConnected) return;
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const stamp = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+        document.getElementById('drive-feedback').textContent = `✓ Copie « FinDash_Master [BACKUP 2026-12-09 ${stamp}] » créée sur Drive (scope drive.file)`;
+        announce('Copie Drive créée.');
+      });
+
+      // Initialisation
+      renderAll(false);
+    })();
+  </script>
+</body>
+</html>

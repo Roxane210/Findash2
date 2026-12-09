@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { fetchSheetData, parseNumberOrZero } from '../services/googleSheets';
+import { fetchSheetData } from '../services/googleSheets';
 import type { SheetRow } from '../services/financialParsers';
 import {
   fetchBenchmarks,
@@ -48,7 +48,7 @@ import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton'
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import {
-  summarizePatrimoineRows,
+  detectPatrimoineCategory,
   type PatrimoineCategoryKey,
   type PatrimoineTypeBreakdownItem,
 } from '../services/patrimoineParser';
@@ -269,6 +269,9 @@ export default function Overview() {
     netOverviewTotal,
     estimatedLatentTaxTotal,
     patrimoineSnapshotItems,
+    dataSourceMode,
+    neutralizedPatrimoineDuplicates,
+    isLoading: contextLoading,
     syncVersion,
     isUsingCachedFallback,
     peaTotal,
@@ -309,9 +312,7 @@ export default function Overview() {
   } = usePortfolioTotals();
 
   const [heroHorizon, setHeroHorizon] = useState<HeroVariationHorizon>('LAST');
-  const [data, setData] = useState<SheetRow[]>([]);
   const [historyRaw, setHistoryRaw] = useState<SheetRow[]>([]);
-  const [livePeaValue, setLivePeaValue] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSnapshotOpen, setIsSnapshotOpen] = useState(false);
@@ -437,46 +438,10 @@ export default function Overview() {
     setLoading(true);
     setError(null);
     try {
-      const [patrimoineData, historiqueData, peaData] = await Promise.all([
-        fetchSheetData('Patrimoine'),
-        fetchSheetData('Historique').catch((err: unknown) => {
-          console.warn('Historique fetch error:', err);
-          return [] as SheetRow[];
-        }),
-        fetchSheetData('Travail_PEA').catch((err: unknown) => {
-          console.warn('Travail_PEA fetch error:', err);
-          return [] as SheetRow[];
-        }),
-      ]);
-
-      let livePea = 0;
-      if (peaData && peaData.length > 0) {
-        peaData.forEach((item: SheetRow) => {
-          const rawShares =
-            item['Nombre Actions'] ??
-            item['Nbre actions'] ??
-            item['Nombre'] ??
-            item['Quantité'];
-          const shares = parseNumberOrZero(rawShares);
-          if (shares > 0) {
-            const rawValTotale = item['Valeur Totale'] ?? item['Valeur'] ?? item['Montant'];
-            let currentValue = parseNumberOrZero(rawValTotale);
-            if (currentValue === 0) {
-              const rawUnitPrice = item['Prx Individuel'] ?? item['Prix'] ?? item['Cours'];
-              const unitPrice = parseNumberOrZero(rawUnitPrice);
-              currentValue = shares * unitPrice;
-            }
-            if (currentValue > 0) {
-              livePea += currentValue;
-            }
-          }
-        });
-      }
-
-      if (livePea > 0) {
-        setLivePeaValue(livePea);
-      }
-      setData(patrimoineData);
+      const historiqueData = await fetchSheetData('Historique').catch((err: unknown) => {
+        console.warn('Historique fetch error:', err);
+        return [] as SheetRow[];
+      });
       setHistoryRaw(historiqueData || []);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erreur lors du chargement des données';
@@ -490,84 +455,56 @@ export default function Overview() {
     void loadData();
   }, [loadData, syncVersion]);
 
-  // 1. Parse raw Google Sheet Patrimoine rows (base avant ajout poches espèces PEA v4.0)
-  const rawPatrimoineSummary = useMemo(() => {
-    return summarizePatrimoineRows(data || [], {
-      livePeaValue: livePeaValue ?? (peaTotal > 0 ? peaTotal : null),
+  const LIVE_SYNCED_ENVELOPE_NAMES = useMemo(
+    () => new Set(['PEA', 'PEA France', 'PEA-PME', 'CTO', 'Revolut', 'Crypto', 'Crowdfunding']),
+    []
+  );
+
+  // 1. Consommer directement les lignes canoniques unifiées de PortfolioTotalsContext (zéro recalcul parallèle)
+  const parsedItems: AssetItem[] = useMemo(() => {
+    return patrimoineSnapshotItems.map((item) => {
+      const detected = detectPatrimoineCategory(item.name, item.type, item.value);
+      const isDebt = item.value < 0 || detected.isDebt;
+      const isSyntheticPeaCash = item.name.toLowerCase().startsWith('cash ');
+      const categoryKey: PatrimoineCategoryKey = isDebt
+        ? 'passif'
+        : isSyntheticPeaCash
+          ? 'epargne'
+          : detected.categoryKey;
+      const normalizedValue = isDebt ? -Math.abs(item.value) : item.value;
+
+      return {
+        name: item.name,
+        category: (CATEGORY_CONFIG[categoryKey] || CATEGORY_CONFIG.autre).label,
+        categoryKey,
+        value: normalizedValue,
+        originalValue: item.value,
+        isBlocked: item.isBlocked,
+        isDebt,
+        typeRaw: item.type || 'Autre',
+        isLiveSynced: LIVE_SYNCED_ENVELOPE_NAMES.has(item.name),
+        isSyntheticPeaCash,
+        raw: {},
+      };
     });
-  }, [data, livePeaValue, peaTotal]);
+  }, [patrimoineSnapshotItems, LIVE_SYNCED_ENVELOPE_NAMES]);
 
   const rawSheetTotalsByCategory = useMemo(() => {
     let epargne = 0;
     let immobilier = 0;
     let crowdfunding = 0;
-    for (const item of rawPatrimoineSummary.items) {
-      if (item.isDebt) continue;
-      if (item.categoryKey === 'epargne') epargne += item.absValue;
-      else if (item.categoryKey === 'immobilier') immobilier += item.absValue;
-      else if (item.categoryKey === 'crowdfunding') crowdfunding += item.absValue;
+    for (const item of parsedItems) {
+      if (item.isDebt || item.isSyntheticPeaCash) continue;
+      if (item.categoryKey === 'epargne') epargne += Math.abs(item.value);
+      else if (item.categoryKey === 'immobilier') immobilier += Math.abs(item.value);
+      else if (item.categoryKey === 'crowdfunding') crowdfunding += Math.abs(item.value);
     }
     return {
       epargne: round2(epargne),
       immobilier: round2(immobilier),
       crowdfunding: round2(crowdfunding),
     };
-  }, [rawPatrimoineSummary.items]);
-
-  // 2. Augment items with v4.0 blocked PEA cash pockets (zero double-counting on PEA France)
-  const parsedItems: AssetItem[] = useMemo(() => {
-    const baseItems: AssetItem[] = rawPatrimoineSummary.items.map((item) => ({
-      name: item.name,
-      category: (CATEGORY_CONFIG[item.categoryKey] || CATEGORY_CONFIG.autre).label,
-      categoryKey: item.categoryKey,
-      value: item.value,
-      originalValue: item.originalValue,
-      isBlocked: item.isBlocked,
-      isDebt: item.isDebt,
-      typeRaw: item.typeRaw,
-      isLiveSynced: item.isLiveSynced,
-      raw: item.raw,
-    }));
-
-    const syntheticCashSpecs: ReadonlyArray<{
-      name: string;
-      value: number;
-      isBlocked: boolean;
-      typeRaw: string;
-    }> = [
-      { name: 'Espèces PEA Principal (Bloqué)', value: peaCashPockets.PEA, isBlocked: true, typeRaw: 'Cash PEA' },
-      { name: 'Espèces PEA France (Surplus Bloqué)', value: peaFranceBlockedSurplus, isBlocked: true, typeRaw: 'Cash PEA' },
-      { name: 'Espèces PEA-PME (Bloqué)', value: peaCashPockets.PEA_PME, isBlocked: true, typeRaw: 'Cash PEA' },
-      { name: 'Espèces CTO (Disponible)', value: peaCashPockets.CTO, isBlocked: false, typeRaw: 'Cash' },
-      { name: 'Espèces Revolut (Disponible)', value: peaCashPockets.REVOLUT, isBlocked: false, typeRaw: 'Cash' },
-    ];
-
-    for (const spec of syntheticCashSpecs) {
-      if (spec.value > 0) {
-        baseItems.push({
-          name: spec.name,
-          category: CATEGORY_CONFIG.epargne.label,
-          categoryKey: 'epargne',
-          value: spec.value,
-          originalValue: spec.value,
-          isBlocked: spec.isBlocked,
-          isDebt: false,
-          typeRaw: spec.typeRaw,
-          isSyntheticPeaCash: true,
-          raw: {},
-        });
-      }
-    }
-
-    return baseItems;
-  }, [
-    rawPatrimoineSummary.items,
-    peaCashPockets.PEA,
-    peaCashPockets.PEA_PME,
-    peaCashPockets.CTO,
-    peaCashPockets.REVOLUT,
-    peaFranceBlockedSurplus,
-  ]);
+  }, [parsedItems]);
 
   // 3. Aggregate metrics including v4.0 PEA blocked cash
   const metrics = useMemo(() => {
@@ -579,7 +516,7 @@ export default function Overview() {
       .reduce((sum, i) => sum + Math.abs(i.value), 0);
     const computedNetWorth = grossFromItems - totalDebts;
     const netWorth =
-      parsedItems.length === 0 && overviewTotal > 0 ? overviewTotal : round2(computedNetWorth);
+      overviewTotal > 0 ? round2(overviewTotal) : round2(computedNetWorth);
     const grossAssets =
       parsedItems.length === 0 && overviewTotal > 0 ? overviewTotal : round2(grossFromItems);
 
@@ -902,12 +839,12 @@ export default function Overview() {
 
   const displayedNetWorth =
     taxMode === 'net'
-      ? parsedItems.length === 0 && netOverviewTotal > 0
+      ? netOverviewTotal > 0
         ? netOverviewTotal
         : Math.max(0, metrics.netWorth - estimatedLatentTaxTotal)
       : metrics.netWorth;
 
-  if (loading && data.length === 0) {
+  if ((loading || contextLoading) && overviewTotal === 0 && parsedItems.length === 0) {
     return <DashboardPageSkeleton rows={6} />;
   }
 
@@ -1023,6 +960,37 @@ export default function Overview() {
           >
             Réessayer
           </button>
+        </motion.div>
+      )}
+
+      {/* Bandeau non bloquant : doublons Patrimoine neutralisés automatiquement en mode journal_first */}
+      {dataSourceMode === 'journal_first' && neutralizedPatrimoineDuplicates.length > 0 && (
+        <motion.div
+          variants={itemVariants}
+          role="status"
+          className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200"
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="font-semibold text-amber-300">
+                {neutralizedPatrimoineDuplicates.length} ligne{neutralizedPatrimoineDuplicates.length > 1 ? 's' : ''} doublon{neutralizedPatrimoineDuplicates.length > 1 ? 's' : ''} neutralisée{neutralizedPatrimoineDuplicates.length > 1 ? 's' : ''} automatiquement dans « Patrimoine » (0 € double comptage)
+              </p>
+              <p className="text-amber-200/80">
+                Ces lignes peuvent être retirées de l&apos;onglet <span className="font-mono">Patrimoine</span> :{' '}
+                <span className="font-mono text-amber-100">
+                  {neutralizedPatrimoineDuplicates.map((d) => d.name).join(', ')}
+                </span>
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/sheets"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold transition-colors whitespace-nowrap"
+          >
+            <span>Vérifier dans Shadow Check</span>
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </Link>
         </motion.div>
       )}
 
@@ -2062,9 +2030,9 @@ export default function Overview() {
                                 {item.isLiveSynced && (
                                   <span
                                     className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0"
-                                    title="Synchronisé en direct avec le portefeuille PEA"
+                                    title="Consolidé en direct depuis les journaux & cotations"
                                   >
-                                    Direct PEA
+                                    Direct
                                   </span>
                                 )}
                               </div>
@@ -2094,7 +2062,7 @@ export default function Overview() {
                             </td>
                             <td className="px-4 py-3.5 text-right font-mono tabular-nums font-bold whitespace-nowrap">
                               {item.isDebt ? (
-                                <span className="text-red-400">-{formatEUR(item.value)}</span>
+                                <span className="text-red-400">-{formatEUR(Math.abs(item.value))}</span>
                               ) : (
                                 <span className="text-zinc-100">{formatEUR(item.value)}</span>
                               )}
@@ -2156,7 +2124,7 @@ export default function Overview() {
       <SnapshotPatrimoineModal
         isOpen={isSnapshotOpen}
         onClose={() => setIsSnapshotOpen(false)}
-        netWorth={metrics.netWorth}
+        netWorth={overviewTotal || metrics.netWorth}
         items={patrimoineSnapshotItems}
         onSaved={() => void loadData()}
       />

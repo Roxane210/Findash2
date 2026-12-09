@@ -8,6 +8,11 @@ import {
 import { parseFinancialDate, parseNumericString, type SheetRow } from './financialParsers';
 import { parseChildPeaState, parsePeaFranceState } from './peaJournalCore';
 import { parseRevolutPortfolio } from './revolutParser';
+import {
+  classifyJournalOperationType,
+  normalizeCtoPmeAccount,
+  TECHNICAL_OPERATION_KINDS,
+} from './equitiesJournalEngine';
 
 export type CashDriftEventKind = 'buy' | 'sell' | 'dividend';
 
@@ -168,11 +173,13 @@ function appendMovementWithDedup(
 }
 
 function classifyStandardSheetAction(rawType: string): CashDriftEventKind | null {
-  const upper = rawType.trim().toUpperCase();
-  if (!upper) return null;
-  if (upper.includes('DIV')) return 'dividend';
-  if (upper.includes('SELL') || upper.includes('VENTE') || upper.includes('CED')) return 'sell';
-  if (upper.includes('BUY') || upper.includes('ACHAT') || upper.includes('ACQ')) return 'buy';
+  const kind = classifyJournalOperationType(rawType);
+  if (kind === 'UNKNOWN' || TECHNICAL_OPERATION_KINDS.has(kind)) {
+    return null;
+  }
+  if (kind === 'DIVIDENDE') return 'dividend';
+  if (kind === 'VENTE' || kind === 'ROMPUS') return 'sell';
+  if (kind === 'ACHAT') return 'buy';
   return null;
 }
 
@@ -201,7 +208,8 @@ function parsePeaAndCtoSheetRowAmount(
     row['Cout Achat'] ??
       row['Total cost of Transaction'] ??
       row['Total Transacted (+ or -)'] ??
-      row['Total']
+      row['Total'] ??
+      row['Montant']
   );
   if (typeof rawTotal === 'number' && Math.abs(rawTotal) > 0) {
     return Math.abs(rawTotal);
@@ -275,8 +283,8 @@ export function extractCashMovementsFromJournals(
     if (!kind) continue;
     const dateParsed = parseFinancialDate(row['Date'] ?? row['Date de la transaction']);
     if (!dateParsed.isoDate || dateParsed.timestamp <= 0) continue;
-    const compteRaw = String(row['Compte'] ?? row['Type de compte'] ?? '').toUpperCase();
-    const pocketKey: PeaCashPocketKey = compteRaw.includes('PME') ? 'PEA_PME' : 'CTO';
+    const pocketKey = normalizeCtoPmeAccount(row['Compte'] ?? row['Type de compte']);
+    if (!pocketKey) continue;
     const absAmountEur = parsePeaAndCtoSheetRowAmount(row, kind);
     const ticker = String(row['Ticker'] ?? row['Symbole'] ?? '').trim();
     const label = String(row['Nom '] ?? row['Nom'] ?? row['Société'] ?? ticker).trim();
@@ -322,7 +330,7 @@ export function extractCashMovementsFromJournals(
     for (const tx of parsedFrance.transactions) {
       let kind: CashDriftEventKind | null = null;
       if (tx.type === 'Achat') kind = 'buy';
-      else if (tx.type === 'Vente') kind = 'sell';
+      else if (tx.type === 'Vente' || tx.type === 'Rompus') kind = 'sell';
       else if (tx.type === 'Dividende') kind = 'dividend';
       if (!kind || !tx.isoDate) continue;
       appendMovementWithDedup(result, occMap, {
@@ -349,7 +357,7 @@ export function extractCashMovementsFromJournals(
     for (const tx of parsedChild.transactions) {
       let kind: CashDriftEventKind | null = null;
       if (tx.type === 'Achat') kind = 'buy';
-      else if (tx.type === 'Vente') kind = 'sell';
+      else if (tx.type === 'Vente' || tx.type === 'Rompus') kind = 'sell';
       else if (tx.type === 'Dividende') kind = 'dividend';
       if (!kind || !tx.isoDate) continue;
       appendMovementWithDedup(result, occMap, {

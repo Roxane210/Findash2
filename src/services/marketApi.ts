@@ -15,6 +15,8 @@ export interface CAC40Data {
   sparkline: number[];
 }
 
+export type QuoteSource = 'gf' | 'yahoo' | 'disk_cache' | 'manual' | 'journal';
+
 export interface CryptoQuote {
   id: string;
   symbol: string;
@@ -25,12 +27,16 @@ export interface CryptoQuote {
   change24hUsd: number;
   marketCapEur?: number;
   lastUpdated: string;
+  source?: QuoteSource;
+  asOfIso?: string;
+  isStale?: boolean;
 }
 
 export interface StockQuote {
   ticker: string;
   name: string;
   price: number;
+  priceEur?: number;
   change: number;
   changePercent: number;
   currency: string;
@@ -39,6 +45,9 @@ export interface StockQuote {
   volume?: number;
   previousClose: number;
   timestamp: number;
+  source?: QuoteSource;
+  asOfIso?: string;
+  isStale?: boolean;
 }
 
 export interface UpcomingDividend {
@@ -276,7 +285,25 @@ export async function fetchStockQuotes(tickers: string[]): Promise<Record<string
     const res = await apiFetch(`/api/market/quotes?symbols=${symbolsParam}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
-    return json.success ? json.data : {};
+    if (!json?.success || !json.data || typeof json.data !== 'object') {
+      return {};
+    }
+    const normalized: Record<string, StockQuote> = {};
+    for (const [key, rawQuote] of Object.entries(json.data as Record<string, StockQuote>)) {
+      if (!rawQuote || typeof rawQuote !== 'object') continue;
+      normalized[key] = {
+        ...rawQuote,
+        currency: rawQuote.currency || 'EUR',
+        priceEur:
+          typeof rawQuote.priceEur === 'number' && Number.isFinite(rawQuote.priceEur)
+            ? rawQuote.priceEur
+            : rawQuote.price,
+        source: rawQuote.source ?? 'yahoo',
+        asOfIso: rawQuote.asOfIso ?? new Date(rawQuote.timestamp || Date.now()).toISOString(),
+        isStale: Boolean(rawQuote.isStale),
+      };
+    }
+    return normalized;
   } catch (err) {
     console.warn('fetchStockQuotes failed:', err);
     return {};

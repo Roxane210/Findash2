@@ -36,6 +36,14 @@ import {
   type CashReconciliationState,
 } from '../src/services/cashReconciliationDomain';
 
+export const dataSourceModeSchema = z.enum(['legacy_travail', 'journal_first']);
+export type DataSourceMode = z.infer<typeof dataSourceModeSchema>;
+export const DEFAULT_DATA_SOURCE_MODE: DataSourceMode = 'legacy_travail';
+
+export const quotePrioritySchema = z.enum(['gf_first', 'yahoo_first']);
+export type QuotePriority = z.infer<typeof quotePrioritySchema>;
+export const DEFAULT_QUOTE_PRIORITY: QuotePriority = 'gf_first';
+
 export const ENVELOPE_FISCAL_KEYS = [
   'PEA',
   'PEA_FRANCE',
@@ -116,6 +124,8 @@ export const appSettingsSchema = z.object({
   cashReconciliationState: cashReconciliationStateSchema.default({
     ...DEFAULT_CASH_RECONCILIATION_STATE,
   }),
+  dataSourceMode: dataSourceModeSchema.default(DEFAULT_DATA_SOURCE_MODE),
+  quotePriority: quotePrioritySchema.default(DEFAULT_QUOTE_PRIORITY),
   updatedAt: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), 'Horodatage ISO updatedAt invalide.')
@@ -132,6 +142,8 @@ export interface AppSettingsData {
   retirementPreferences: RetirementTimelinePreferences;
   savedRetirementScenarios: SavedRetirementScenario[];
   cashReconciliationState: CashReconciliationState;
+  dataSourceMode: DataSourceMode;
+  quotePriority: QuotePriority;
   updatedAt: string;
 }
 
@@ -145,6 +157,8 @@ export interface AppSettingsPatch {
   retirementPreferences?: Partial<RetirementTimelinePreferences>;
   savedRetirementScenarios?: SavedRetirementScenario[];
   cashReconciliationState?: Partial<CashReconciliationState>;
+  dataSourceMode?: DataSourceMode;
+  quotePriority?: QuotePriority;
   updatedAt?: string;
 }
 
@@ -161,6 +175,8 @@ export const DEFAULT_APP_SETTINGS: AppSettingsData = {
     baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
     acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
   },
+  dataSourceMode: DEFAULT_DATA_SOURCE_MODE,
+  quotePriority: DEFAULT_QUOTE_PRIORITY,
   updatedAt: '1970-01-01T00:00:00.000Z',
 };
 
@@ -188,6 +204,8 @@ function cloneDefaultSettings(): AppSettingsData {
       baselineIsoDate: DEFAULT_CASH_RECONCILIATION_STATE.baselineIsoDate,
       acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
     },
+    dataSourceMode: DEFAULT_DATA_SOURCE_MODE,
+    quotePriority: DEFAULT_QUOTE_PRIORITY,
     updatedAt: DEFAULT_APP_SETTINGS.updatedAt,
   };
 }
@@ -298,6 +316,8 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
       baselineIsoDate: validation.data.cashReconciliationState.baselineIsoDate,
       acknowledgedIds: [...validation.data.cashReconciliationState.acknowledgedIds],
     },
+    dataSourceMode: validation.data.dataSourceMode,
+    quotePriority: validation.data.quotePriority,
     updatedAt: validation.data.updatedAt,
   };
 }
@@ -307,10 +327,7 @@ async function writeSettingsAtomically(data: AppSettingsData): Promise<void> {
   const dirPath = path.dirname(filePath);
   await fs.mkdir(dirPath, { recursive: true });
 
-  const tempPath = path.join(
-    dirPath,
-    `.${path.basename(filePath)}.${process.pid}.${crypto.randomUUID()}.tmp`
-  );
+  const tempPath = `${filePath}.tmp.${process.pid}.${crypto.randomUUID()}`;
   const payload = `${JSON.stringify(data, null, 2)}\n`;
 
   try {
@@ -364,6 +381,10 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
             ? [...patch.cashReconciliationState.acknowledgedIds]
             : [...current.cashReconciliationState.acknowledgedIds],
       },
+      dataSourceMode:
+        patch.dataSourceMode !== undefined ? patch.dataSourceMode : current.dataSourceMode,
+      quotePriority:
+        patch.quotePriority !== undefined ? patch.quotePriority : current.quotePriority,
       updatedAt:
         typeof patch.updatedAt === 'string' && patch.updatedAt.trim().length > 0
           ? patch.updatedAt
@@ -384,6 +405,8 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
         baselineIsoDate: validated.cashReconciliationState.baselineIsoDate,
         acknowledgedIds: [...validated.cashReconciliationState.acknowledgedIds],
       },
+      dataSourceMode: validated.dataSourceMode,
+      quotePriority: validated.quotePriority,
       updatedAt: validated.updatedAt,
     };
 

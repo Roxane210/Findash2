@@ -1,9 +1,15 @@
 import { z } from 'zod';
 import {
+  DEFAULT_DATA_SOURCE_MODE,
+  DEFAULT_QUOTE_PRIORITY,
   alertPreferencesSchema,
   appSettingsSchema,
+  dataSourceModeSchema,
   envelopeFiscalOverrideSchema,
   fiscalOverridesSchema,
+  quotePrioritySchema,
+  type DataSourceMode,
+  type QuotePriority,
 } from './settingsStore';
 import {
   advisorInvestmentIdeaSchema,
@@ -28,12 +34,15 @@ import { cashReconciliationStatePatchSchema } from '../src/services/cashReconcil
 import { DEFAULT_GEMINI_MODEL } from './geminiConfigStore';
 
 export {
+  DEFAULT_DATA_SOURCE_MODE,
+  DEFAULT_QUOTE_PRIORITY,
   advisorInvestmentIdeaSchema,
   advisorOrientationSchema,
   advisorPreferencesPatchSchema,
   advisorPreferencesSchema,
   alertPreferencesSchema,
   appSettingsSchema,
+  dataSourceModeSchema,
   envelopeFiscalOverrideSchema,
   fiscalOverridesSchema,
   investmentAllocationCardSchema,
@@ -42,6 +51,9 @@ export {
   investmentRefineRequestSchema,
   peaCashPocketsPatchSchema,
   peaCashPocketsSchema,
+  quotePrioritySchema,
+  type DataSourceMode,
+  type QuotePriority,
 };
 
 export interface SchemaValidationError {
@@ -339,6 +351,8 @@ export const updateSettingsBodySchema = z
     retirementPreferences: retirementTimelinePreferencesPatchSchema.optional(),
     savedRetirementScenarios: z.array(savedRetirementScenarioSchema).max(5).optional(),
     cashReconciliationState: cashReconciliationStatePatchSchema.optional(),
+    dataSourceMode: dataSourceModeSchema.optional(),
+    quotePriority: quotePrioritySchema.optional(),
   })
   .refine(
     (data) =>
@@ -350,7 +364,9 @@ export const updateSettingsBodySchema = z
       data.independenceMilestones !== undefined ||
       data.retirementPreferences !== undefined ||
       data.savedRetirementScenarios !== undefined ||
-      data.cashReconciliationState !== undefined,
+      data.cashReconciliationState !== undefined ||
+      data.dataSourceMode !== undefined ||
+      data.quotePriority !== undefined,
     'Au moins un champ de réglage est requis.'
   );
 
@@ -367,3 +383,13 @@ export const monthlyBriefingStepsPatchSchema = z
       data.freezeSnapshotDone !== undefined,
     'Au moins une étape du briefing est requise.'
   );
+
+// --- FinDash v4.3 (Lot 2) — Shadow Check & Sauvegardes NAS ---
+
+export const shadowCheckRunBodySchema = z.object({
+  refreshSheets: z.boolean().optional().default(false),
+});
+
+export const backupRunBodySchema = z.object({
+  refreshSheets: z.boolean().optional().default(false),
+});

@@ -50,6 +50,10 @@ import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import {
+  mapHistoryBucket,
+  normalizeHistoryComparisonRows,
+} from '../services/patrimoineConsolidationEngine';
 
 const ContributionsVsPerformanceChart = lazy(
   () => import('../components/ContributionsVsPerformanceChart')
@@ -472,29 +476,42 @@ export default function History() {
       return { stackedTypeHistory: [], stackedLiquidityHistory: [] };
     }
     const chronological = archiveSnapshots.toReversed();
-    const mapBucket = (rawType: string): 'Actions' | 'Cash & Livrets' | 'Assurance vie' | 'Immobilier & Crowdfunding' | 'Crypto' | 'Autre' => {
-      const t = rawType.toLowerCase();
-      if (t.includes('action') || t.includes('pea') || t.includes('cto') || t.includes('bourse')) return 'Actions';
-      if (t.includes('cash') || t.includes('livret') || t.includes('courant') || t.includes('épargne') || t.includes('epargne') || t.includes('espèce')) return 'Cash & Livrets';
-      if (t.includes('assurance')) return 'Assurance vie';
-      if (t.includes('crypto')) return 'Crypto';
-      if (t.includes('immo') || t.includes('scpi') || t.includes('crowd')) return 'Immobilier & Crowdfunding';
+    type ChartTypeBucket =
+      | 'Actions'
+      | 'Cash & Livrets'
+      | 'Assurance vie'
+      | 'Immobilier & Crowdfunding'
+      | 'Crypto'
+      | 'Passif'
+      | 'Autre';
+
+    const mapBucket = (rawType: string, value: number): ChartTypeBucket => {
+      const bucket = mapHistoryBucket(rawType, value);
+      if (bucket === 'Passif') return 'Passif';
+      if (bucket === 'Actions') return 'Actions';
+      if (bucket === 'Cash') return 'Cash & Livrets';
+      if (bucket === 'Assurance Vie') return 'Assurance vie';
+      if (bucket === 'Crypto') return 'Crypto';
+      if (bucket === 'Immobilier / Crowdfunding') return 'Immobilier & Crowdfunding';
       return 'Autre';
     };
 
     const typeRows = chronological.map((snap) => {
       const parsed = parseDateString(snap.dateRaw);
-      const buckets: Record<string, number> = {
+      const buckets: Record<ChartTypeBucket, number> = {
         Actions: 0,
         'Cash & Livrets': 0,
         'Assurance vie': 0,
         'Immobilier & Crowdfunding': 0,
         Crypto: 0,
+        Passif: 0,
         Autre: 0,
       };
       snap.rows.forEach((r) => {
-        if (r.valeur > 0) {
-          const b = mapBucket(r.type || r.nom);
+        const b = mapBucket(r.type || r.nom, r.valeur);
+        if (b === 'Passif') {
+          buckets.Passif -= Math.abs(r.valeur);
+        } else if (r.valeur > 0) {
           buckets[b] += r.valeur;
         }
       });
@@ -526,40 +543,62 @@ export default function History() {
     return { stackedTypeHistory: typeRows, stackedLiquidityHistory: liqRows };
   }, [archiveSnapshots]);
 
-  // Date A vs Date B Snapshot Comparator
+  // Date A vs Date B Snapshot Comparator (avec table d'alias Lot 2 et agrégation virtuelle PEA France)
   const snapshotComparison = useMemo(() => {
     if (archiveSnapshots.length < 2) return null;
     const snapA = archiveSnapshots.find((s) => s.dateRaw === compareDateA) || archiveSnapshots[1];
     const snapB = archiveSnapshots.find((s) => s.dateRaw === compareDateB) || archiveSnapshots[0];
     if (!snapA || !snapB) return null;
 
-    const mapA = new Map<string, ArchiveAssetRow>();
-    const mapB = new Map<string, ArchiveAssetRow>();
-    snapA.rows.forEach((r) => mapA.set(r.nom.toLowerCase(), r));
-    snapB.rows.forEach((r) => mapB.set(r.nom.toLowerCase(), r));
+    const normalized = normalizeHistoryComparisonRows(
+      snapA.rows.map((r) => ({
+        name: r.nom,
+        value: r.valeur,
+        type: r.type,
+        isBlocked: r.isBlocked,
+      })),
+      snapB.rows.map((r) => ({
+        name: r.nom,
+        value: r.valeur,
+        type: r.type,
+        isBlocked: r.isBlocked,
+      }))
+    );
+
+    const mapA = new Map(normalized.rowsA.map((r) => [r.name.toLowerCase(), r]));
+    const mapB = new Map(normalized.rowsB.map((r) => [r.name.toLowerCase(), r]));
 
     const allKeys = Array.from(new Set([...mapA.keys(), ...mapB.keys()]));
-    const rows = allKeys.map((k) => {
-      const a = mapA.get(k);
-      const b = mapB.get(k);
-      const valA = a?.valeur ?? 0;
-      const valB = b?.valeur ?? 0;
-      const deltaEur = valB - valA;
-      const deltaPct = valA !== 0 ? (deltaEur / Math.abs(valA)) * 100 : null;
-      return {
-        nom: b?.nom || a?.nom || k,
-        type: b?.type || a?.type || '—',
-        valA,
-        valB,
-        deltaEur,
-        deltaPct,
-      };
-    }).sort((x, y) => Math.abs(y.deltaEur) - Math.abs(x.deltaEur));
+    const rows = allKeys
+      .map((k) => {
+        const a = mapA.get(k);
+        const b = mapB.get(k);
+        const valA = a?.value ?? 0;
+        const valB = b?.value ?? 0;
+        const deltaEur = valB - valA;
+        const deltaPct = valA !== 0 ? (deltaEur / Math.abs(valA)) * 100 : null;
+        return {
+          nom: b?.name || a?.name || k,
+          type: b?.type || a?.type || '—',
+          valA,
+          valB,
+          deltaEur,
+          deltaPct,
+        };
+      })
+      .sort((x, y) => Math.abs(y.deltaEur) - Math.abs(x.deltaEur));
 
     const totalDeltaEur = snapB.total - snapA.total;
     const totalDeltaPct = snapA.total !== 0 ? (totalDeltaEur / Math.abs(snapA.total)) * 100 : 0;
 
-    return { snapA, snapB, rows, totalDeltaEur, totalDeltaPct };
+    return {
+      snapA,
+      snapB,
+      rows,
+      totalDeltaEur,
+      totalDeltaPct,
+      mergedPeaFrance: normalized.mergedPeaFrance,
+    };
   }, [archiveSnapshots, compareDateA, compareDateB]);
 
   if (loading && rawData.length === 0) {
@@ -996,6 +1035,11 @@ export default function History() {
                           {formatEUR(snapshotComparison.totalDeltaEur, { showSign: true })} ({snapshotComparison.totalDeltaPct >= 0 ? '+' : ''}
                           {snapshotComparison.totalDeltaPct.toFixed(2)} %)
                         </span>
+                        {snapshotComparison.mergedPeaFrance && (
+                          <span className="ml-2 text-zinc-400">
+                            · Alias actifs + agrégation <span className="font-mono text-zinc-200">PEA France (titres + cash)</span>
+                          </span>
+                        )}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1235,12 +1279,14 @@ export default function History() {
                         formatter={(val: any) => [formatEUR(Number(val)), '']}
                       />
                       <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <ReferenceLine y={0} stroke="#52525b" />
                       <Area type="monotone" dataKey="Actions" stackId="1" stroke="#10b981" fill="#10b981" fillOpacity={0.55} />
                       <Area type="monotone" dataKey="Cash & Livrets" stackId="1" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.55} />
                       <Area type="monotone" dataKey="Assurance vie" stackId="1" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.55} />
                       <Area type="monotone" dataKey="Immobilier & Crowdfunding" stackId="1" stroke="#f59e0b" fill="#f59e0b" fillOpacity={0.55} />
                       <Area type="monotone" dataKey="Crypto" stackId="1" stroke="#ec4899" fill="#ec4899" fillOpacity={0.55} />
                       <Area type="monotone" dataKey="Autre" stackId="1" stroke="#71717a" fill="#71717a" fillOpacity={0.45} />
+                      <Area type="monotone" dataKey="Passif" stackId="passif" stroke="#ef4444" fill="#ef4444" fillOpacity={0.35} />
                     </AreaChart>
                   </ChartContainer>
                 </div>

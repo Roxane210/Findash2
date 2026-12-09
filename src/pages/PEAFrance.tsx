@@ -7,7 +7,17 @@ import {
   CheckCircle2,
   ArrowUpDown,
 } from 'lucide-react';
-import { loadPEAFrancePortfolio, ReconstructedPEAPortfolio, ReconstructedPosition } from '../services/peaJournalParser';
+import {
+  fetchMultipleSheetsData,
+  parseNumericString,
+} from '../services/googleSheets';
+import { fetchStockQuotes, type StockQuote } from '../services/marketApi';
+import {
+  normalizeFrenchTickerForYahoo,
+  reconstructPeaFranceFromRows,
+  type ReconstructedPEAPortfolio,
+  type ReconstructedPosition,
+} from '../services/peaJournalCore';
 import {
   computeEnvelopeFiscalProfile,
   loadEnvelopeFiscalOverrides,
@@ -22,10 +32,56 @@ import EnvelopeCashBanner from '../components/EnvelopeCashBanner';
 import PortfolioDailyPulseCard from '../components/PortfolioDailyPulseCard';
 import { deriveDayChangeEurFromPct } from '../services/dailyPulseDomain';
 
+interface EnrichedPeaFrancePosition extends ReconstructedPosition {
+  quoteSource?: StockQuote['source'];
+  quoteAsOfIso?: string;
+  isStaleQuote: boolean;
+}
+
+function formatQuoteDayMonth(iso?: string): string {
+  const dt = iso ? new Date(iso) : new Date();
+  const safe = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  const parts = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    day: '2-digit',
+    month: '2-digit',
+  }).formatToParts(safe);
+  const d = parts.find((p) => p.type === 'day')?.value ?? '--';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '--';
+  return `${d}/${m}`;
+}
+
+function resolveLiveQuote(
+  quotesMap: Record<string, StockQuote>,
+  ticker: string
+): StockQuote | null {
+  const candidates = new Set<string>();
+  const t = String(ticker || '').trim();
+  if (t) {
+    const u = t.toUpperCase();
+    candidates.add(t);
+    candidates.add(u);
+    const norm = normalizeFrenchTickerForYahoo(u).quoteSymbol;
+    if (norm) candidates.add(norm);
+    if (u.startsWith('EPA:')) candidates.add(`${u.slice(4)}.PA`);
+    if (u.startsWith('AMS:')) candidates.add(`${u.slice(4)}.AS`);
+    if (u.startsWith('BIT:')) candidates.add(`${u.slice(4)}.MI`);
+    if (u.endsWith('.PA')) candidates.add(`EPA:${u.slice(0, -3)}`);
+  }
+  for (const key of candidates) {
+    const q = quotesMap[key];
+    if (q && ((typeof q.priceEur === 'number' && q.priceEur > 0) || q.price > 0)) {
+      return q;
+    }
+  }
+  return null;
+}
+
 export default function PEAFrance() {
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion, overviewTotal } = usePortfolioTotals();
+  const { syncVersion, overviewTotal, dataSourceMode, peaCashPockets } = usePortfolioTotals();
   const [portfolio, setPortfolio] = useState<ReconstructedPEAPortfolio | null>(null);
+  const [liveQuotesMap, setLiveQuotesMap] = useState<Record<string, StockQuote>>({});
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'positions' | 'transactions'>('positions');
   const [searchQuery, setSearchQuery] = useState('');
@@ -44,8 +100,53 @@ export default function PEAFrance() {
     const load = async () => {
       if (!portfolio) setLoading(true);
       try {
-        const data = await loadPEAFrancePortfolio(undefined, false);
-        if (mounted) setPortfolio(data);
+        const sheets = await fetchMultipleSheetsData(
+          ['PEA_France', 'Patrimoine', 'Cotations_GF'],
+          false
+        );
+        const peaFranceRows = sheets['PEA_France'] || [];
+        const patrimoineRows = sheets['Patrimoine'] || [];
+
+        const prePortfolio = reconstructPeaFranceFromRows(peaFranceRows, 0, {});
+        const symbols = Array.from(
+          new Set(
+            prePortfolio.positions
+              .map((pos) => normalizeFrenchTickerForYahoo(pos.ticker).quoteSymbol)
+              .filter(Boolean)
+          )
+        );
+        const liveQuotes =
+          symbols.length > 0
+            ? await fetchStockQuotes(symbols).catch(() => ({} as Record<string, StockQuote>))
+            : {};
+
+        let reportedPatrimoineTotal = 0;
+        if (dataSourceMode === 'legacy_travail') {
+          const patRow = patrimoineRows.find((r) => {
+            const nom = String(r['Nom'] || '').trim().toLowerCase();
+            return (
+              nom === 'pea france' ||
+              nom === 'pea_france' ||
+              (nom.includes('pea') && nom.includes('france'))
+            );
+          });
+          if (patRow) {
+            const rawVal = parseNumericString(patRow['Valeur'] ?? patRow['Montant']);
+            if (typeof rawVal === 'number' && !Number.isNaN(rawVal) && rawVal > 0) {
+              reportedPatrimoineTotal = rawVal;
+            }
+          }
+        }
+
+        const data = reconstructPeaFranceFromRows(
+          peaFranceRows,
+          reportedPatrimoineTotal,
+          liveQuotes
+        );
+        if (mounted) {
+          setLiveQuotesMap(liveQuotes);
+          setPortfolio(data);
+        }
       } finally {
         if (mounted) setLoading(false);
       }
@@ -54,7 +155,53 @@ export default function PEAFrance() {
     return () => {
       mounted = false;
     };
-  }, [syncVersion]);
+  }, [syncVersion, dataSourceMode]);
+
+  const effectiveCash = useMemo(() => {
+    if (!portfolio) return 0;
+    return dataSourceMode === 'journal_first'
+      ? peaCashPockets.PEA_FRANCE
+      : portfolio.estimatedCash;
+  }, [portfolio, dataSourceMode, peaCashPockets.PEA_FRANCE]);
+
+  const accountTotalValue = useMemo(() => {
+    if (!portfolio) return 0;
+    return dataSourceMode === 'journal_first'
+      ? portfolio.stocksLiveTotal + effectiveCash
+      : portfolio.accountTotalValue;
+  }, [portfolio, dataSourceMode, effectiveCash]);
+
+  const enrichedPositions = useMemo<EnrichedPeaFrancePosition[]>(() => {
+    if (!portfolio) return [];
+    return portfolio.positions.map((pos) => {
+      const q = resolveLiveQuote(liveQuotesMap, pos.ticker);
+      const quoteSource: StockQuote['source'] | undefined =
+        q?.source ?? (!pos.isLiveQuote ? 'journal' : undefined);
+      const isStaleQuote = Boolean(
+        q?.isStale ||
+          quoteSource === 'disk_cache' ||
+          quoteSource === 'manual' ||
+          quoteSource === 'journal' ||
+          !pos.isLiveQuote
+      );
+      return {
+        ...pos,
+        quoteSource,
+        quoteAsOfIso: q?.asOfIso,
+        isStaleQuote,
+      };
+    });
+  }, [portfolio, liveQuotesMap]);
+
+  const livePulsePositions = useMemo(
+    () => enrichedPositions.filter((pos) => !pos.isStaleQuote),
+    [enrichedPositions]
+  );
+
+  const stalePositions = useMemo(
+    () => enrichedPositions.filter((pos) => pos.isStaleQuote),
+    [enrichedPositions]
+  );
 
   const fiscal = useMemo(() => {
     if (!portfolio) return null;
@@ -64,7 +211,7 @@ export default function PEAFrance() {
       portfolio.latentGainTotal,
       fiscalOverrides
     );
-    const totalAccountGross = portfolio.accountTotalValue;
+    const totalAccountGross = accountTotalValue;
     const totalAccountNet = Math.max(0, totalAccountGross - stocksProfile.estimatedTaxNow);
     const totalAccountNetAt5Years = Math.max(
       0,
@@ -76,12 +223,11 @@ export default function PEAFrance() {
       totalAccountNet,
       totalAccountNetAt5Years,
     };
-  }, [portfolio, fiscalOverrides]);
+  }, [portfolio, fiscalOverrides, accountTotalValue]);
 
   const filteredPositions = useMemo(() => {
-    if (!portfolio) return [];
     const q = searchQuery.trim().toLowerCase();
-    const list = portfolio.positions.filter(
+    const list = enrichedPositions.filter(
       (p) =>
         !q ||
         p.name.toLowerCase().includes(q) ||
@@ -94,7 +240,7 @@ export default function PEAFrance() {
       if (sortBy === 'weight') return b.weightPercent - a.weightPercent;
       return b.totalValue - a.totalValue;
     });
-  }, [portfolio, searchQuery, sortBy]);
+  }, [enrichedPositions, searchQuery, sortBy]);
 
   const filteredTransactions = useMemo(() => {
     if (!portfolio) return [];
@@ -136,7 +282,15 @@ export default function PEAFrance() {
             PEA France — Portefeuille Conjoint
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            Reconstruction en direct depuis le journal <span className="font-mono text-zinc-300">PEA_France</span> · Réconcilié sans double comptage avec la ligne « PEA France » du bilan Patrimoine
+            {dataSourceMode === 'journal_first' ? (
+              <>
+                Reconstruction autonome depuis <span className="font-mono text-zinc-300">PEA_France</span> et poche cash dédiée
+              </>
+            ) : (
+              <>
+                Reconstruction en direct depuis le journal <span className="font-mono text-zinc-300">PEA_France</span> · Réconcilié sans double comptage avec la ligne « PEA France » du bilan Patrimoine
+              </>
+            )}
           </p>
         </div>
         <div className="text-xs text-zinc-400 flex items-center gap-2">
@@ -149,7 +303,7 @@ export default function PEAFrance() {
       <EnvelopeCashBanner
         pocketKey="PEA_FRANCE"
         stocksTotalEur={portfolio.stocksLiveTotal}
-        sheetReconciledCash={portfolio.estimatedCash}
+        sheetReconciledCash={dataSourceMode === 'journal_first' ? 0 : portfolio.estimatedCash}
       />
 
       {/* Pouls du jour (barres % + double jauge vs CAC 40 + impact €) */}
@@ -157,7 +311,7 @@ export default function PEAFrance() {
         portfolioLabel="PEA France (Épouse)"
         defaultBenchmark="CAC40"
         storageKey="findash_daily_pulse_open_pea_france_v1"
-        holdings={portfolio.positions.map((pos) => ({
+        holdings={livePulsePositions.map((pos) => ({
           id: pos.id,
           ticker: pos.ticker,
           name: pos.name,
@@ -168,6 +322,18 @@ export default function PEAFrance() {
           weightPct: pos.weightPercent,
         }))}
       />
+
+      {stalePositions.length > 0 && (
+        <div
+          role="status"
+          className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 flex flex-wrap items-center gap-2"
+        >
+          <span className="font-semibold text-amber-300">Variation jour indisponible</span>
+          <span className="text-amber-200/80">
+            pour {stalePositions.map((p) => p.name).join(', ')} (cours figé/manuel exclu de la moyenne pondérée).
+          </span>
+        </div>
+      )}
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -187,8 +353,10 @@ export default function PEAFrance() {
               <span className="text-emerald-400/90">
                 À 5 ans ({fiscal.maturityLabelFr}) : {formatEURGlobal(fiscal.totalAccountNetAt5Years)} (+{formatEURGlobal(fiscal.taxSavingsAtMaturity)})
               </span>
+            ) : dataSourceMode === 'journal_first' ? (
+              <>Poche Cash PEA France : {formatEURGlobal(effectiveCash)}</>
             ) : (
-              <>Réf. Patrimoine : {formatEURGlobal(portfolio.patrimoineReportedTotal || portfolio.accountTotalValue)}</>
+              <>Réf. Patrimoine : {formatEURGlobal(portfolio.patrimoineReportedTotal || accountTotalValue)}</>
             )}
           </div>
         </div>
@@ -208,14 +376,18 @@ export default function PEAFrance() {
         <div className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-5 space-y-2">
           <div className="text-xs font-medium text-zinc-400 flex items-center gap-1.5">
             <Wallet className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Liquidités Espèces Déduites</span>
+            <span>
+              {dataSourceMode === 'journal_first'
+                ? 'Poche Cash PEA France'
+                : 'Liquidités Espèces Déduites'}
+            </span>
           </div>
           <div className="text-2xl font-bold font-mono tabular-nums text-zinc-100">
-            {formatEURGlobal(portfolio.estimatedCash)}
+            {formatEURGlobal(effectiveCash)}
           </div>
           <div className="text-xs text-zinc-500">
-            {portfolio.accountTotalValue > 0
-              ? `${((portfolio.estimatedCash / portfolio.accountTotalValue) * 100).toFixed(1)} % de poche espèces`
+            {accountTotalValue > 0
+              ? `${((effectiveCash / accountTotalValue) * 100).toFixed(1)} % de poche espèces`
               : 'Solde espèces réconcilié'}
           </div>
         </div>
@@ -253,7 +425,7 @@ export default function PEAFrance() {
             Ventilation comptable du compte PEA France
           </span>
           <span className="font-mono tabular-nums text-zinc-400">
-            Actions ({formatEURGlobal(portfolio.stocksLiveTotal)}) + Espèces ({formatEURGlobal(portfolio.estimatedCash)}) = {formatEURGlobal(portfolio.accountTotalValue)}
+            Actions ({formatEURGlobal(portfolio.stocksLiveTotal)}) + Espèces ({formatEURGlobal(effectiveCash)}) = {formatEURGlobal(accountTotalValue)}
           </span>
         </div>
         <div className="h-2.5 w-full rounded-full bg-zinc-800 overflow-hidden flex">
@@ -261,8 +433,8 @@ export default function PEAFrance() {
             className="h-full bg-emerald-500 transition-all duration-300"
             style={{
               width: `${
-                portfolio.accountTotalValue > 0
-                  ? Math.min(100, (portfolio.stocksLiveTotal / portfolio.accountTotalValue) * 100)
+                accountTotalValue > 0
+                  ? Math.min(100, (portfolio.stocksLiveTotal / accountTotalValue) * 100)
                   : 100
               }%`,
             }}
@@ -271,8 +443,8 @@ export default function PEAFrance() {
             className="h-full bg-sky-500/70 transition-all duration-300"
             style={{
               width: `${
-                portfolio.accountTotalValue > 0
-                  ? Math.max(0, (portfolio.estimatedCash / portfolio.accountTotalValue) * 100)
+                accountTotalValue > 0
+                  ? Math.max(0, (effectiveCash / accountTotalValue) * 100)
                   : 0
               }%`,
             }}
@@ -290,7 +462,7 @@ export default function PEAFrance() {
       <FiscalPEACard
         accountType="PEA_FRANCE"
         totalInvested={portfolio.netExternalCashInvested || portfolio.totalInvestedActive}
-        currentValuation={portfolio.accountTotalValue}
+        currentValuation={accountTotalValue}
         latentGain={portfolio.latentGainTotal}
         customMaxLimit={150000}
       />
@@ -408,15 +580,29 @@ export default function PEAFrance() {
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums">
                         <div className="text-zinc-200">{formatEURGlobal(pos.currentPrice, { bypassPrivacy: false })}</div>
-                        {pos.isLiveQuote && (
-                          <div
-                            className={`text-[11px] ${
-                              pos.dayChangePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {pos.dayChangePercent >= 0 ? '+' : ''}
-                            {pos.dayChangePercent.toFixed(2)} %
-                          </div>
+                        {pos.quoteSource === 'disk_cache' && (
+                          <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            Cours figé au {formatQuoteDayMonth(pos.quoteAsOfIso)}
+                          </span>
+                        )}
+                        {(pos.quoteSource === 'manual' || pos.quoteSource === 'journal') && (
+                          <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            Cours manuel / journal
+                          </span>
+                        )}
+                        {pos.isStaleQuote ? (
+                          <div className="text-[11px] text-zinc-500 mt-0.5">Variation jour indisponible</div>
+                        ) : (
+                          pos.isLiveQuote && (
+                            <div
+                              className={`text-[11px] ${
+                                pos.dayChangePercent >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {pos.dayChangePercent >= 0 ? '+' : ''}
+                              {pos.dayChangePercent.toFixed(2)} %
+                            </div>
+                          )
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-zinc-100">

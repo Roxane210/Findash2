@@ -33,7 +33,13 @@ const SHEET_ALIASES: Record<string, string> = {
   'Patrimoine_Détail': 'Historique_Tableau',
 };
 
-const OPTIONAL_LEGACY_SHEETS = new Set(['Travail_Revolut', 'Dividendes_Annuel']);
+export const OPTIONAL_LEGACY_SHEETS = new Set([
+  'Travail_Revolut',
+  'Dividendes_Annuel',
+  'Travail_PEA',
+  'Travail_CTO_PEAPME',
+  'Cotations_GF',
+]);
 
 interface ServiceAccountCredentials {
   client_email?: string;

@@ -53,6 +53,17 @@ export const INDEPENDENCE_MILESTONES_STORAGE_KEY = 'findash_independence_milesto
 export const RETIREMENT_PREFS_STORAGE_KEY = 'findash_retirement_prefs_v1';
 export const SAVED_SCENARIOS_STORAGE_KEY = 'findash_saved_scenarios_v1';
 export const CASH_RECONCILIATION_STORAGE_KEY = 'findash_cash_reconciliation_v1';
+export const DATA_SOURCE_MODE_STORAGE_KEY = 'findash_data_source_mode_v1';
+export const QUOTE_PRIORITY_STORAGE_KEY = 'findash_quote_priority_v1';
+
+export type DataSourceMode = 'legacy_travail' | 'journal_first';
+export type QuotePriority = 'gf_first' | 'yahoo_first';
+
+export const DEFAULT_DATA_SOURCE_MODE: DataSourceMode = 'legacy_travail';
+export const DEFAULT_QUOTE_PRIORITY: QuotePriority = 'gf_first';
+
+export const dataSourceModeSchema = z.enum(['legacy_travail', 'journal_first']);
+export const quotePrioritySchema = z.enum(['gf_first', 'yahoo_first']);
 
 export const FISCAL_CONFIG_UPDATED_EVENT = 'findash:fiscal-config-updated';
 export const PEA_CASH_UPDATED_EVENT = 'findash:pea-cash-updated';
@@ -135,6 +146,8 @@ const clientAppSettingsSchema = z.object({
   cashReconciliationState: cashReconciliationStateSchema.default({
     ...DEFAULT_CASH_RECONCILIATION_STATE,
   }),
+  dataSourceMode: dataSourceModeSchema.default(DEFAULT_DATA_SOURCE_MODE),
+  quotePriority: quotePrioritySchema.default(DEFAULT_QUOTE_PRIORITY),
   updatedAt: z.string().min(1).default('1970-01-01T00:00:00.000Z'),
 });
 
@@ -156,6 +169,8 @@ export interface AppSettingsData {
   retirementPreferences: RetirementTimelinePreferences;
   savedRetirementScenarios: SavedRetirementScenario[];
   cashReconciliationState: CashReconciliationState;
+  dataSourceMode: DataSourceMode;
+  quotePriority: QuotePriority;
   updatedAt: string;
 }
 
@@ -188,6 +203,8 @@ export interface SaveAppSettingsPayload {
   retirementPreferences?: RetirementTimelinePreferencesPatch;
   savedRetirementScenarios?: SavedRetirementScenario[];
   cashReconciliationState?: Partial<CashReconciliationState>;
+  dataSourceMode?: DataSourceMode;
+  quotePriority?: QuotePriority;
 }
 
 export interface FetchServerSettingsOptions {
@@ -413,6 +430,60 @@ export function saveLocalCashReconciliationState(state: CashReconciliationState)
 }
 
 /**
+ * Lit le mode de source de données Lot 2 depuis `localStorage` avec repli sûr sur `'legacy_travail'`.
+ */
+export function loadLocalDataSourceMode(): DataSourceMode {
+  if (!canUseLocalStorage()) {
+    return DEFAULT_DATA_SOURCE_MODE;
+  }
+  try {
+    const raw = localStorage.getItem(DATA_SOURCE_MODE_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_DATA_SOURCE_MODE;
+    }
+    const parsed = dataSourceModeSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : DEFAULT_DATA_SOURCE_MODE;
+  } catch {
+    return DEFAULT_DATA_SOURCE_MODE;
+  }
+}
+
+export function saveLocalDataSourceMode(mode: DataSourceMode): void {
+  const parsed = dataSourceModeSchema.safeParse(mode);
+  writeJsonToLocalStorage(
+    DATA_SOURCE_MODE_STORAGE_KEY,
+    parsed.success ? parsed.data : DEFAULT_DATA_SOURCE_MODE
+  );
+}
+
+/**
+ * Lit la priorité des cotations Lot 2 depuis `localStorage` avec repli sûr sur `'gf_first'`.
+ */
+export function loadLocalQuotePriority(): QuotePriority {
+  if (!canUseLocalStorage()) {
+    return DEFAULT_QUOTE_PRIORITY;
+  }
+  try {
+    const raw = localStorage.getItem(QUOTE_PRIORITY_STORAGE_KEY);
+    if (!raw) {
+      return DEFAULT_QUOTE_PRIORITY;
+    }
+    const parsed = quotePrioritySchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : DEFAULT_QUOTE_PRIORITY;
+  } catch {
+    return DEFAULT_QUOTE_PRIORITY;
+  }
+}
+
+export function saveLocalQuotePriority(priority: QuotePriority): void {
+  const parsed = quotePrioritySchema.safeParse(priority);
+  writeJsonToLocalStorage(
+    QUOTE_PRIORITY_STORAGE_KEY,
+    parsed.success ? parsed.data : DEFAULT_QUOTE_PRIORITY
+  );
+}
+
+/**
  * Retourne un instantané synchrone des réglages depuis `localStorage` (affichage immédiat / mode hors-ligne).
  */
 export function getLocalSettingsSnapshot(): AppSettingsData {
@@ -426,6 +497,8 @@ export function getLocalSettingsSnapshot(): AppSettingsData {
     retirementPreferences: loadLocalRetirementPreferences(),
     savedRetirementScenarios: loadLocalSavedRetirementScenarios(),
     cashReconciliationState: loadLocalCashReconciliationState(),
+    dataSourceMode: loadLocalDataSourceMode(),
+    quotePriority: loadLocalQuotePriority(),
     updatedAt: new Date(0).toISOString(),
   };
 }
@@ -514,6 +587,8 @@ function extractSettingsPayload(rawJson: unknown): AppSettingsData | null {
     retirementPreferences: settings.retirementPreferences,
     savedRetirementScenarios: settings.savedRetirementScenarios,
     cashReconciliationState: settings.cashReconciliationState,
+    dataSourceMode: settings.dataSourceMode,
+    quotePriority: settings.quotePriority,
     updatedAt: settings.updatedAt,
   };
 }
@@ -528,6 +603,8 @@ function hydrateAllCachesSilently(settings: AppSettingsData): void {
   saveLocalRetirementPreferences(settings.retirementPreferences);
   saveLocalSavedRetirementScenarios(settings.savedRetirementScenarios);
   saveLocalCashReconciliationState(settings.cashReconciliationState);
+  saveLocalDataSourceMode(settings.dataSourceMode);
+  saveLocalQuotePriority(settings.quotePriority);
 }
 
 function hydrateAllCachesWithEvents(
@@ -543,6 +620,8 @@ function hydrateAllCachesWithEvents(
   saveLocalRetirementPreferences(settings.retirementPreferences);
   saveLocalSavedRetirementScenarios(settings.savedRetirementScenarios);
   saveLocalCashReconciliationState(settings.cashReconciliationState);
+  saveLocalDataSourceMode(settings.dataSourceMode);
+  saveLocalQuotePriority(settings.quotePriority);
 
   if (options.emitPeaCashEvent) {
     dispatchWindowEvent<PeaCashUpdatedEventDetail>(PEA_CASH_UPDATED_EVENT, {
@@ -656,6 +735,24 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
         })
       : previousSnapshot.cashReconciliationState;
 
+  let optimisticDataSourceMode = previousSnapshot.dataSourceMode;
+  if (payload.dataSourceMode !== undefined) {
+    const parsedMode = dataSourceModeSchema.safeParse(payload.dataSourceMode);
+    if (!parsedMode.success) {
+      throw new SettingsValidationError('Mode de source de données invalide.');
+    }
+    optimisticDataSourceMode = parsedMode.data;
+  }
+
+  let optimisticQuotePriority = previousSnapshot.quotePriority;
+  if (payload.quotePriority !== undefined) {
+    const parsedPriority = quotePrioritySchema.safeParse(payload.quotePriority);
+    if (!parsedPriority.success) {
+      throw new SettingsValidationError('Priorité de cotations invalide.');
+    }
+    optimisticQuotePriority = parsedPriority.data;
+  }
+
   const hasPeaOrAdvisorUpdate =
     payload.peaCashPockets !== undefined ||
     payload.advisorPreferences !== undefined ||
@@ -671,6 +768,8 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     retirementPreferences: optimisticRetirementPrefs,
     savedRetirementScenarios: optimisticSavedScenarios,
     cashReconciliationState: optimisticCashReconciliation,
+    dataSourceMode: optimisticDataSourceMode,
+    quotePriority: optimisticQuotePriority,
     updatedAt: new Date().toISOString(),
   };
 
@@ -706,6 +805,8 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
           ),
         }
       : {}),
+    ...(payload.dataSourceMode !== undefined ? { dataSourceMode: optimisticDataSourceMode } : {}),
+    ...(payload.quotePriority !== undefined ? { quotePriority: optimisticQuotePriority } : {}),
   };
 
   try {

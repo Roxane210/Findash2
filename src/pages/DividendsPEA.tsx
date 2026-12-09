@@ -1,8 +1,21 @@
 import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString, parseNumberOrZero, parseFinancialDate } from '../services/googleSheets';
-import { fetchUpcomingDividends, UpcomingDividend } from '../services/marketApi';
+import {
+  fetchMultipleSheetsData,
+  parseNumericString,
+  parseFinancialDate,
+} from '../services/googleSheets';
+import {
+  fetchMarketSummary,
+  fetchStockQuotes,
+  fetchUpcomingDividends,
+  getCachedMarketSummary,
+  type MarketSummary,
+  type StockQuote,
+  type UpcomingDividend,
+} from '../services/marketApi';
+import { consolidatePatrimoinePortfolio } from '../services/patrimoineConsolidationEngine';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   BarChart,
@@ -57,7 +70,11 @@ import CompoundDividendSimulator from '../components/CompoundDividendSimulator';
 import RetirementDividendForecastCard from '../components/RetirementDividendForecastCard';
 import IndependenceMilestonesPanel from '../components/IndependenceMilestonesPanel';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
-import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import {
+  buildFrontendPriceSnapshot,
+  collectFrontendQuoteSymbols,
+  usePortfolioTotals,
+} from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 
 const PatrimoineHealthBanner = lazy(() => import('../components/PatrimoineHealthBanner'));
@@ -184,13 +201,15 @@ function parseDateComponents(dateVal: any, secondaryDateVal?: any) {
 export default function DividendsPEA() {
   const navigate = useNavigate();
   const { isPrivate } = usePrivacy();
-  const { syncVersion, crowdfundingAnnualInterestEur } = usePortfolioTotals();
+  const { syncVersion, crowdfundingAnnualInterestEur, dataSourceMode, peaCashPockets } = usePortfolioTotals();
   const [actionsPeaRaw, setActionsPeaRaw] = useState<any[]>([]);
   const [actionsCtoPmeRaw, setActionsCtoPmeRaw] = useState<any[]>([]);
   const [travailCtoPmeRaw, setTravailCtoPmeRaw] = useState<any[]>([]);
   const [revolutActionRaw, setRevolutActionRaw] = useState<any[]>([]);
   const [travailRevolutRaw, setTravailRevolutRaw] = useState<any[]>([]);
   const [travailPeaRaw, setTravailPeaRaw] = useState<any[]>([]);
+  const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(() => getCachedMarketSummary());
+  const [liveQuotes, setLiveQuotes] = useState<Record<string, StockQuote>>({});
   const [upcomingDividendsList, setUpcomingDividendsList] = useState<UpcomingDividend[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -219,21 +238,45 @@ export default function DividendsPEA() {
     setLoading(true);
     setError(null);
     try {
-      const [dataPea, dataCtoPme, dataTravail, dataRevolut, dataTravailRev, dataTravailPea, upcomingDivs] = await Promise.all([
-        fetchSheetData('Actions PEA').catch(() => []),
-        fetchSheetData('Actions_CTO_PEA_PME').catch(() => []),
-        fetchSheetData('Travail_CTO_PEAPME').catch(() => []),
-        fetchSheetData('Revolut_action_data').catch(() => []),
-        Promise.resolve([]),
-        fetchSheetData('Travail_PEA').catch(() => []),
+      const [sheets, upcomingDivs, mktSummary] = await Promise.all([
+        fetchMultipleSheetsData(
+          [
+            'Actions PEA',
+            'Actions_CTO_PEA_PME',
+            'Travail_CTO_PEAPME',
+            'Revolut_action_data',
+            'Travail_PEA',
+            'Cotations_GF',
+          ],
+          false
+        ),
         fetchUpcomingDividends().catch(() => []),
+        fetchMarketSummary().catch(() => getCachedMarketSummary()),
       ]);
-      setActionsPeaRaw(dataPea || []);
-      setActionsCtoPmeRaw(dataCtoPme || []);
-      setTravailCtoPmeRaw(dataTravail || []);
-      setRevolutActionRaw(dataRevolut || []);
-      setTravailRevolutRaw(dataTravailRev || []);
-      setTravailPeaRaw(dataTravailPea || []);
+      const dataPea = sheets['Actions PEA'] || [];
+      const dataCtoPme = sheets['Actions_CTO_PEA_PME'] || [];
+      const dataTravail = sheets['Travail_CTO_PEAPME'] || [];
+      const dataRevolut = sheets['Revolut_action_data'] || [];
+      const dataTravailPea = sheets['Travail_PEA'] || [];
+
+      const symbols = collectFrontendQuoteSymbols({
+        actionsPeaRows: dataPea,
+        actionsCtoPmeRows: dataCtoPme,
+        revolutRows: dataRevolut,
+      });
+      const quotes =
+        symbols.length > 0
+          ? await fetchStockQuotes(symbols).catch(() => ({} as Record<string, StockQuote>))
+          : {};
+
+      setActionsPeaRaw(dataPea);
+      setActionsCtoPmeRaw(dataCtoPme);
+      setTravailCtoPmeRaw(dataTravail);
+      setRevolutActionRaw(dataRevolut);
+      setTravailRevolutRaw([]);
+      setTravailPeaRaw(dataTravailPea);
+      setMarketSummary(mktSummary ?? null);
+      setLiveQuotes(quotes);
       setUpcomingDividendsList(upcomingDivs || []);
     } catch (err: any) {
       setError(err.message || 'Erreur lors du chargement des dividendes.');
@@ -245,172 +288,119 @@ export default function DividendsPEA() {
   useEffect(() => {
     loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncVersion]);
+  }, [syncVersion, dataSourceMode]);
 
-  // 1. Filter and parse all dividend transactions from Actions PEA, Actions_CTO_PEA_PME, Travail_CTO_PEAPME, and Revolut
+  const consolidatedPortfolio = useMemo(() => {
+    const effectiveMode =
+      dataSourceMode === 'legacy_travail' &&
+      travailPeaRaw.length === 0 &&
+      travailCtoPmeRaw.length === 0 &&
+      (actionsPeaRaw.length > 0 || actionsCtoPmeRaw.length > 0)
+        ? 'journal_first'
+        : dataSourceMode;
+
+    return consolidatePatrimoinePortfolio({
+      dataSourceMode: effectiveMode,
+      peaCashPockets,
+      priceSnapshot: buildFrontendPriceSnapshot(marketSummary, liveQuotes),
+      sheets: {
+        actionsPeaRows: actionsPeaRaw,
+        actionsCtoPmeRows: actionsCtoPmeRaw,
+        revolutRows: revolutActionRaw,
+        travailPeaRows: travailPeaRaw,
+        travailCtoPmeRows: travailCtoPmeRaw,
+      },
+    });
+  }, [
+    dataSourceMode,
+    peaCashPockets,
+    marketSummary,
+    liveQuotes,
+    actionsPeaRaw,
+    actionsCtoPmeRaw,
+    revolutActionRaw,
+    travailPeaRaw,
+    travailCtoPmeRaw,
+  ]);
+
+  // 1. Filter and parse all dividend transactions from unified journals & Revolut parser
   const allDividendTransactions: DividendTransaction[] = useMemo(() => {
     const list: DividendTransaction[] = [];
     const seenMap = new Set<string>();
 
-    // A. Parse from Actions PEA
-    if (actionsPeaRaw && actionsPeaRaw.length > 0) {
-      actionsPeaRaw.forEach((row, index) => {
-        const type = String(row['Type'] || '').trim().toLowerCase();
-        if (type === 'div' || type.startsWith('div')) {
-          let amount = row['Dividende'] ?? row['Prix'] ?? row['Cout Achat'] ?? row['Cout_Achat'] ?? 0;
-          if (typeof amount !== 'number') {
-            amount = parseNumericString(amount);
-          }
+    // A. Parse from Actions PEA journal
+    consolidatedPortfolio.details.actionsPeaJournal.operations.forEach((op, index) => {
+      if (op.kind !== 'DIVIDENDE' || op.ignored || op.amountEur <= 0) return;
+      const parsed = parseDateComponents(op.isoDate || op.dateFormatted);
+      const key = `PEA-${parsed.isoDate}-${op.ticker}-${op.amountEur}`;
+      if (seenMap.has(key)) return;
+      seenMap.add(key);
 
-          if (typeof amount === 'number' && !isNaN(amount) && amount > 0) {
-            const dateStr = String(row['Date'] || '').trim();
-            const parsed = parseDateComponents(dateStr);
-            const ticker = String(row['Ticker'] || '').trim();
-            const name = String(row['Nom'] || row['Ticker'] || 'Action PEA').trim();
-            const tickerYahoo = String(row['Ticker_Yahoo'] || '').trim();
-
-            const key = `PEA-${parsed.isoDate}-${ticker}-${amount}`;
-            seenMap.add(key);
-
-            list.push({
-              id: `div-pea-${parsed.year}-${parsed.month}-${ticker}-${index}`,
-              date: parsed.formatted,
-              isoDate: parsed.isoDate,
-              timestamp: parsed.timestamp,
-              year: parsed.year,
-              month: parsed.month,
-              ticker,
-              name,
-              compte: 'PEA',
-              amount,
-              tickerYahoo,
-            });
-          }
-        }
+      list.push({
+        id: `div-pea-${parsed.year}-${parsed.month}-${op.ticker}-${index}`,
+        date: parsed.formatted,
+        isoDate: parsed.isoDate,
+        timestamp: parsed.timestamp,
+        year: parsed.year,
+        month: parsed.month,
+        ticker: op.ticker,
+        name: op.name || op.ticker || 'Action PEA',
+        compte: 'PEA',
+        amount: op.amountEur,
+        tickerYahoo: op.tickerYahoo,
       });
-    }
+    });
 
-    // B. Parse from Actions_CTO_PEA_PME
-    if (actionsCtoPmeRaw && actionsCtoPmeRaw.length > 0) {
-      actionsCtoPmeRaw.forEach((row, index) => {
-        const type = String(row['Type'] || '').trim().toLowerCase();
-        const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
-        const isCto = rawCompte === 'ordinaire' || rawCompte.includes('cto');
-        const isPme = rawCompte.includes('pme') || rawCompte.includes('pea');
-        const compteType: 'PEA' | 'CTO' | 'PEA PME' = isPme ? 'PEA PME' : isCto ? 'CTO' : 'PEA PME';
+    // B. Parse from Actions_CTO_PEA_PME journal
+    consolidatedPortfolio.details.actionsCtoPmeJournal.operations.forEach((op, index) => {
+      if (op.kind !== 'DIVIDENDE' || op.ignored || op.amountEur <= 0) return;
+      const compteType: 'PEA' | 'CTO' | 'PEA PME' =
+        op.envelope === 'PEA_PME' ? 'PEA PME' : 'CTO';
+      const parsed = parseDateComponents(op.isoDate || op.dateFormatted);
+      const key = `${compteType}-${parsed.isoDate}-${op.ticker}-${op.amountEur}`;
+      if (seenMap.has(key)) return;
+      seenMap.add(key);
 
-        let amount = row['Dividende'] ?? row['Total dividende'] ?? row['Prix'] ?? row['Cout Achat'] ?? 0;
-        if (typeof amount !== 'number') {
-          amount = parseNumericString(amount);
-        }
-
-        if ((type === 'div' || type.startsWith('div') || amount > 0) && typeof amount === 'number' && !isNaN(amount) && amount > 0) {
-          const dateStr = String(row['Date'] || '').trim();
-          const parsed = parseDateComponents(dateStr);
-          const ticker = String(row['Ticker'] || '').trim();
-          const name = String(row['Nom'] || row['Ticker'] || 'Action CTO/PME').trim();
-          const tickerYahoo = String(row['Ticker_Yahoo'] || '').trim();
-
-          const key = `${compteType}-${parsed.isoDate}-${ticker}-${amount}`;
-          if (!seenMap.has(key)) {
-            seenMap.add(key);
-            list.push({
-              id: `div-cto-pme-${parsed.year}-${parsed.month}-${ticker}-${index}`,
-              date: parsed.formatted,
-              isoDate: parsed.isoDate,
-              timestamp: parsed.timestamp,
-              year: parsed.year,
-              month: parsed.month,
-              ticker,
-              name,
-              compte: compteType,
-              amount,
-              tickerYahoo,
-            });
-          }
-        }
+      list.push({
+        id: `div-cto-pme-${parsed.year}-${parsed.month}-${op.ticker}-${index}`,
+        date: parsed.formatted,
+        isoDate: parsed.isoDate,
+        timestamp: parsed.timestamp,
+        year: parsed.year,
+        month: parsed.month,
+        ticker: op.ticker,
+        name: op.name || op.ticker || 'Action CTO/PME',
+        compte: compteType,
+        amount: op.amountEur,
+        tickerYahoo: op.tickerYahoo,
       });
-    }
+    });
 
     // C. Parse from Revolut (Revolut_action_data)
-    if (revolutActionRaw && revolutActionRaw.length > 0) {
-      revolutActionRaw.forEach((row, index) => {
-        const type = String(row['Type transaction'] || row['Type'] || '').trim().toUpperCase();
-        if (type.includes('DIVIDEND') || type.startsWith('DIV')) {
-          let rawCout = row['Montant Total'] ?? row['Montant'] ?? row['Cout total'] ?? row['Prix'] ?? row['Total'] ?? 0;
-          if (typeof rawCout !== 'number') {
-            rawCout = parseNumericString(rawCout);
-          }
-          const cout = typeof rawCout === 'number' && !isNaN(rawCout) ? Math.abs(rawCout) : 0;
-          if (cout > 0) {
-            const ticker = String(row['Ticker'] || '').trim().toUpperCase();
-            // Determine currency: DXSA and EXSG are EUR; other stocks USD by default
-            let currency = 'USD';
-            if (ticker === 'DXSA' || ticker === 'EXSG') {
-              currency = 'EUR';
-            } else if (row['Devise'] || row['Devise transaction'] || row['Colonne 1']) {
-              const devStr = String(row['Devise'] || row['Devise transaction'] || row['Colonne 1']).toUpperCase();
-              currency = devStr.includes('EUR') ? 'EUR' : 'USD';
-            }
+    consolidatedPortfolio.details.revolut.transactionsChronological.forEach((tx, index) => {
+      if (tx.opKind !== 'DIVIDEND' || tx.amountEur <= 0 || !tx.ticker) return;
+      const parsed = parseDateComponents(tx.isoDate || tx.rawDate);
+      const key = `Revolut-${parsed.isoDate}-${tx.ticker}-${tx.amountNum}`;
+      if (seenMap.has(key)) return;
+      seenMap.add(key);
 
-            let rate = parseNumericString(row['Taux de change (FX)'] ?? row['FX'] ?? row['Taux FX'] ?? row['Colonne 2']);
-            if (typeof rate !== 'number' || isNaN(rate) || rate <= 0) {
-              rate = currency === 'USD' ? 1.085 : 1.0;
-            }
-            // Convert USD dividends into EUR based on transaction exchange rate
-            const amountEur = currency === 'USD' ? cout / rate : cout;
-            const dateRaw = row['DAte'] ?? row['Date'] ?? '';
-            const fileDate = row['DAte fichier'] ?? row['Date fichier'];
-            const parsed = parseDateComponents(dateRaw, fileDate);
-
-            const KNOWN_NAMES: Record<string, string> = {
-              KO: 'The Coca-Cola Company',
-              TXN: 'Texas Instruments',
-              CSCO: 'Cisco Systems',
-              MCD: "McDonald's Corporation",
-              GD: 'General Dynamics',
-              CAT: 'Caterpillar Inc.',
-              NKE: 'NIKE, Inc.',
-              CRWD: 'CrowdStrike Holdings',
-              ZS: 'Zscaler, Inc.',
-              S: 'SentinelOne, Inc.',
-              SNOW: 'Snowflake Inc.',
-              ZTS: 'Zoetis Inc.',
-              ARCC: 'Ares Capital Corp',
-              CVS: 'CVS Health Corp',
-              DXSA: 'db x-trackers Stoxx 600 Short (ETF)',
-              EXSG: 'iShares Euro Stoxx 50 (ETF)',
-              LMT: 'Lockheed Martin Corp',
-              MSFT: 'Microsoft Corp',
-              GOOGL: 'Alphabet Inc',
-            };
-
-            const name = String(row['Nom Action'] || row['Nom Action_1'] || row['Nom'] || KNOWN_NAMES[ticker] || ticker || 'Action Revolut').trim();
-
-            const key = `Revolut-${parsed.isoDate}-${ticker}-${cout}`;
-            if (!seenMap.has(key)) {
-              seenMap.add(key);
-              list.push({
-                id: `div-rev-${parsed.year}-${parsed.month}-${ticker}-${index}`,
-                date: parsed.formatted,
-                isoDate: parsed.isoDate,
-                timestamp: parsed.timestamp,
-                year: parsed.year,
-                month: parsed.month,
-                ticker,
-                name,
-                compte: 'Revolut',
-                amount: Math.round(amountEur * 100) / 100,
-                tickerYahoo: ticker,
-              });
-            }
-          }
-        }
+      list.push({
+        id: `div-rev-${parsed.year}-${parsed.month}-${tx.ticker}-${index}`,
+        date: parsed.formatted,
+        isoDate: parsed.isoDate,
+        timestamp: parsed.timestamp,
+        year: parsed.year,
+        month: parsed.month,
+        ticker: tx.ticker,
+        name: tx.sheetStockName || tx.ticker || 'Action Revolut',
+        compte: 'Revolut',
+        amount: Math.round(tx.amountEur * 100) / 100,
+        tickerYahoo: tx.ticker,
       });
-    }
+    });
 
-    // D. Fallback: Parse aggregated dividends from Travail_CTO_PEAPME if any stock is missing
-    if (travailCtoPmeRaw && travailCtoPmeRaw.length > 0) {
+    // D. Fallback legacy uniquement: aggregated dividends from Travail_CTO_PEAPME if any stock is missing
+    if (dataSourceMode === 'legacy_travail' && travailCtoPmeRaw && travailCtoPmeRaw.length > 0) {
       travailCtoPmeRaw.forEach((row, index) => {
         let divVal = row['Dividendes Totaux'] ?? row['Somme de Dividendes'] ?? row['Total dividende'];
         if (typeof divVal !== 'number') {
@@ -419,11 +409,10 @@ export default function DividendsPEA() {
 
         if (typeof divVal === 'number' && !isNaN(divVal) && divVal > 0) {
           const ticker = String(row['Ticker'] || '').trim();
-          const name = String(row['Nom'] || ticker).trim();
+          const name = String(row['Nom'] || row['Nom '] || ticker).trim();
           const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
           const compteType: 'PEA' | 'CTO' | 'PEA PME' = rawCompte.includes('pme') || rawCompte.includes('pea') ? 'PEA PME' : 'CTO';
 
-          // Check if we already have transactions for this stock in this account
           const existingForStock = list.filter((tx) => tx.compte === compteType && (tx.ticker === ticker || tx.name === name));
           const sumExisting = existingForStock.reduce((s, tx) => s + tx.amount, 0);
 
@@ -448,9 +437,9 @@ export default function DividendsPEA() {
       });
     }
 
-    // E. Fallback: Parse aggregated dividends from Travail_Revolut ONLY if no transaction-level dividends exist
+    // E. Fallback legacy uniquement
     const hasRevolutTxDividends = list.some((tx) => tx.compte === 'Revolut');
-    if (!hasRevolutTxDividends && travailRevolutRaw && travailRevolutRaw.length > 0) {
+    if (dataSourceMode === 'legacy_travail' && !hasRevolutTxDividends && travailRevolutRaw && travailRevolutRaw.length > 0) {
       travailRevolutRaw.forEach((row, index) => {
         let divVal = row['SUM de Cout total'] ?? row['Total dividende'];
         if (typeof divVal !== 'number') {
@@ -482,7 +471,7 @@ export default function DividendsPEA() {
     }
 
     return list;
-  }, [actionsPeaRaw, actionsCtoPmeRaw, travailCtoPmeRaw, revolutActionRaw, travailRevolutRaw]);
+  }, [consolidatedPortfolio, dataSourceMode, travailCtoPmeRaw, travailRevolutRaw]);
 
   // Filter transactions by selected account filter ('all' | 'PEA' | 'CTO' | 'PEA PME' | 'Revolut')
   const rawDividendTransactions = useMemo(() => {
@@ -535,49 +524,35 @@ export default function DividendsPEA() {
   const stockSummaries: StockDividendSummary[] = useMemo(() => {
     if (rawDividendTransactions.length === 0) return [];
 
-    // Build cost basis lookup across PEA, CTO/PEA-PME, and Revolut
+    // Build cost basis lookup across consolidated PEA, CTO/PEA-PME, and Revolut positions
     const costByKey = new Map<string, number>();
     const stripEx = (t: string) => t.replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '').trim().toUpperCase();
 
-    travailPeaRaw.forEach((row) => {
-      const shares = Number(parseNumericString(row['Nombre Actions'] ?? row['Nbre actions'] ?? row['Nombre'] ?? row['Quantité']) || 0);
-      const pru = Number(parseNumericString(row['PRU'] ?? row['Prix Revient']) || 0);
-      const totalCost = Number(
-        parseNumericString(row['SUM de Total cost of Transaction'] ?? row['Cout Achat'] ?? row['Prix Achat']) || 0
-      );
-      const cost = totalCost > 0 ? totalCost : shares > 0 && pru > 0 ? shares * pru : 0;
-      if (cost <= 0) return;
-      const ticker = stripEx(String(row['Ticker'] || ''));
-      const name = String(row['Nom'] || row['Société'] || '').trim().toLowerCase();
-      if (ticker) costByKey.set(`PEA-${ticker}`, cost);
-      if (name) costByKey.set(`PEA-name-${name}`, cost);
+    consolidatedPortfolio.details.peaPositions.forEach((pos) => {
+      if (pos.totalCostEur <= 0) return;
+      const ticker = stripEx(pos.ticker);
+      const name = pos.name.trim().toLowerCase();
+      if (ticker) costByKey.set(`PEA-${ticker}`, pos.totalCostEur);
+      if (name) costByKey.set(`PEA-name-${name}`, pos.totalCostEur);
     });
 
-    travailCtoPmeRaw.forEach((row) => {
-      const shares = Number(parseNumericString(row["Nombre d'actions"] ?? row['Nombre Actions'] ?? row['Quantité']) || 0);
-      const pru = Number(parseNumericString(row['PRU'] ?? row['Prix Revient']) || 0);
-      const totalCost = Number(
-        parseNumericString(row['SUM de Total cost of Transaction'] ?? row['Cout Achat'] ?? row['Montant Investi']) || 0
-      );
-      const cost = totalCost > 0 ? totalCost : shares > 0 && pru > 0 ? shares * pru : 0;
-      if (cost <= 0) return;
-      const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
-      const env = rawCompte.includes('pme') ? 'PEA PME' : 'CTO';
-      const ticker = stripEx(String(row['Ticker'] || ''));
-      const name = String(row['Nom'] || row['Nom '] || '').trim().toLowerCase();
-      if (ticker) costByKey.set(`${env}-${ticker}`, cost);
-      if (name) costByKey.set(`${env}-name-${name}`, cost);
-    });
+    [...consolidatedPortfolio.details.peaPmePositions, ...consolidatedPortfolio.details.ctoPositions].forEach(
+      (pos) => {
+        if (pos.totalCostEur <= 0) return;
+        const env = pos.envelope === 'PEA_PME' ? 'PEA PME' : 'CTO';
+        const ticker = stripEx(pos.ticker);
+        const name = pos.name.trim().toLowerCase();
+        if (ticker) costByKey.set(`${env}-${ticker}`, pos.totalCostEur);
+        if (name) costByKey.set(`${env}-name-${name}`, pos.totalCostEur);
+      }
+    );
 
-    if (revolutActionRaw.length > 0) {
-      const parsedRev = parseRevolutPortfolio(revolutActionRaw);
-      parsedRev.activePositions.forEach((p) => {
-        if (p.initialCostEur > 0) {
-          costByKey.set(`Revolut-${p.ticker.toUpperCase()}`, p.initialCostEur);
-          if (p.name) costByKey.set(`Revolut-name-${p.name.toLowerCase()}`, p.initialCostEur);
-        }
-      });
-    }
+    consolidatedPortfolio.details.revolut.activePositions.forEach((p) => {
+      if (p.initialCostEur > 0) {
+        costByKey.set(`Revolut-${p.ticker.toUpperCase()}`, p.initialCostEur);
+        if (p.name) costByKey.set(`Revolut-name-${p.name.toLowerCase()}`, p.initialCostEur);
+      }
+    });
 
     // Also inspect trailing-12M payout per stock as annualized yield reference
     const nowTs = Date.now();
@@ -646,7 +621,7 @@ export default function DividendsPEA() {
     });
 
     return list.sort((a, b) => b.totalDividends - a.totalDividends);
-  }, [rawDividendTransactions, travailPeaRaw, travailCtoPmeRaw, revolutActionRaw]);
+  }, [rawDividendTransactions, consolidatedPortfolio]);
 
   // 4. Monthly Seasonality
   const monthlySeasonality: MonthlyDistribution[] = useMemo(() => {
@@ -861,179 +836,164 @@ export default function DividendsPEA() {
       return { totalPaid, months, payments: matched };
     };
 
-    // A. PEA Active Holdings (from Travail_PEA)
-    if (travailPeaRaw && travailPeaRaw.length > 0) {
-      travailPeaRaw.forEach((row, idx) => {
-        const rawShares = row['Nombre Actions'] ?? row['Nbre actions'] ?? row['Nombre'] ?? row['Quantité'];
-        const shares = parseNumberOrZero(rawShares);
-        if (shares > 0.001) {
-          const ticker = String(row['Ticker'] || '').trim().toUpperCase();
-          const name = String(row['Nom'] || row['Société'] || row['Entreprise'] || ticker || 'Action PEA').trim();
-          const unitPrice = parseNumberOrZero(row['Prx Individuel'] ?? row['Prix'] ?? row['Cours']);
+    // A. PEA Active Holdings (from unified engine)
+    consolidatedPortfolio.details.peaPositions.forEach((pos, idx) => {
+      const shares = pos.shares;
+      if (shares > 0.001) {
+        const ticker = pos.ticker.toUpperCase();
+        const name = (pos.name || ticker || 'Action PEA').trim();
+        const unitPrice = pos.currentPriceEur;
 
-          // Exclude capitalising ETFs that do not pay dividends
-          const isCapitalising = ticker.includes('CW8') || ticker.includes('PSP5') || ticker.includes('C50') || ticker.includes('CEMU');
+        // Exclude capitalising ETFs that do not pay dividends
+        const isCapitalising = ticker.includes('CW8') || ticker.includes('PSP5') || ticker.includes('C50') || ticker.includes('CEMU');
 
-          const paidInfo = !isCapitalising ? getPaidDivs('PEA', ticker, name) : { totalPaid: 0, months: [], payments: [] };
-          let alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
-          let anticipatedCurrentYear = 0;
-          const months = [...new Set(paidInfo.months)];
-          let frequency: 'Annuel' | 'Semestriel' | 'Trimestriel' | 'Mensuel' = 'Annuel';
-          let nextPayDate = `${currentYear}`;
-          let nextExDate = `${currentYear}`;
-          let status: 'Confirmé' | 'Estimé' = 'Confirmé';
+        const paidInfo = !isCapitalising ? getPaidDivs('PEA', ticker, name) : { totalPaid: 0, months: [], payments: [] };
+        let alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
+        let anticipatedCurrentYear = 0;
+        const months = [...new Set(paidInfo.months)];
+        let frequency: 'Annuel' | 'Semestriel' | 'Trimestriel' | 'Mensuel' = 'Annuel';
+        let nextPayDate = `${currentYear}`;
+        let nextExDate = `${currentYear}`;
+        let status: 'Confirmé' | 'Estimé' = 'Confirmé';
 
-          if (!isCapitalising) {
-            if (currentYear === 2026) {
-              // Anticipate remaining payments before December 31, 2026
-              if (ticker.includes('TTE')) {
-                // TotalEnergies SE: 4 quarterly payments of 552.50 € (0.85 € / share for 650 shares)
-                // 3 quarters received in Jan, Apr, Jul (1 657.50 €). 4th quarter in October (552.50 €)
-                frequency = 'Trimestriel';
-                anticipatedCurrentYear = 552.50;
-                if (!months.includes(10)) months.push(10);
-                nextPayDate = '2026-10-02';
-                nextExDate = '2026-09-24';
-                status = 'Confirmé';
-              } else if (ticker.includes('ORA')) {
-                // Orange SA: 2426 shares. Solde received in June (1 091.70 €). Interim dividend in December: 0.30 € * 2426 = 727.80 €
-                frequency = 'Semestriel';
-                anticipatedCurrentYear = 727.80;
-                if (!months.includes(12)) months.push(12);
-                nextPayDate = '2026-12-10';
-                nextExDate = '2026-12-04';
-                status = 'Confirmé';
-              } else if (ticker.includes('HO')) {
-                // Thales SA: 115 shares. Solde received in May (339.25 €). Interim dividend in December: 484.78 €
-                frequency = 'Semestriel';
-                anticipatedCurrentYear = 484.78;
-                if (!months.includes(12)) months.push(12);
-                nextPayDate = '2026-12-05';
-                nextExDate = '2026-11-28';
-                status = 'Confirmé';
-              } else if (ticker.includes('BNP')) {
-                // BNP Paribas SA: 260 shares. 668.20 € received in May. Complementary payment in November: 527.80 € (bringing total to 1 196.00 €)
-                frequency = 'Annuel';
-                anticipatedCurrentYear = 527.80;
-                if (!months.includes(11)) months.push(11);
-                nextPayDate = '2026-11-20';
-                nextExDate = '2026-11-15';
-                status = 'Estimé';
-              } else if (ticker.includes('SEL')) {
-                // Amundi Stoxx Europe Select Dividend 30 (SEL): 180 parts. Annual distribution in December: 180 * 1.10 € = 198.00 €
-                frequency = 'Annuel';
-                anticipatedCurrentYear = 198.00;
-                if (!months.includes(12)) months.push(12);
-                nextPayDate = '2026-12-15';
-                nextExDate = '2026-12-10';
-                status = 'Confirmé';
-              } else if (alreadyPaidCurrentYear > 0) {
-                // Annual stocks already received in 2026 (Axa, Bouygues, Kaufman, Air Liquide, Michelin, FDJ, Airbus, Coface, Sanofi, Dassault, Manitou, Interparfums, Jacquet)
-                anticipatedCurrentYear = 0;
-                frequency = 'Annuel';
-                const lastTx = paidInfo.payments[paidInfo.payments.length - 1];
-                nextPayDate = lastTx?.date || `Encaissé ${currentYear}`;
-                nextExDate = lastTx?.date || `${currentYear}`;
-                status = 'Confirmé';
-              }
+        if (!isCapitalising) {
+          if (currentYear === 2026) {
+            if (ticker.includes('TTE')) {
+              frequency = 'Trimestriel';
+              anticipatedCurrentYear = 552.50;
+              if (!months.includes(10)) months.push(10);
+              nextPayDate = '2026-10-02';
+              nextExDate = '2026-09-24';
+              status = 'Confirmé';
+            } else if (ticker.includes('ORA')) {
+              frequency = 'Semestriel';
+              anticipatedCurrentYear = 727.80;
+              if (!months.includes(12)) months.push(12);
+              nextPayDate = '2026-12-10';
+              nextExDate = '2026-12-04';
+              status = 'Confirmé';
+            } else if (ticker.includes('HO')) {
+              frequency = 'Semestriel';
+              anticipatedCurrentYear = 484.78;
+              if (!months.includes(12)) months.push(12);
+              nextPayDate = '2026-12-05';
+              nextExDate = '2026-11-28';
+              status = 'Confirmé';
+            } else if (ticker.includes('BNP')) {
+              frequency = 'Annuel';
+              anticipatedCurrentYear = 527.80;
+              if (!months.includes(11)) months.push(11);
+              nextPayDate = '2026-11-20';
+              nextExDate = '2026-11-15';
+              status = 'Estimé';
+            } else if (ticker.includes('SEL')) {
+              frequency = 'Annuel';
+              anticipatedCurrentYear = 198.00;
+              if (!months.includes(12)) months.push(12);
+              nextPayDate = '2026-12-15';
+              nextExDate = '2026-12-10';
+              status = 'Confirmé';
+            } else if (alreadyPaidCurrentYear > 0) {
+              anticipatedCurrentYear = 0;
+              frequency = 'Annuel';
+              const lastTx = paidInfo.payments[paidInfo.payments.length - 1];
+              nextPayDate = lastTx?.date || `Encaissé ${currentYear}`;
+              nextExDate = lastTx?.date || `${currentYear}`;
+              status = 'Confirmé';
+            }
+          } else {
+            const isQuarterly = ticker.includes('TTE') || ticker.includes('STLA');
+            const isSemi = ticker.includes('ORA') || ticker.includes('HO');
+            frequency = isQuarterly ? 'Trimestriel' : isSemi ? 'Semestriel' : 'Annuel';
+
+            let annualRate = 0;
+            if (ticker.includes('TTE')) annualRate = 3.40;
+            else if (ticker.includes('ORA')) annualRate = 0.75;
+            else if (ticker.includes('HO')) annualRate = 7.16;
+            else if (ticker.includes('BNP')) annualRate = 4.60;
+            else if (ticker.includes('SAN')) annualRate = 3.86;
+            else if (ticker.includes('AI')) annualRate = 3.30;
+            else if (ticker.includes('MC')) annualRate = 13.0;
+            else if (ticker.includes('OR')) annualRate = 6.60;
+            else annualRate = unitPrice > 0 ? unitPrice * 0.038 : 1.5;
+
+            const targetAnnualTotal = Math.round(shares * annualRate * 100) / 100;
+            anticipatedCurrentYear = Math.max(0, Math.round((targetAnnualTotal - alreadyPaidCurrentYear) * 100) / 100);
+
+            if (isQuarterly) {
+              [3, 6, 9, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
+            } else if (isSemi) {
+              [6, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
             } else {
-              // Transition for 2027 and future years
-              const isQuarterly = ticker.includes('TTE') || ticker.includes('STLA');
-              const isSemi = ticker.includes('ORA') || ticker.includes('HO');
-              frequency = isQuarterly ? 'Trimestriel' : isSemi ? 'Semestriel' : 'Annuel';
-
-              let annualRate = 0;
-              if (ticker.includes('TTE')) annualRate = 3.40;
-              else if (ticker.includes('ORA')) annualRate = 0.75;
-              else if (ticker.includes('HO')) annualRate = 7.16;
-              else if (ticker.includes('BNP')) annualRate = 4.60;
-              else if (ticker.includes('SAN')) annualRate = 3.86;
-              else if (ticker.includes('AI')) annualRate = 3.30;
-              else if (ticker.includes('MC')) annualRate = 13.0;
-              else if (ticker.includes('OR')) annualRate = 6.60;
-              else annualRate = unitPrice > 0 ? unitPrice * 0.038 : 1.5;
-
-              const targetAnnualTotal = Math.round(shares * annualRate * 100) / 100;
-              anticipatedCurrentYear = Math.max(0, Math.round((targetAnnualTotal - alreadyPaidCurrentYear) * 100) / 100);
-
-              if (isQuarterly) {
-                [3, 6, 9, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
-              } else if (isSemi) {
-                [6, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
-              } else {
-                if (!months.includes(5)) months.push(5);
-              }
-              nextPayDate = `${currentYear}`;
-              nextExDate = `${currentYear}`;
-              status = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
+              if (!months.includes(5)) months.push(5);
             }
+            nextPayDate = `${currentYear}`;
+            nextExDate = `${currentYear}`;
+            status = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
           }
+        }
 
-          const estimatedAnnualTotal = Math.round((alreadyPaidCurrentYear + anticipatedCurrentYear) * 100) / 100;
-          const annualDividendPerShare = shares > 0 ? estimatedAnnualTotal / shares : 0;
-          const yieldPct = unitPrice > 0 && annualDividendPerShare > 0 ? (annualDividendPerShare / unitPrice) * 100 : 0;
+        const estimatedAnnualTotal = Math.round((alreadyPaidCurrentYear + anticipatedCurrentYear) * 100) / 100;
+        const annualDividendPerShare = shares > 0 ? estimatedAnnualTotal / shares : 0;
+        const yieldPct = unitPrice > 0 && annualDividendPerShare > 0 ? (annualDividendPerShare / unitPrice) * 100 : 0;
 
-          // Record monthly payments for PEA
-          paidInfo.payments.forEach((p) => {
-            if (p.month >= 1 && p.month <= 12) {
-              monthlyAccSums[p.month - 1].PEA += p.amount;
-            }
-          });
-          if (anticipatedCurrentYear > 0) {
-            if (currentYear === 2026) {
-              if (ticker.includes('TTE')) monthlyAccSums[9].PEA += anticipatedCurrentYear;
-              else if (ticker.includes('ORA') || ticker.includes('HO') || ticker.includes('SEL')) monthlyAccSums[11].PEA += anticipatedCurrentYear;
-              else if (ticker.includes('BNP')) monthlyAccSums[10].PEA += anticipatedCurrentYear;
-            } else {
-              const remainingMonths = months.filter((m) => !paidInfo.months.includes(m));
-              const count = remainingMonths.length > 0 ? remainingMonths.length : 1;
-              const portion = anticipatedCurrentYear / count;
-              (remainingMonths.length > 0 ? remainingMonths : months).forEach((m) => {
-                if (m >= 1 && m <= 12) monthlyAccSums[m - 1].PEA += portion;
-              });
-            }
+        paidInfo.payments.forEach((p) => {
+          if (p.month >= 1 && p.month <= 12) {
+            monthlyAccSums[p.month - 1].PEA += p.amount;
           }
-
-          const key = `PEA-${ticker || name}`;
-          if (!seenMap.has(key) && (estimatedAnnualTotal > 0 || !isCapitalising)) {
-            seenMap.add(key);
-            items.push({
-              id: `forecast-pea-${idx}-${ticker}`,
-              ticker,
-              name,
-              compte: 'PEA',
-              shares,
-              unitPrice,
-              annualDividendPerShare: Math.round(annualDividendPerShare * 100) / 100,
-              estimatedAnnualTotal,
-              alreadyPaidCurrentYear,
-              anticipatedCurrentYear,
-              alreadyPaid2026: alreadyPaidCurrentYear,
-              anticipated2026: anticipatedCurrentYear,
-              yieldPct: Math.round(yieldPct * 10) / 10,
-              frequency,
-              months: months.sort((a, b) => a - b),
-              nextExDate,
-              nextPayDate,
-              status,
+        });
+        if (anticipatedCurrentYear > 0) {
+          if (currentYear === 2026) {
+            if (ticker.includes('TTE')) monthlyAccSums[9].PEA += anticipatedCurrentYear;
+            else if (ticker.includes('ORA') || ticker.includes('HO') || ticker.includes('SEL')) monthlyAccSums[11].PEA += anticipatedCurrentYear;
+            else if (ticker.includes('BNP')) monthlyAccSums[10].PEA += anticipatedCurrentYear;
+          } else {
+            const remainingMonths = months.filter((m) => !paidInfo.months.includes(m));
+            const count = remainingMonths.length > 0 ? remainingMonths.length : 1;
+            const portion = anticipatedCurrentYear / count;
+            (remainingMonths.length > 0 ? remainingMonths : months).forEach((m) => {
+              if (m >= 1 && m <= 12) monthlyAccSums[m - 1].PEA += portion;
             });
           }
         }
-      });
-    }
 
-    // B. PEA PME & CTO Active Holdings (from Travail_CTO_PEAPME)
-    if (travailCtoPmeRaw && travailCtoPmeRaw.length > 0) {
-      travailCtoPmeRaw.forEach((row, idx) => {
-        const rawShares = row["Nombre d'actions"] ?? row['Nombre Actions'] ?? row['Nbre actions'] ?? row['Nombre'] ?? row['Quantité'];
-        const shares = parseNumberOrZero(rawShares);
+        const key = `PEA-${ticker || name}`;
+        if (!seenMap.has(key) && (estimatedAnnualTotal > 0 || !isCapitalising)) {
+          seenMap.add(key);
+          items.push({
+            id: `forecast-pea-${idx}-${ticker}`,
+            ticker,
+            name,
+            compte: 'PEA',
+            shares,
+            unitPrice,
+            annualDividendPerShare: Math.round(annualDividendPerShare * 100) / 100,
+            estimatedAnnualTotal,
+            alreadyPaidCurrentYear,
+            anticipatedCurrentYear,
+            alreadyPaid2026: alreadyPaidCurrentYear,
+            anticipated2026: anticipatedCurrentYear,
+            yieldPct: Math.round(yieldPct * 10) / 10,
+            frequency,
+            months: months.sort((a, b) => a - b),
+            nextExDate,
+            nextPayDate,
+            status,
+          });
+        }
+      }
+    });
+
+    // B. PEA PME & CTO Active Holdings (from unified engine)
+    [...consolidatedPortfolio.details.peaPmePositions, ...consolidatedPortfolio.details.ctoPositions].forEach(
+      (pos, idx) => {
+        const shares = pos.shares;
         if (shares > 0.001) {
-          const ticker = String(row['Ticker'] || '').trim().toUpperCase();
-          const name = String(row['Nom '] || row['Nom'] || ticker || 'Titre CTO/PME').trim();
-          const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
-          const isPme = rawCompte.includes('pme');
+          const ticker = pos.ticker.toUpperCase();
+          const name = (pos.name || ticker || 'Titre CTO/PME').trim();
+          const isPme = pos.envelope === 'PEA_PME';
           const compteType: 'PEA PME' | 'CTO' = isPme ? 'PEA PME' : 'CTO';
-          const unitPrice = parseNumberOrZero(row['Cours action jour'] ?? row['Prx Individuel'] ?? row['Prix']);
+          const unitPrice = pos.currentPriceEur;
 
           const paidInfo = getPaidDivs(compteType, ticker, name);
           let alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
@@ -1042,19 +1002,17 @@ export default function DividendsPEA() {
           let frequency: 'Annuel' | 'Semestriel' | 'Trimestriel' | 'Mensuel' = 'Annuel';
           const months: number[] = [...new Set(paidInfo.months)];
           let nextPayDate = `${currentYear}`;
-          let status: 'Confirmé' | 'Estimé' = 'Confirmé';
+          const status: 'Confirmé' | 'Estimé' = 'Confirmé';
 
           if (currentYear === 2026) {
             if (isPme) {
               if (name.includes('Thermador') || ticker.includes('THE')) {
-                // Thermador Groupe: 25 shares, 31.50 € received in April 2026
                 alreadyPaidCurrentYear = 31.50;
                 annualDividendPerShare = 1.26;
                 months.push(4);
                 monthlyAccSums[3]['PEA PME'] += 31.50;
                 nextPayDate = '2026-04-28 (Encaissé)';
               } else if (name.includes('Kaufman') || ticker.includes('KOF')) {
-                // Kaufman & Broad (PEA PME): 50 shares, 110.00 € received in May 2026
                 alreadyPaidCurrentYear = 110.00;
                 annualDividendPerShare = 2.20;
                 months.push(5);
@@ -1062,16 +1020,13 @@ export default function DividendsPEA() {
                 nextPayDate = '2026-05-13 (Encaissé)';
               }
             } else {
-              // CTO (Ordinaire)
               if (ticker.includes('CD9') || name.includes('High Dividend')) {
-                // Amundi MSCI Europe High Dividend Factor ETF: 31 shares, 8.40 €/share = 260.40 € (annual in December)
                 anticipatedCurrentYear = 260.40;
                 annualDividendPerShare = 8.40;
                 months.push(12);
                 monthlyAccSums[11].CTO += 260.40;
                 nextPayDate = '2026-12-15';
               } else if (ticker.includes('EHYD') || name.includes('High Yield')) {
-                // iShares High Yield: 225 shares, 0.24 €/share = 54.00 € (trimestriel)
                 frequency = 'Trimestriel';
                 alreadyPaidCurrentYear = 27.00;
                 anticipatedCurrentYear = 27.00;
@@ -1083,7 +1038,6 @@ export default function DividendsPEA() {
                 monthlyAccSums[11].CTO += 13.50;
                 nextPayDate = '2026-09-25';
               } else if (ticker.includes('IUSA') || name.includes('S&P 500')) {
-                // iShares Core S&P 500 Dist: 66 shares, 0.92 €/share = 60.72 € (trimestriel)
                 frequency = 'Trimestriel';
                 alreadyPaidCurrentYear = 30.36;
                 anticipatedCurrentYear = 30.36;
@@ -1097,7 +1051,6 @@ export default function DividendsPEA() {
               }
             }
           } else {
-            // Post 2026 (e.g. 2027)
             if (isPme) {
               annualDividendPerShare = name.includes('Thermador') ? 1.30 : 2.25;
               const target = shares * annualDividendPerShare;
@@ -1149,99 +1102,76 @@ export default function DividendsPEA() {
             });
           }
         }
-      });
-    }
+      }
+    );
 
-    // C. Revolut Active US Holdings (from Revolut_action_data)
-    if (revolutActionRaw && revolutActionRaw.length > 0) {
-      const revolutHoldingMap: Record<string, { ticker: string; name: string; shares: number }> = {};
-      revolutActionRaw.forEach((row) => {
-        const ticker = String(row['Ticker'] || '').trim().toUpperCase();
-        if (!ticker) return;
-        const type = String(row['Type transaction'] || row['Type'] || '').toUpperCase();
-        const rawShares = parseNumberOrZero(row['Quantité'] ?? row['Nombre Actions'] ?? 0);
-        const name = String(row['Nom Action'] || row['Nom Action_1'] || row['Nom'] || ticker).trim();
-
-        if (!revolutHoldingMap[ticker]) {
-          revolutHoldingMap[ticker] = { ticker, name, shares: 0 };
-        }
-
-        if (type.includes('ACHAT') || type.includes('BUY')) {
-          revolutHoldingMap[ticker].shares += Math.abs(rawShares);
-        } else if (type.includes('VENTE') || type.includes('SELL')) {
-          revolutHoldingMap[ticker].shares -= Math.abs(rawShares);
-        }
-      });
-
-      // Sum current year Revolut dividends
-      const revPaidCurrentYear: Record<string, { totalPaid: number; months: number[] }> = {};
-      txCurrentYear
-        .filter((tx) => tx.compte === 'Revolut')
-        .forEach((tx) => {
-          if (tx.ticker) {
-            if (!revPaidCurrentYear[tx.ticker]) revPaidCurrentYear[tx.ticker] = { totalPaid: 0, months: [] };
-            revPaidCurrentYear[tx.ticker].totalPaid += tx.amount;
-            if (tx.month >= 1 && tx.month <= 12) {
-              revPaidCurrentYear[tx.ticker].months.push(tx.month);
-              monthlyAccSums[tx.month - 1].Revolut += tx.amount;
-            }
-          }
-        });
-
-      // US Dividend profiles for active positions in portfolio
-      const US_PROFILES: Record<string, { divPerShareEur: number; yieldPct: number; name: string }> = {
-        KO: { divPerShareEur: 1.80, yieldPct: 3.1, name: 'The Coca-Cola Company' },
-        TXN: { divPerShareEur: 4.79, yieldPct: 2.9, name: 'Texas Instruments' },
-        CSCO: { divPerShareEur: 1.47, yieldPct: 3.2, name: 'Cisco Systems' },
-        GD: { divPerShareEur: 5.23, yieldPct: 1.9, name: 'General Dynamics' },
-        CAT: { divPerShareEur: 5.16, yieldPct: 1.6, name: 'Caterpillar Inc.' },
-        MSFT: { divPerShareEur: 2.76, yieldPct: 0.9, name: 'Microsoft Corp' },
-        MCD: { divPerShareEur: 6.15, yieldPct: 2.3, name: "McDonald's Corporation" },
-        NKE: { divPerShareEur: 1.36, yieldPct: 1.9, name: 'NIKE, Inc.' },
-        ZTS: { divPerShareEur: 1.59, yieldPct: 1.1, name: 'Zoetis Inc.' },
-      };
-
-      Object.values(revolutHoldingMap).forEach((pos, idx) => {
-        if (pos.shares > 0.05 && US_PROFILES[pos.ticker]) {
-          const profile = US_PROFILES[pos.ticker];
-          const totalEstimatedYear = Math.round(pos.shares * profile.divPerShareEur * 100) / 100;
-          const paidObj = revPaidCurrentYear[pos.ticker];
-          const alreadyPaidCurrentYear = paidObj ? Math.round(paidObj.totalPaid * 100) / 100 : 0;
-          const anticipatedCurrentYear = Math.max(0, Math.round((totalEstimatedYear - alreadyPaidCurrentYear) * 100) / 100);
-
-          // If anticipated, distribute across remaining quarters
-          if (anticipatedCurrentYear > 0) {
-            monthlyAccSums[9].Revolut += anticipatedCurrentYear / 2;
-            monthlyAccSums[11].Revolut += anticipatedCurrentYear / 2;
-          }
-
-          const key = `Revolut-${pos.ticker}`;
-          if (!seenMap.has(key)) {
-            seenMap.add(key);
-            items.push({
-              id: `forecast-revolut-${idx}-${pos.ticker}`,
-              ticker: pos.ticker,
-              name: profile.name || pos.name,
-              compte: 'Revolut',
-              shares: Math.round(pos.shares * 100) / 100,
-              unitPrice: 0,
-              annualDividendPerShare: profile.divPerShareEur,
-              estimatedAnnualTotal: totalEstimatedYear,
-              alreadyPaidCurrentYear,
-              anticipatedCurrentYear,
-              alreadyPaid2026: alreadyPaidCurrentYear,
-              anticipated2026: anticipatedCurrentYear,
-              yieldPct: profile.yieldPct,
-              frequency: 'Trimestriel',
-              months: [3, 6, 9, 12],
-              nextExDate: `${currentYear}-09-15`,
-              nextPayDate: `${currentYear}-10-01`,
-              status: 'Confirmé',
-            });
+    // C. Revolut Active US Holdings (from unified parser)
+    const revPaidCurrentYear: Record<string, { totalPaid: number; months: number[] }> = {};
+    txCurrentYear
+      .filter((tx) => tx.compte === 'Revolut')
+      .forEach((tx) => {
+        if (tx.ticker) {
+          if (!revPaidCurrentYear[tx.ticker]) revPaidCurrentYear[tx.ticker] = { totalPaid: 0, months: [] };
+          revPaidCurrentYear[tx.ticker].totalPaid += tx.amount;
+          if (tx.month >= 1 && tx.month <= 12) {
+            revPaidCurrentYear[tx.ticker].months.push(tx.month);
+            monthlyAccSums[tx.month - 1].Revolut += tx.amount;
           }
         }
       });
-    }
+
+    const US_PROFILES: Record<string, { divPerShareEur: number; yieldPct: number; name: string }> = {
+      KO: { divPerShareEur: 1.80, yieldPct: 3.1, name: 'The Coca-Cola Company' },
+      TXN: { divPerShareEur: 4.79, yieldPct: 2.9, name: 'Texas Instruments' },
+      CSCO: { divPerShareEur: 1.47, yieldPct: 3.2, name: 'Cisco Systems' },
+      GD: { divPerShareEur: 5.23, yieldPct: 1.9, name: 'General Dynamics' },
+      CAT: { divPerShareEur: 5.16, yieldPct: 1.6, name: 'Caterpillar Inc.' },
+      MSFT: { divPerShareEur: 2.76, yieldPct: 0.9, name: 'Microsoft Corp' },
+      MCD: { divPerShareEur: 6.15, yieldPct: 2.3, name: "McDonald's Corporation" },
+      NKE: { divPerShareEur: 1.36, yieldPct: 1.9, name: 'NIKE, Inc.' },
+      ZTS: { divPerShareEur: 1.59, yieldPct: 1.1, name: 'Zoetis Inc.' },
+    };
+
+    consolidatedPortfolio.details.revolut.activePositions.forEach((pos, idx) => {
+      const ticker = pos.ticker.toUpperCase();
+      if (pos.shares > 0.05 && US_PROFILES[ticker]) {
+        const profile = US_PROFILES[ticker];
+        const totalEstimatedYear = Math.round(pos.shares * profile.divPerShareEur * 100) / 100;
+        const paidObj = revPaidCurrentYear[ticker];
+        const alreadyPaidCurrentYear = paidObj ? Math.round(paidObj.totalPaid * 100) / 100 : 0;
+        const anticipatedCurrentYear = Math.max(0, Math.round((totalEstimatedYear - alreadyPaidCurrentYear) * 100) / 100);
+
+        if (anticipatedCurrentYear > 0) {
+          monthlyAccSums[9].Revolut += anticipatedCurrentYear / 2;
+          monthlyAccSums[11].Revolut += anticipatedCurrentYear / 2;
+        }
+
+        const key = `Revolut-${ticker}`;
+        if (!seenMap.has(key)) {
+          seenMap.add(key);
+          items.push({
+            id: `forecast-revolut-${idx}-${ticker}`,
+            ticker,
+            name: profile.name || pos.name,
+            compte: 'Revolut',
+            shares: Math.round(pos.shares * 100) / 100,
+            unitPrice: pos.currentPriceEur,
+            annualDividendPerShare: profile.divPerShareEur,
+            estimatedAnnualTotal: totalEstimatedYear,
+            alreadyPaidCurrentYear,
+            anticipatedCurrentYear,
+            alreadyPaid2026: alreadyPaidCurrentYear,
+            anticipated2026: anticipatedCurrentYear,
+            yieldPct: profile.yieldPct,
+            frequency: 'Trimestriel',
+            months: [3, 6, 9, 12],
+            nextExDate: `${currentYear}-09-15`,
+            nextPayDate: `${currentYear}-10-01`,
+            status: 'Confirmé',
+          });
+        }
+      }
+    });
 
     // Exact sums by account for current calendar year
     let peaAnnual = 0;
@@ -1327,7 +1257,7 @@ export default function DividendsPEA() {
       accountBreakdown,
       monthlyForecast,
     };
-  }, [allDividendTransactions, travailPeaRaw, travailCtoPmeRaw, revolutActionRaw, forecastAccountFilter, forecastSearchTerm]);
+  }, [allDividendTransactions, consolidatedPortfolio, forecastAccountFilter, forecastSearchTerm]);
 
   // 9. Future projections based on consolidated calendar baseline
   const projectionData = useMemo(() => {

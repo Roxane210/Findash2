@@ -1,8 +1,29 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, Save, CheckCircle2, AlertTriangle, RefreshCw, Database } from 'lucide-react';
 import { appendPatrimoineSnapshot, SnapshotPatrimoineItem } from '../services/googleSheets';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { NativeDialog } from './ui/NativeDialog';
+
+function formatParisTimestamp(date: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  return `${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')}:${get('second')}`;
+}
+
+function isChildAccountName(name: string): boolean {
+  const low = String(name || '').trim().toLowerCase();
+  return low.includes('cassio') || low.includes('orphee') || low.includes('orphée');
+}
 
 interface SnapshotPatrimoineModalProps {
   isOpen: boolean;
@@ -20,6 +41,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
   onSaved,
 }) => {
   const { isPrivate } = usePrivacy();
+  const { overviewTotal, patrimoineSnapshotItems, dataSourceMode } = usePortfolioTotals();
   const [includeTableSnapshot, setIncludeTableSnapshot] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,19 +51,22 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
     tableRowsAdded: number;
   } | null>(null);
 
-  const previewDate = new Intl.DateTimeFormat('fr-FR', {
-    dateStyle: 'short',
-    timeStyle: 'medium',
-  }).format(new Date());
+  const canonicalItems = useMemo(() => {
+    const source = patrimoineSnapshotItems.length > 0 ? patrimoineSnapshotItems : items;
+    return source.filter((it) => it.name.trim() !== '' && !isChildAccountName(it.name));
+  }, [items, patrimoineSnapshotItems]);
+
+  const effectiveNetWorth = netWorth > 0 ? netWorth : overviewTotal;
+  const previewDate = formatParisTimestamp();
 
   const handleConfirm = async () => {
     setSaving(true);
     setError(null);
     try {
       const result = await appendPatrimoineSnapshot({
-        netWorth,
+        netWorth: effectiveNetWorth,
         includeTableSnapshot,
-        items,
+        items: canonicalItems,
       });
       setSavedResult(result);
       if (onSaved) onSaved();
@@ -131,7 +156,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
 
               <div className="rounded-xl bg-zinc-950 border border-zinc-800/80 divide-y divide-zinc-800/70 text-sm">
                 <div className="px-4 py-3 flex items-center justify-between">
-                  <span className="text-zinc-400">Date d'enregistrement</span>
+                  <span className="text-zinc-400">Date d'enregistrement (Europe/Paris)</span>
                   <span className="font-mono tabular-nums text-zinc-200">{previewDate}</span>
                 </div>
                 <div className="px-4 py-3 flex items-center justify-between">
@@ -141,16 +166,16 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
                       isPrivate ? 'text-amber-400' : 'text-emerald-400'
                     }`}
                   >
-                    {formatEURGlobal(netWorth)}
+                    {formatEURGlobal(effectiveNetWorth)}
                   </span>
                 </div>
                 <div className="px-4 py-3 flex items-center justify-between">
-                  <span className="text-zinc-400">Postes détaillés détectés</span>
-                  <span className="font-mono tabular-nums text-zinc-200">{items.length} lignes</span>
+                  <span className="text-zinc-400">Postes canoniques ({dataSourceMode})</span>
+                  <span className="font-mono tabular-nums text-zinc-200">{canonicalItems.length} lignes</span>
                 </div>
               </div>
 
-              {items.length > 0 && (
+              {canonicalItems.length > 0 && (
                 <label className="flex items-start gap-3 p-3.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 cursor-pointer hover:border-zinc-700 transition-colors">
                   <input
                     type="checkbox"
@@ -163,8 +188,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
                       Archiver simultanément le détail ligne à ligne dans « Historique_Tableau »
                     </span>
                     <span className="text-zinc-400 block">
-                      Enregistre les {items.length} lignes (Nom, Valeur, Bloqué, Type) pour pouvoir comparer
-                      l'évolution exacte de chaque enveloppe dans le temps.
+                      Enregistre les {canonicalItems.length} lignes foyer canoniques avec un horodatage identique sur « Historique » et « Historique_Tableau » (0,00 € comptes enfants).
                     </span>
                   </div>
                 </label>
@@ -189,7 +213,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
                 <button
                   type="button"
                   onClick={handleConfirm}
-                  disabled={saving || netWorth <= 0}
+                  disabled={saving || effectiveNetWorth <= 0}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 font-semibold text-sm transition-colors cursor-pointer"
                 >
                   {saving ? (

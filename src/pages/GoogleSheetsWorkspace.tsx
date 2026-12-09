@@ -8,6 +8,7 @@ import { NativeDialog } from '../components/ui/NativeDialog';
 import { SkeletonBlock } from '../components/ui/Skeleton';
 
 const SettingsAlertsPanel = lazy(() => import('../components/SettingsAlertsPanel'));
+const ShadowCheckPanel = lazy(() => import('../components/ShadowCheckPanel'));
 import {
   listUserSpreadsheets,
   getSpreadsheetDetails,
@@ -311,6 +312,32 @@ export default function GoogleSheetsWorkspace() {
         </div>
       </div>
 
+      {/* Alerte non bloquante des doublons Patrimoine résiduels en mode journal_first */}
+      {totals.dataSourceMode === 'journal_first' &&
+        totals.neutralizedPatrimoineDuplicates.length > 0 && (
+          <div
+            role="status"
+            className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-3"
+          >
+            <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-semibold text-amber-300">
+                Doublons résiduels neutralisés dans l&apos;onglet Patrimoine (
+                {totals.neutralizedPatrimoineDuplicates.length})
+              </div>
+              <p className="text-amber-200/90 leading-relaxed">
+                En mode <code className="font-mono text-amber-100">journal_first</code>, les lignes
+                suivantes sont neutralisées à <span className="font-mono">0,00 €</span> pour éviter
+                tout double comptage et peuvent être supprimées dans Google Sheets :{' '}
+                <span className="font-mono text-amber-100">
+                  {totals.neutralizedPatrimoineDuplicates.map((d) => d.name).join(', ')}
+                </span>
+                .
+              </p>
+            </div>
+          </div>
+        )}
+
       {/* Service Account & Autonomous AI Agent Status Card */}
       <div
         className={`p-5 rounded-2xl border transition-all ${
@@ -385,6 +412,21 @@ export default function GoogleSheetsWorkspace() {
         onRefreshStatus={fetchSaStatus}
         isLoading={loadingSa}
       />
+
+      {/* Lot 2 (v4.3.0) — Audit Migration Shadow Check & Sauvegardes 3-2-1 */}
+      <Suspense
+        fallback={
+          <div className="p-5 rounded-2xl bg-zinc-900/60 border border-zinc-800 space-y-4">
+            <SkeletonBlock className="h-6 w-80" />
+            <SkeletonBlock className="h-32 w-full rounded-xl" />
+          </div>
+        }
+      >
+        <ShadowCheckPanel
+          spreadsheetId={saStatus?.spreadsheetId || selectedSheet?.id || null}
+          spreadsheetTitle={selectedSheet?.name || 'FinDash_Master'}
+        />
+      </Suspense>
 
       {/* Server Automation: Cron Snapshots & NAS Webhooks */}
       <Card className="bg-zinc-900/60 border-zinc-800">

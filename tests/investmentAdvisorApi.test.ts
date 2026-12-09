@@ -341,6 +341,174 @@ describe('FinDash v4.0 — API Backend Conseiller & Persistance Settings', () =>
         await srv.close();
       }
     });
+
+    it('persiste cashReconciliationState, dataSourceMode, quotePriority et fiscalOverrides via PUT -> GET /api/settings sans aucun secret sur disque', async () => {
+      const srv = await startTestServer();
+      try {
+        const putRes = await fetch(`${srv.baseUrl}/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            cashReconciliationState: {
+              baselineIsoDate: '2026-12-01',
+              acknowledgedIds: ['PEA:2026-12-05:buy:AI.PA:500.00'],
+            },
+            dataSourceMode: 'journal_first',
+            quotePriority: 'yahoo_first',
+            fiscalOverrides: {
+              PEA_FRANCE: { openingMonth: '2026-06', manualDepositsEur: 12000 },
+            },
+          }),
+        });
+        assert.equal(putRes.status, 200);
+
+        const getRes = await fetch(`${srv.baseUrl}/settings`);
+        assert.equal(getRes.status, 200);
+        const body = (await getRes.json()) as {
+          success: boolean;
+          settings: {
+            cashReconciliationState: {
+              baselineIsoDate: string;
+              acknowledgedIds: string[];
+            };
+            dataSourceMode: string;
+            quotePriority: string;
+            fiscalOverrides: Record<
+              string,
+              { openingMonth?: string; manualDepositsEur?: number | null }
+            >;
+          };
+        };
+
+        assert.equal(body.success, true);
+        assert.deepEqual(body.settings.cashReconciliationState, {
+          baselineIsoDate: '2026-12-01',
+          acknowledgedIds: ['PEA:2026-12-05:buy:AI.PA:500.00'],
+        });
+        assert.equal(body.settings.dataSourceMode, 'journal_first');
+        assert.equal(body.settings.quotePriority, 'yahoo_first');
+        assert.deepEqual(body.settings.fiscalOverrides.PEA_FRANCE, {
+          openingMonth: '2026-06',
+          manualDepositsEur: 12000,
+        });
+
+        const diskRaw = await fs.readFile(settingsPath, 'utf8');
+        const diskJson = JSON.parse(diskRaw) as Record<string, unknown>;
+        assert.deepEqual(diskJson.cashReconciliationState, {
+          baselineIsoDate: '2026-12-01',
+          acknowledgedIds: ['PEA:2026-12-05:buy:AI.PA:500.00'],
+        });
+        assert.equal(diskJson.dataSourceMode, 'journal_first');
+        assert.equal(diskJson.quotePriority, 'yahoo_first');
+        assert.deepEqual(
+          (diskJson.fiscalOverrides as Record<string, unknown>).PEA_FRANCE,
+          { openingMonth: '2026-06', manualDepositsEur: 12000 }
+        );
+        for (const forbiddenKey of ['apiKey', 'APP_PASSWORD', 'AGENT_API_KEY', 'private_key']) {
+          assert.equal(diskRaw.includes(forbiddenKey), false);
+        }
+      } finally {
+        await srv.close();
+      }
+    });
+
+    it('charge un fichier de réglages v4.2.0 sans dataSourceMode, quotePriority ni fiscalOverrides avec repli sur les valeurs par défaut', async () => {
+      await fs.writeFile(
+        settingsPath,
+        JSON.stringify({
+          alertPreferences: {
+            peaMaturityAlertMonths: 6,
+            crowdfundingOverdueDaysThreshold: 1,
+            dailyDropAlertPct: 3,
+            webhookOverdueAlertEnabled: false,
+          },
+          peaCashPockets: {
+            PEA: 450,
+            PEA_FRANCE: 120,
+            PEA_PME: 0,
+            CTO: 80,
+            REVOLUT: 40,
+            PEA_CASSIO: 0,
+            PEA_ORPHEE: 0,
+          },
+          advisorPreferences: {
+            ...DEFAULT_ADVISOR_PREFERENCES,
+          },
+          cashReconciliationState: {
+            baselineIsoDate: '2026-11-15',
+            acknowledgedIds: ['CTO:2026-11-20:buy:SU.PA:200.00'],
+          },
+          updatedAt: '2026-11-25T09:00:00.000Z',
+        }),
+        'utf8'
+      );
+
+      const srv = await startTestServer();
+      try {
+        const res = await fetch(`${srv.baseUrl}/settings`);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as {
+          success: boolean;
+          settings: {
+            dataSourceMode: string;
+            quotePriority: string;
+            fiscalOverrides: Record<string, unknown>;
+            cashReconciliationState: {
+              baselineIsoDate: string;
+              acknowledgedIds: string[];
+            };
+            peaCashPockets: Record<string, number>;
+          };
+        };
+
+        assert.equal(body.success, true);
+        assert.equal(body.settings.dataSourceMode, 'legacy_travail');
+        assert.equal(body.settings.quotePriority, 'gf_first');
+        assert.deepEqual(body.settings.fiscalOverrides, {});
+        assert.deepEqual(body.settings.cashReconciliationState, {
+          baselineIsoDate: '2026-11-15',
+          acknowledgedIds: ['CTO:2026-11-20:buy:SU.PA:200.00'],
+        });
+        assert.equal(body.settings.peaCashPockets.PEA, 450);
+        assert.equal(body.settings.peaCashPockets.PEA_FRANCE, 120);
+      } finally {
+        await srv.close();
+      }
+    });
+
+    it('rejette en HTTP 400 toute valeur invalide de dataSourceMode ou quotePriority sur PUT /api/settings', async () => {
+      const srv = await startTestServer();
+      try {
+        const badModeRes = await fetch(`${srv.baseUrl}/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dataSourceMode: 'invalid_mode',
+          }),
+        });
+        assert.equal(badModeRes.status, 400);
+        const badModeBody = (await badModeRes.json()) as { success: boolean; code: string };
+        assert.equal(badModeBody.success, false);
+        assert.equal(badModeBody.code, 'VALIDATION_ERROR');
+
+        const badPriorityRes = await fetch(`${srv.baseUrl}/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            quotePriority: 'bloomberg_first',
+          }),
+        });
+        assert.equal(badPriorityRes.status, 400);
+        const badPriorityBody = (await badPriorityRes.json()) as {
+          success: boolean;
+          code: string;
+        };
+        assert.equal(badPriorityBody.success, false);
+        assert.equal(badPriorityBody.code, 'VALIDATION_ERROR');
+      } finally {
+        await srv.close();
+      }
+    });
   });
 
   describe('Routes HTTP POST /api/ai/investment-plan & /api/ai/investment-refine', () => {

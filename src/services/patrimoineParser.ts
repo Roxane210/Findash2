@@ -9,9 +9,50 @@ export type PatrimoineCategoryKey =
   | 'passif'
   | 'autre';
 
+export const PATRIMOINE_DUPLICATE_KEYS = [
+  'pea',
+  'pea france',
+  'pea_france',
+  'pea pme',
+  'pea-pme',
+  'compte ordi bourso',
+  'cto',
+  'crowdfunding',
+  'invested actions revolut',
+  'revolut',
+  'crypto',
+] as const;
+
+const PATRIMOINE_DUPLICATE_SET = new Set<string>(PATRIMOINE_DUPLICATE_KEYS);
+
+export interface NeutralizedPatrimoineDuplicate {
+  readonly name: string;
+  readonly normalizedKey: string;
+  readonly rawValueEur: number;
+  readonly isBlocked: boolean;
+  readonly typeRaw: string;
+}
+
+export function normalizePatrimoineRowKey(rawName: string): string {
+  return String(rawName || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+/**
+ * Égalité stricte (jamais `.includes()`) sur la liste fermée des doublons `Patrimoine`.
+ */
+export function isPatrimoineDuplicateName(rawName: string): boolean {
+  const key = normalizePatrimoineRowKey(rawName);
+  return key.length > 0 && PATRIMOINE_DUPLICATE_SET.has(key);
+}
+
 export interface ParsedPatrimoineRow {
   name: string;
   typeRaw: string;
+  canonicalType: string;
   categoryKey: PatrimoineCategoryKey;
   isBlocked: boolean;
   isDebt: boolean;
@@ -34,6 +75,7 @@ export interface PatrimoineTypeBreakdownItem {
 
 export interface PatrimoineSummary {
   items: ParsedPatrimoineRow[];
+  neutralizedDuplicates: NeutralizedPatrimoineDuplicate[];
   grossAssets: number;
   totalDebts: number;
   netWorth: number;
@@ -285,6 +327,38 @@ export function detectPatrimoineCategory(
 }
 
 /**
+ * Détecte sans les supprimer les lignes doublons présentes dans `Patrimoine`.
+ */
+export function detectPatrimoineDuplicates(
+  rows: ReadonlyArray<SheetRow>
+): NeutralizedPatrimoineDuplicate[] {
+  const found: NeutralizedPatrimoineDuplicate[] = [];
+  for (const row of rows || []) {
+    if (!row || typeof row !== 'object') continue;
+    const rawName = String(
+      row['Nom'] ?? row['Actif'] ?? row['Nom Entreprise'] ?? row['name'] ?? row['Catégorie'] ?? row.categorie ?? ''
+    ).trim();
+    if (!rawName) continue;
+    const lowerName = rawName.toLowerCase();
+    if (lowerName.includes('cassio') || lowerName.includes('orphee') || lowerName.includes('orphée')) {
+      continue;
+    }
+    if (!isPatrimoineDuplicateName(rawName)) continue;
+    const parsedVal =
+      parseNum(row['Valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant'] ?? row['Total'] ?? row.valeur) ?? 0;
+    if (parsedVal === 0) continue;
+    found.push({
+      name: rawName,
+      normalizedKey: normalizePatrimoineRowKey(rawName),
+      rawValueEur: parsedVal,
+      isBlocked: parsePatrimoineBlocked(row),
+      typeRaw: resolvePatrimoineType(row),
+    });
+  }
+  return found;
+}
+
+/**
  * Parses and summarizes raw `Patrimoine` rows into a consistent structure
  * with exact `Type`, normalized `Bloqué`, liquidity split, and per-Type breakdown.
  */
@@ -293,11 +367,14 @@ export function summarizePatrimoineRows(
   options?: {
     livePeaValue?: number | null;
     excludeChildren?: boolean;
+    neutralizeDuplicates?: boolean;
   }
 ): PatrimoineSummary {
   const excludeChildren = options?.excludeChildren !== false;
+  const neutralizeDuplicates = Boolean(options?.neutralizeDuplicates);
   const livePeaValue = options?.livePeaValue ?? null;
   const items: ParsedPatrimoineRow[] = [];
+  const neutralizedDuplicates: NeutralizedPatrimoineDuplicate[] = [];
 
   for (const row of rows || []) {
     if (!row || typeof row !== 'object') continue;
@@ -318,6 +395,22 @@ export function summarizePatrimoineRows(
       parseNum(row['Valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant'] ?? row['Total'] ?? row.valeur) ?? 0;
     let numericVal = parsedVal;
 
+    const typeRaw = resolvePatrimoineType(row);
+    const isBlocked = parsePatrimoineBlocked(row);
+
+    if (neutralizeDuplicates && isPatrimoineDuplicateName(rawName)) {
+      if (parsedVal !== 0) {
+        neutralizedDuplicates.push({
+          name: rawName,
+          normalizedKey: normalizePatrimoineRowKey(rawName),
+          rawValueEur: parsedVal,
+          isBlocked,
+          typeRaw,
+        });
+      }
+      continue;
+    }
+
     const isMainPea = rawName.toUpperCase() === 'PEA';
     const isLiveSynced = Boolean(isMainPea && livePeaValue !== null && livePeaValue > 0);
     if (isLiveSynced && livePeaValue) {
@@ -326,14 +419,13 @@ export function summarizePatrimoineRows(
 
     if (numericVal === 0) continue;
 
-    const typeRaw = resolvePatrimoineType(row);
-    const isBlocked = parsePatrimoineBlocked(row);
     const { categoryKey, isDebt } = detectPatrimoineCategory(rawName, typeRaw, numericVal);
     const absValue = Math.abs(numericVal);
 
     items.push({
       name: rawName,
       typeRaw,
+      canonicalType: isDebt ? 'Passif / Dette' : typeRaw,
       categoryKey,
       isBlocked,
       isDebt,
@@ -407,6 +499,7 @@ export function summarizePatrimoineRows(
 
   return {
     items,
+    neutralizedDuplicates,
     grossAssets: round2(grossAssets),
     totalDebts: round2(totalDebts),
     netWorth: round2(netWorth),

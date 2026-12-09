@@ -18,15 +18,22 @@ import {
 } from 'recharts';
 import { ChartContainer } from '../components/ui/ChartContainer';
 import {
-  fetchSheetData,
+  fetchMultipleSheetsData,
   parseNumericString,
   parseFinancialDate,
 } from '../services/googleSheets';
-import { fetchUpcomingDividends } from '../services/marketApi';
-import { loadPEAFrancePortfolio } from '../services/peaJournalParser';
+import {
+  fetchMarketSummary,
+  fetchUpcomingDividends,
+  getCachedMarketSummary,
+} from '../services/marketApi';
+import { consolidatePatrimoinePortfolio } from '../services/patrimoineConsolidationEngine';
 import { normalizeTickerRoot, PEA_PS_RATE, PFU_FLAT_TAX_RATE } from '../services/financeAnalytics';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
-import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import {
+  buildFrontendPriceSnapshot,
+  usePortfolioTotals,
+} from '../context/PortfolioTotalsContext';
 import { DashboardPageSkeleton } from '../components/ui/Skeleton';
 
 interface CashflowScheduleEvent {
@@ -49,7 +56,7 @@ interface CashflowScheduleEvent {
 
 export default function Echeancier() {
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion } = usePortfolioTotals();
+  const { syncVersion, dataSourceMode, peaCashPockets } = usePortfolioTotals();
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState<CashflowScheduleEvent[]>([]);
   const [filter, setFilter] = useState<'ALL' | 'OVERDUE' | 'DIVIDENDS' | 'CROWDFUNDING'>('ALL');
@@ -59,25 +66,53 @@ export default function Echeancier() {
     const loadSchedule = async () => {
       if (events.length === 0) setLoading(true);
       try {
-        const [
-          cfRows,
-          peaRows,
-          ctoPmeRows,
-          peaTxRows,
-          ctoTxRows,
-          revRows,
-          peaFrancePf,
-          upcomingDivsCatalog,
-        ] = await Promise.all([
-          fetchSheetData('Crowdfunding').catch(() => []),
-          fetchSheetData('Travail_PEA').catch(() => []),
-          fetchSheetData('Travail_CTO_PEAPME').catch(() => []),
-          fetchSheetData('Actions PEA').catch(() => []),
-          fetchSheetData('Actions_CTO_PEA_PME').catch(() => []),
-          fetchSheetData('Revolut_action_data').catch(() => []),
-          loadPEAFrancePortfolio().catch(() => null),
+        const [sheets, upcomingDivsCatalog, marketSum] = await Promise.all([
+          fetchMultipleSheetsData(
+            [
+              'Crowdfunding',
+              'Actions PEA',
+              'Actions_CTO_PEA_PME',
+              'Revolut_action_data',
+              'PEA_France',
+              'Travail_PEA',
+              'Travail_CTO_PEAPME',
+              'Cotations_GF',
+            ],
+            false
+          ),
           fetchUpcomingDividends().catch(() => []),
+          fetchMarketSummary().catch(() => getCachedMarketSummary()),
         ]);
+
+        const cfRows = sheets['Crowdfunding'] || [];
+        const peaTxRows = sheets['Actions PEA'] || [];
+        const ctoTxRows = sheets['Actions_CTO_PEA_PME'] || [];
+        const revRows = sheets['Revolut_action_data'] || [];
+        const peaFranceRows = sheets['PEA_France'] || [];
+        const peaRows = sheets['Travail_PEA'] || [];
+        const ctoPmeRows = sheets['Travail_CTO_PEAPME'] || [];
+
+        const effectiveMode =
+          dataSourceMode === 'legacy_travail' &&
+          peaRows.length === 0 &&
+          ctoPmeRows.length === 0 &&
+          (peaTxRows.length > 0 || ctoTxRows.length > 0)
+            ? 'journal_first'
+            : dataSourceMode;
+
+        const consolidated = consolidatePatrimoinePortfolio({
+          dataSourceMode: effectiveMode,
+          peaCashPockets,
+          priceSnapshot: buildFrontendPriceSnapshot(marketSum, {}),
+          sheets: {
+            actionsPeaRows: peaTxRows,
+            actionsCtoPmeRows: ctoTxRows,
+            revolutRows: revRows,
+            peaFranceRows,
+            travailPeaRows: peaRows,
+            travailCtoPmeRows: ctoPmeRows,
+          },
+        });
 
         const today = new Date();
         today.setHours(0, 0, 0, 0);
@@ -162,22 +197,19 @@ export default function Echeancier() {
           heldByRoot.set(root, arr);
         };
 
-        peaRows.forEach((r: any) => {
-          const s = Number(parseNumericString(r['Nombre Actions']) || 0);
-          registerHolding(String(r['Ticker'] || ''), String(r['Nom'] || ''), s, 'PEA Principal', true);
+        consolidated.details.peaPositions.forEach((pos) => {
+          registerHolding(pos.ticker, pos.name, pos.shares, 'PEA Principal', true);
         });
-        ctoPmeRows.forEach((r: any) => {
-          const s = Number(parseNumericString(r['Nombre Actions']) || 0);
-          const isPme = String(r['Compte'] || '').toLowerCase().includes('pme');
-          registerHolding(
-            String(r['Ticker'] || ''),
-            String(r['Nom'] || ''),
-            s,
-            isPme ? 'PEA-PME' : 'CTO',
-            isPme
-          );
+        consolidated.details.ctoPositions.forEach((pos) => {
+          registerHolding(pos.ticker, pos.name, pos.shares, 'CTO', false);
         });
-        peaFrancePf?.positions.forEach((pos) => {
+        consolidated.details.peaPmePositions.forEach((pos) => {
+          registerHolding(pos.ticker, pos.name, pos.shares, 'PEA-PME', true);
+        });
+        consolidated.details.revolut.activePositions.forEach((pos) => {
+          registerHolding(pos.ticker, pos.name, pos.shares, 'Revolut', false);
+        });
+        consolidated.details.peaFrance.positions.forEach((pos) => {
           registerHolding(pos.ticker, pos.name, pos.shares, 'PEA France', true);
         });
 
@@ -270,57 +302,57 @@ export default function Echeancier() {
           });
         };
 
-        peaTxRows.forEach((r: any, idx: number) => {
-          const t = String(r['Type'] || '').trim().toLowerCase();
-          if (t.startsWith('div')) {
-            const amt = Number(parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0) || 0);
-            projectHistoricalDiv(
-              String(r['Ticker'] || ''),
-              String(r['Nom'] || r['Société'] || r['Ticker'] || 'Dividende PEA'),
-              r['Date'] || r['DAte'],
-              amt,
-              'PEA Principal',
-              true,
-              `pea-${idx}`
-            );
-          }
+        consolidated.details.actionsPeaJournal.operations.forEach((op, idx) => {
+          if (op.kind !== 'DIVIDENDE' || op.ignored || op.amountEur <= 0) return;
+          projectHistoricalDiv(
+            op.ticker,
+            op.name || op.ticker || 'Dividende PEA',
+            op.isoDate || op.dateFormatted,
+            op.amountEur,
+            'PEA Principal',
+            true,
+            `pea-${idx}`
+          );
         });
 
-        ctoTxRows.forEach((r: any, idx: number) => {
-          const t = String(r['Type'] || '').trim().toLowerCase();
-          if (t.startsWith('div')) {
-            const amt = Number(parseNumericString(r['Dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0) || 0);
-            const isPme = String(r['Compte'] || '').toLowerCase().includes('pme');
-            projectHistoricalDiv(
-              String(r['Ticker'] || ''),
-              String(r['Nom'] || r['Ticker'] || 'Dividende'),
-              r['Date'] || r['DAte'],
-              amt,
-              isPme ? 'PEA-PME' : 'CTO',
-              isPme,
-              `cto-${idx}`
-            );
-          }
+        consolidated.details.actionsCtoPmeJournal.operations.forEach((op, idx) => {
+          if (op.kind !== 'DIVIDENDE' || op.ignored || op.amountEur <= 0) return;
+          const isPme = op.envelope === 'PEA_PME';
+          projectHistoricalDiv(
+            op.ticker,
+            op.name || op.ticker || 'Dividende',
+            op.isoDate || op.dateFormatted,
+            op.amountEur,
+            isPme ? 'PEA-PME' : 'CTO',
+            isPme,
+            `cto-${idx}`
+          );
         });
 
-        revRows.forEach((r: any, idx: number) => {
-          const t = String(r['Type transaction'] || r['Type'] || '').toUpperCase();
-          if (t.includes('DIV')) {
-            const amtOrig = Number(parseNumericString(r['Montant Total'] ?? r['Total'] ?? 0) || 0);
-            const ticker = String(r['Ticker'] || '').toUpperCase();
-            const fx = Number(parseNumericString(r['Taux de change (FX)'] ?? 1.085) || 1.085);
-            const isEur = ticker === 'DXSA' || ticker === 'EXSG' || String(r['Devise'] || '').includes('EUR');
-            const amtEur = isEur ? amtOrig : fx > 0 ? amtOrig / fx : amtOrig;
-            projectHistoricalDiv(
-              ticker,
-              ticker,
-              r['DAte'] || r['Date'],
-              amtEur,
-              'Revolut',
-              false,
-              `rev-${idx}`
-            );
-          }
+        consolidated.details.revolut.transactionsChronological.forEach((tx, idx) => {
+          if (tx.opKind !== 'DIVIDEND' || tx.amountEur <= 0 || !tx.ticker) return;
+          projectHistoricalDiv(
+            tx.ticker,
+            tx.sheetStockName || tx.ticker,
+            tx.isoDate || tx.rawDate,
+            tx.amountEur,
+            'Revolut',
+            false,
+            `rev-${idx}`
+          );
+        });
+
+        consolidated.details.peaFrance.transactions.forEach((tx, idx) => {
+          if (tx.type !== 'Dividende' || tx.totalAmount <= 0) return;
+          projectHistoricalDiv(
+            tx.ticker,
+            tx.name || tx.ticker,
+            tx.isoDate || tx.dateFormatted,
+            tx.totalAmount,
+            'PEA France',
+            true,
+            `peaf-${idx}`
+          );
         });
 
         list.sort((a, b) => a.timestamp - b.timestamp);
@@ -333,7 +365,7 @@ export default function Echeancier() {
     return () => {
       mounted = false;
     };
-  }, [syncVersion]);
+  }, [syncVersion, dataSourceMode]);
 
   const {
     overdueProjects,

@@ -122,4 +122,52 @@ describe('cashReconciliationDomain — Option 3 Radar Cash ↔ Google Sheets', (
     const merged = mergeAcknowledgedDriftIds(['a', 'b'], ['b', 'c']);
     assert.deepEqual(merged, ['a', 'b', 'c']);
   });
+
+  it('exclut 100 % des types techniques (SOLDE_INITIAL, OST_GRATUIT, SPLIT, FUSION_*) et types inconnus sur les 6 journaux sans faux positif Radar Cash', () => {
+    const movements = extractCashMovementsFromJournals({
+      actionsPeaRows: [
+        { Date: '08/12/2026', Type: 'SOLDE_INITIAL', Ticker: 'EPA:AI', Nbre: '10', 'Cout Achat': '1500' },
+        { Date: '08/12/2026', Type: 'OST_GRATUIT', Ticker: 'EPA:AI', Nbre: '1', 'Cout Achat': '150' },
+        { Date: '08/12/2026', Type: 'SPLIT', Ticker: 'EPA:MC', Nbre: '5', 'Cout Achat': '500' },
+        { Date: '08/12/2026', Type: 'REGROUPEMENT', Ticker: 'EPA:OR', Nbre: '0,1', 'Cout Achat': '100' },
+        { Date: '08/12/2026', Type: 'FUSION_SORTIE', Ticker: 'EPA:OLD', Nbre: '5', 'Cout Achat': '500' },
+        { Date: '08/12/2026', Type: 'FUSION_ENTREE', Ticker: 'EPA:NEW', Nbre: '5', 'Cout Achat': '500' },
+        { Date: '08/12/2026', Type: 'TYPE_INCONNU', Ticker: 'EPA:TTE', Nbre: '2', 'Cout Achat': '120' },
+        { Date: '08/12/2026', Type: 'ROMPUS', Ticker: 'EPA:SAN', Nbre: '0', 'Cout Achat': '14,50 €' },
+        { Date: '08/12/2026', Type: 'ACHAT', Ticker: 'EPA:TTE', Nbre: '2', 'Cout Achat': '120,00 €' },
+      ],
+      actionsCtoPmeRows: [
+        { Date: '08/12/2026', Compte: 'Ordinaire', Type: 'SOLDE_INITIAL', Ticker: 'EPA:SU', 'Total cost of Transaction': '900' },
+        { Date: '08/12/2026', Compte: 'PEA-PME', Type: 'FUSION_ENTREE', Ticker: 'EPA:ES', 'Total cost of Transaction': '400' },
+        { Date: '08/12/2026', Compte: '', Type: 'ACHAT', Ticker: 'EPA:AIR', 'Total cost of Transaction': '300' },
+      ],
+      peaFranceRows: [
+        { Date: '08/12/2026', Type: 'SOLDE_INITIAL', Ticker: 'EPA:VIE', 'Transacted Units': '10', 'Total Cost': '300' },
+        { Date: '08/12/2026', Type: 'OST_GRATUIT', Ticker: 'EPA:VIE', 'Transacted Units': '1', 'Total Cost': '30' },
+        { Date: '08/12/2026', Type: 'INCONNU_XYZ', Ticker: 'EPA:VIE', 'Transacted Units': '5', 'Total Cost': '150' },
+      ],
+      peaCassioRows: [
+        { 'Date de la transaction': '08/12/2026', Symbole: 'EPA:SAN Sanofi', Action: 'SOLDE_INITIAL', Quantité: '5', Total: '450' },
+        { 'Date de la transaction': '08/12/2026', Symbole: 'EPA:SAN Sanofi', Action: 'FUSION_SORTIE', Quantité: '2', Total: '180' },
+        { 'Date de la transaction': '08/12/2026', Symbole: 'EPA:SAN Sanofi', Action: 'ACTION_BIZARRE', Quantité: '3', Total: '270' },
+      ],
+      peaOrpheeRows: [
+        { 'Date de la transaction': '08/12/2026', Symbole: 'EPA:CW8 World', Action: 'SPLIT', Quantité: '10', Total: '500' },
+      ],
+    });
+
+    assert.equal(movements.length, 2);
+
+    const rompusCredit = movements.find((m) => m.kind === 'sell');
+    assert.ok(rompusCredit);
+    assert.equal(rompusCredit.pocketKey, 'PEA');
+    assert.equal(rompusCredit.cashDeltaEur, 14.5);
+    assert.equal(rompusCredit.id, 'PEA|2026-12-08|sell|EPASAN|1450|0');
+
+    const normalBuy = movements.find((m) => m.kind === 'buy');
+    assert.ok(normalBuy);
+    assert.equal(normalBuy.pocketKey, 'PEA');
+    assert.equal(normalBuy.cashDeltaEur, -120);
+    assert.equal(normalBuy.id, 'PEA|2026-12-08|buy|EPATTE|12000|0');
+  });
 });

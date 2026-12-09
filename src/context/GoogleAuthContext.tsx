@@ -1,6 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { User } from 'firebase/auth';
-import { initAuth, googleSignIn, logout, getAccessToken, WORKSPACE_SCOPES } from '../services/googleAuth';
+import {
+  initAuth,
+  googleSignIn,
+  logout,
+  WORKSPACE_SCOPES,
+  hasDriveFileScope as checkDriveFileScope,
+  archiveSpreadsheetCopyToDrive,
+  type DriveArchiveCopyResult,
+} from '../services/googleAuth';
 import { forceGlobalSync } from '../services/googleSheets';
 
 interface GoogleAuthContextType {
@@ -10,9 +18,14 @@ interface GoogleAuthContextType {
   isLoading: boolean;
   error: string | null;
   scopes: string[];
+  hasDriveFileScope: boolean;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   clearError: () => void;
+  archiveSpreadsheetToDrive: (
+    spreadsheetId: string,
+    spreadsheetTitle?: string
+  ) => Promise<DriveArchiveCopyResult>;
 }
 
 const GoogleAuthContext = createContext<GoogleAuthContextType>({
@@ -22,9 +35,13 @@ const GoogleAuthContext = createContext<GoogleAuthContextType>({
   isLoading: true,
   error: null,
   scopes: WORKSPACE_SCOPES,
+  hasDriveFileScope: false,
   signIn: async () => {},
   signOut: async () => {},
   clearError: () => {},
+  archiveSpreadsheetToDrive: async () => {
+    throw new Error('GoogleAuthContext non initialisé.');
+  },
 });
 
 export const GoogleAuthProviderContext: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -87,19 +104,34 @@ export const GoogleAuthProviderContext: React.FC<{ children: ReactNode }> = ({ c
   };
 
   const clearError = () => setError(null);
+  const isAuthenticated = !!user && !!accessToken;
+  const canUseDriveFile = isAuthenticated && checkDriveFileScope(WORKSPACE_SCOPES);
+
+  const archiveSpreadsheetToDrive = async (
+    spreadsheetId: string,
+    spreadsheetTitle = 'FinDash_Master'
+  ): Promise<DriveArchiveCopyResult> => {
+    return archiveSpreadsheetCopyToDrive(
+      spreadsheetId,
+      spreadsheetTitle,
+      accessToken ?? undefined
+    );
+  };
 
   return (
     <GoogleAuthContext.Provider
       value={{
         user,
         accessToken,
-        isAuthenticated: !!user && !!accessToken,
+        isAuthenticated,
         isLoading,
         error,
         scopes: WORKSPACE_SCOPES,
+        hasDriveFileScope: canUseDriveFile,
         signIn: handleSignIn,
         signOut: handleSignOut,
         clearError,
+        archiveSpreadsheetToDrive,
       }}
     >
       {children}

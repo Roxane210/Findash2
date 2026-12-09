@@ -1,8 +1,13 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchSheetData, parseNumericString, parseNumberOrZero, parseFinancialDate } from '../services/googleSheets';
-import { fetchStockQuotes } from '../services/marketApi';
+import { fetchMultipleSheetsData, parseNumericString, parseNumberOrZero, parseFinancialDate } from '../services/googleSheets';
+import {
+  fetchMarketSummary,
+  fetchStockQuotes,
+  getCachedMarketSummary,
+  type StockQuote,
+} from '../services/marketApi';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   BarChart,
@@ -45,7 +50,17 @@ import MarketHeatmap from './MarketHeatmap';
 import TaxLossHarvestingCard from './TaxLossHarvestingCard';
 import AssetDetailDrawer, { AssetTransactionItem } from './AssetDetailDrawer';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
-import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import {
+  buildFrontendPriceSnapshot,
+  collectFrontendQuoteSymbols,
+  usePortfolioTotals,
+} from '../context/PortfolioTotalsContext';
+import { consolidatePatrimoinePortfolio } from '../services/patrimoineConsolidationEngine';
+import {
+  readLegacyTravailRowMetrics,
+  reconstructActionsCtoPeaPmeJournal,
+} from '../services/equitiesJournalEngine';
+import { normalizeFrenchTickerForYahoo } from '../services/peaJournalCore';
 import {
   computeEnvelopeFiscalProfile,
   loadEnvelopeFiscalOverrides,
@@ -78,7 +93,51 @@ export interface PositionData {
   totalReturnPct: number;
   weightPct: number;
   isActive: boolean;
+  quoteSource?: 'gf' | 'yahoo' | 'disk_cache' | 'manual' | 'journal' | 'travail';
+  quoteAsOfIso?: string;
+  isStaleQuote?: boolean;
   raw: any;
+}
+
+function formatQuoteDayMonth(iso?: string): string {
+  const dt = iso ? new Date(iso) : new Date();
+  const safe = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  const parts = new Intl.DateTimeFormat('fr-FR', {
+    timeZone: 'Europe/Paris',
+    day: '2-digit',
+    month: '2-digit',
+  }).formatToParts(safe);
+  const d = parts.find((p) => p.type === 'day')?.value ?? '--';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '--';
+  return `${d}/${m}`;
+}
+
+function resolveLiveQuote(
+  quotesMap: Record<string, StockQuote>,
+  ticker: string,
+  tickerYahoo?: string
+): StockQuote | null {
+  const candidates = new Set<string>();
+  const add = (raw?: string) => {
+    const t = String(raw || '').trim();
+    if (!t) return;
+    const u = t.toUpperCase();
+    candidates.add(t);
+    candidates.add(u);
+    const norm = normalizeFrenchTickerForYahoo(u).quoteSymbol;
+    if (norm) candidates.add(norm);
+    if (u.startsWith('EPA:')) candidates.add(`${u.slice(4)}.PA`);
+    if (u.endsWith('.PA')) candidates.add(`EPA:${u.slice(0, -3)}`);
+  };
+  add(tickerYahoo);
+  add(ticker);
+  for (const key of candidates) {
+    const q = quotesMap[key];
+    if (q && ((typeof q.priceEur === 'number' && q.priceEur > 0) || q.price > 0)) {
+      return q;
+    }
+  }
+  return null;
 }
 
 function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number }): string {
@@ -116,7 +175,7 @@ export default function PortfolioPage({
 }: Props) {
   const navigate = useNavigate();
   const { isPrivate, taxMode } = usePrivacy();
-  const { syncVersion, overviewTotal } = usePortfolioTotals();
+  const { syncVersion, overviewTotal, dataSourceMode, peaCashPockets } = usePortfolioTotals();
   const [data, setData] = useState<PositionData[]>([]);
   const [accountTxRows, setAccountTxRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -146,15 +205,22 @@ export default function PortfolioPage({
     setError(null);
 
     try {
-      // 1. Fetch data from Travail_CTO_PEAPME and transaction history
-      const [sheetData, actionsData] = await Promise.all([
-        fetchSheetData(sheetName),
-        fetchSheetData('Actions_CTO_PEA_PME').catch(() => []),
+      const [batchSheets, marketSummary] = await Promise.all([
+        fetchMultipleSheetsData(
+          [sheetName, 'Actions_CTO_PEA_PME', 'Cotations_GF'],
+          isManualRefresh
+        ),
+        fetchMarketSummary().catch(() => getCachedMarketSummary()),
       ]);
+      const sheetData = batchSheets[sheetName] || [];
+      const actionsData = batchSheets['Actions_CTO_PEA_PME'] || [];
 
-      if (!sheetData || sheetData.length === 0) {
+      if (sheetData.length === 0 && actionsData.length === 0) {
         throw new Error(`Impossible de charger les données depuis l'onglet ${sheetName}.`);
       }
+
+      const targetEnvelope: 'CTO' | 'PEA_PME' = compteFilter === 'PEA PME' ? 'PEA_PME' : 'CTO';
+      const ctoPmeJournal = reconstructActionsCtoPeaPmeJournal(actionsData);
 
       // Aggregate dividends from Actions_CTO_PEA_PME for this account
       const dividendsByTicker: Record<string, number> = {};
@@ -163,7 +229,7 @@ export default function PortfolioPage({
 
       const matchedTx: any[] = [];
       if (Array.isArray(actionsData) && actionsData.length > 0) {
-        actionsData.forEach((row, idx) => {
+        actionsData.forEach((row) => {
           const rawCompte = String(row['Compte'] || '').trim().toLowerCase();
           const isCompteMatch =
             compteFilter === 'Ordinaire'
@@ -196,7 +262,6 @@ export default function PortfolioPage({
                 dividendsByName[name.toLowerCase()] = (dividendsByName[name.toLowerCase()] || 0) + divAmount;
               }
 
-              // Track in closed positions if not already tracked
               const posKey = cleanTicker || name.toLowerCase();
               if (posKey && !closedPositionsMap[posKey]) {
                 closedPositionsMap[posKey] = {
@@ -217,6 +282,8 @@ export default function PortfolioPage({
                   totalReturnPct: 0,
                   weightPct: 0,
                   isActive: false,
+                  quoteSource: 'journal',
+                  isStaleQuote: false,
                   raw: row,
                 };
               } else if (posKey && closedPositionsMap[posKey]) {
@@ -229,123 +296,239 @@ export default function PortfolioPage({
       }
       setAccountTxRows(matchedTx);
 
-      // Fetch live quotes for all tickers in the sheet
-      const allTickers = sheetData.map((item) => String(item['Ticker'] || '').trim()).filter(Boolean);
-      const liveQuotes = await fetchStockQuotes(allTickers);
-
-      // Filter rows by account
-      const filteredByAccount = sheetData.filter((item) => {
-        const c = String(item['Compte'] || '').trim().toLowerCase();
-        if (compteFilter === 'Ordinaire') {
-          return c === 'ordinaire' || c.includes('cto');
-        } else {
-          return c === 'pea pme' || c.includes('pme');
+      const allTickersSet = new Set<string>(
+        collectFrontendQuoteSymbols({ actionsCtoPmeRows: actionsData })
+      );
+      for (const item of sheetData) {
+        const tk = String(item['Ticker'] || '').trim();
+        if (tk) {
+          allTickersSet.add(tk);
+          const norm = normalizeFrenchTickerForYahoo(tk).quoteSymbol;
+          if (norm) allTickersSet.add(norm);
         }
-      });
+      }
+      const allTickers = Array.from(allTickersSet);
+      const liveQuotes =
+        allTickers.length > 0
+          ? await fetchStockQuotes(allTickers).catch(() => ({} as Record<string, StockQuote>))
+          : {};
 
-      // Map rows to normalized PositionData
-      const foundTickerKeys = new Set<string>();
+      const useJournalMode = dataSourceMode === 'journal_first' || sheetData.length === 0;
+      let parsedPositions: PositionData[] = [];
 
-      const parsedPositions: PositionData[] = filteredByAccount
-        .map((item) => {
-          const name = String(item['Nom'] || item['Société'] || item['Entreprise'] || item['Ticker'] || '').trim();
-          const ticker = String(item['Ticker'] || '').trim();
-          const cleanTicker = ticker.replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '').trim().toUpperCase();
-          const compte = String(item['Compte'] || compteFilter).trim();
+      if (useJournalMode) {
+        const priceSnapshot = buildFrontendPriceSnapshot(marketSummary, liveQuotes);
+        const consolidated = consolidatePatrimoinePortfolio({
+          dataSourceMode: 'journal_first',
+          peaCashPockets,
+          priceSnapshot,
+          sheets: { actionsCtoPmeRows: actionsData },
+        });
 
-          if (ticker) foundTickerKeys.add(ticker.toUpperCase());
-          if (cleanTicker) foundTickerKeys.add(cleanTicker);
-          if (name) foundTickerKeys.add(name.toLowerCase());
+        const envelopePositions =
+          targetEnvelope === 'PEA_PME'
+            ? consolidated.details.peaPmePositions
+            : consolidated.details.ctoPositions;
 
-          // Quantity
-          const rawShares = item['Nombre d\'actions'] ?? item['Nombre Actions'] ?? item['Nbre actions'] ?? item['Quantité'] ?? item['Nombre'];
-          const shares = parseNumberOrZero(rawShares);
-
-          // Unit Price - prioritize live quote
-          const liveQuote = liveQuotes[ticker] || liveQuotes[cleanTicker];
-          let unitPrice = liveQuote ? liveQuote.price : 0;
-          if (unitPrice === 0) {
-            const rawUnitPrice = item['Cours action jour'] ?? item['Prx Individuel'] ?? item['Prix'] ?? item['Cours'] ?? item['Prix unitaire'];
-            unitPrice = parseNumberOrZero(rawUnitPrice);
-          }
-
-          // Valuation - recalculate based on live quote
-          const rawValTotale = item['Valeur Totale du jour'] ?? item['Valeur Totale'] ?? item['Valeur'] ?? item['Montant'];
-          let currentValue = liveQuote && shares > 0 ? shares * liveQuote.price : parseNumberOrZero(rawValTotale);
-          
-          if (currentValue === 0 && shares > 0 && unitPrice > 0) {
-            currentValue = shares * unitPrice;
-          }
-          if (unitPrice === 0 && shares > 0 && currentValue > 0) {
-            unitPrice = currentValue / shares;
-          }
-
-          // Initial cost
-          const rawPrixAchat = item['SUM de Total cost of Transaction'] ?? item['Prix Achat'] ?? item['Cout Achat'] ?? item['Total cost of Transaction'] ?? item['Montant Investi'];
-          let initialCost = parseNumberOrZero(rawPrixAchat);
-
-          // Average cost PRU
-          const pru = shares > 0 && initialCost > 0 ? initialCost / shares : unitPrice;
-
-          // Dividends: take from sheet column or fallback to transaction aggregation
-          const rawDividends = item['Dividendes Totaux'] ?? item['Somme de Dividendes'] ?? item['Total dividende'] ?? item['Dividendes'];
-          const sheetDiv = parseNumberOrZero(rawDividends);
-          const txnDiv = dividendsByTicker[ticker.toUpperCase()] || dividendsByTicker[cleanTicker] || dividendsByName[name.toLowerCase()] || 0;
-          const dividends = sheetDiv > 0 ? sheetDiv : txnDiv;
-
-          // Day change
-          const rawChgtDay = item['Changement total jour'] ?? item['Chgt_day'] ?? item['Variation Jour'];
-          const parsedChgtDay = parseNumberOrZero(rawChgtDay);
-
-          const rawChgtPct = item['pourcentage Changement Day'] ?? item['Chgt_pct'] ?? item['Variation %'];
-          const parsedChgtPct = parseNumberOrZero(rawChgtPct);
-
-          const resolvedDay = resolveHoldingDailyMetrics(
-            currentValue,
-            liveQuote && shares > 0 ? liveQuote.change * shares : parsedChgtDay,
-            liveQuote ? liveQuote.changePercent : parsedChgtPct
-          );
-          const changeDayEur = resolvedDay.dayChangeEur;
-          const changeDayPct = resolvedDay.dayChangePct;
-
-          // Gains
-          const capitalGain = currentValue - initialCost;
-          const capitalGainPct = initialCost > 0 ? (capitalGain / initialCost) * 100 : 0;
-
+        parsedPositions = envelopePositions.map((pos) => {
+          const jPos = ctoPmeJournal.positionsByKey[`${targetEnvelope}::${pos.ticker}`];
+          const quote = resolveLiveQuote(liveQuotes, pos.ticker, pos.tickerYahoo);
+          const isStaleQuote =
+            pos.isStaleQuote ||
+            pos.quoteSource === 'disk_cache' ||
+            pos.quoteSource === 'manual' ||
+            pos.quoteSource === 'journal';
+          const daily = isStaleQuote
+            ? { dayChangeEur: 0, dayChangePct: 0 }
+            : resolveHoldingDailyMetrics(
+                pos.totalValueEur,
+                quote ? quote.change * pos.shares : 0,
+                pos.dayChangePercent
+              );
+          const dividends = jPos?.dividendsEur ?? 0;
+          const capitalGain = pos.latentGainEur;
+          const capitalGainPct = pos.totalCostEur > 0 ? (capitalGain / pos.totalCostEur) * 100 : 0;
           const totalReturn = capitalGain + dividends;
-          const totalReturnPct = initialCost > 0 ? (totalReturn / initialCost) * 100 : 0;
-
-          const isActive = shares > 0;
+          const totalReturnPct = pos.totalCostEur > 0 ? (totalReturn / pos.totalCostEur) * 100 : 0;
 
           return {
-            name,
-            ticker,
-            compte,
-            shares,
-            unitPrice,
-            currentValue,
-            initialCost,
-            pru,
+            name: pos.name,
+            ticker: pos.ticker,
+            compte: compteFilter,
+            shares: pos.shares,
+            unitPrice: pos.currentPriceEur,
+            currentValue: pos.totalValueEur,
+            initialCost: pos.totalCostEur,
+            pru: pos.pruEur,
             dividends,
-            changeDayEur,
-            changeDayPct,
+            changeDayEur: daily.dayChangeEur,
+            changeDayPct: daily.dayChangePct,
             capitalGain,
             capitalGainPct,
             totalReturn,
             totalReturnPct,
             weightPct: 0,
-            isActive,
-            raw: item,
+            isActive: pos.shares > 0,
+            quoteSource: pos.quoteSource,
+            quoteAsOfIso: quote?.asOfIso,
+            isStaleQuote,
+            raw: {},
           };
-        })
-        .filter((pos) => pos.name && pos.name !== 'Inconnu' && !pos.name.startsWith(',') && !pos.name.includes('Chargement'));
+        });
 
-      // Add closed positions that are in transaction history with dividends but not in the active sheet
-      Object.entries(closedPositionsMap).forEach(([key, closedPos]) => {
-        if (!foundTickerKeys.has(key) && !foundTickerKeys.has(closedPos.ticker.toUpperCase()) && !foundTickerKeys.has(closedPos.name.toLowerCase())) {
-          parsedPositions.push(closedPos);
+        for (const closed of ctoPmeJournal.closedPositions) {
+          if (closed.envelope !== targetEnvelope || closed.dividendsEur <= 0) continue;
+          parsedPositions.push({
+            name: closed.name,
+            ticker: closed.ticker,
+            compte: compteFilter,
+            shares: 0,
+            unitPrice: 0,
+            currentValue: 0,
+            initialCost: 0,
+            pru: 0,
+            dividends: closed.dividendsEur,
+            changeDayEur: 0,
+            changeDayPct: 0,
+            capitalGain: closed.realizedGainEur,
+            capitalGainPct: 0,
+            totalReturn: closed.realizedGainEur + closed.dividendsEur,
+            totalReturnPct: 0,
+            weightPct: 0,
+            isActive: false,
+            quoteSource: 'journal',
+            isStaleQuote: false,
+            raw: {},
+          });
         }
-      });
+      } else {
+        // Filter rows by account in legacy_travail
+        const filteredByAccount = sheetData.filter((item) => {
+          const c = String(item['Compte'] || '').trim().toLowerCase();
+          if (compteFilter === 'Ordinaire') {
+            return c === 'ordinaire' || c.includes('cto');
+          }
+          return c === 'pea pme' || c.includes('pme');
+        });
+
+        const foundTickerKeys = new Set<string>();
+
+        parsedPositions = filteredByAccount
+          .map((item) => {
+            const legacy = readLegacyTravailRowMetrics(item);
+            const name = legacy.name || legacy.ticker;
+            const ticker = legacy.ticker;
+            const cleanTicker = ticker
+              .replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '')
+              .trim()
+              .toUpperCase();
+            const compte = String(item['Compte'] || compteFilter).trim();
+
+            if (ticker) foundTickerKeys.add(ticker.toUpperCase());
+            if (cleanTicker) foundTickerKeys.add(cleanTicker);
+            if (name) foundTickerKeys.add(name.toLowerCase());
+
+            const shares = legacy.shares;
+            const liveQuote = resolveLiveQuote(liveQuotes, ticker);
+            const liveQuotePrice = liveQuote
+              ? typeof liveQuote.priceEur === 'number' && liveQuote.priceEur > 0
+                ? liveQuote.priceEur
+                : liveQuote.price
+              : 0;
+            let unitPrice = liveQuotePrice > 0 ? liveQuotePrice : legacy.unitPrice;
+
+            let currentValue =
+              liveQuotePrice > 0 && shares > 0
+                ? shares * liveQuotePrice
+                : legacy.totalValue;
+            if (currentValue === 0 && shares > 0 && unitPrice > 0) {
+              currentValue = shares * unitPrice;
+            }
+            if (unitPrice === 0 && shares > 0 && currentValue > 0) {
+              unitPrice = currentValue / shares;
+            }
+
+            const initialCost = legacy.totalCost;
+            const pru = shares > 0 && initialCost > 0 ? initialCost / shares : unitPrice;
+
+            const rawDividends =
+              item['Dividendes Totaux'] ??
+              item['Somme de Dividendes'] ??
+              item['Total dividende'] ??
+              item['Dividendes'];
+            const sheetDiv = parseNumberOrZero(rawDividends);
+            const txnDiv =
+              dividendsByTicker[ticker.toUpperCase()] ||
+              dividendsByTicker[cleanTicker] ||
+              dividendsByName[name.toLowerCase()] ||
+              0;
+            const dividends = sheetDiv > 0 ? sheetDiv : txnDiv;
+
+            const isStaleQuote = liveQuote
+              ? Boolean(liveQuote.isStale) ||
+                liveQuote.source === 'disk_cache' ||
+                liveQuote.source === 'manual' ||
+                liveQuote.source === 'journal'
+              : false;
+            const quoteSource: PositionData['quoteSource'] = liveQuote
+              ? (liveQuote.source ?? 'yahoo')
+              : 'travail';
+
+            const resolvedDay = isStaleQuote
+              ? { dayChangeEur: 0, dayChangePct: 0 }
+              : resolveHoldingDailyMetrics(
+                  currentValue,
+                  liveQuote && shares > 0 ? liveQuote.change * shares : legacy.dayChange,
+                  liveQuote ? liveQuote.changePercent : legacy.dayChangePercent
+                );
+
+            const capitalGain = currentValue - initialCost;
+            const capitalGainPct = initialCost > 0 ? (capitalGain / initialCost) * 100 : 0;
+            const totalReturn = capitalGain + dividends;
+            const totalReturnPct = initialCost > 0 ? (totalReturn / initialCost) * 100 : 0;
+
+            return {
+              name,
+              ticker,
+              compte,
+              shares,
+              unitPrice,
+              currentValue,
+              initialCost,
+              pru,
+              dividends,
+              changeDayEur: resolvedDay.dayChangeEur,
+              changeDayPct: resolvedDay.dayChangePct,
+              capitalGain,
+              capitalGainPct,
+              totalReturn,
+              totalReturnPct,
+              weightPct: 0,
+              isActive: shares > 0,
+              quoteSource,
+              quoteAsOfIso: liveQuote?.asOfIso,
+              isStaleQuote,
+              raw: item,
+            };
+          })
+          .filter(
+            (pos) =>
+              pos.name &&
+              pos.name !== 'Inconnu' &&
+              !pos.name.startsWith(',') &&
+              !pos.name.includes('Chargement')
+          );
+
+        Object.entries(closedPositionsMap).forEach(([key, closedPos]) => {
+          if (
+            !foundTickerKeys.has(key) &&
+            !foundTickerKeys.has(closedPos.ticker.toUpperCase()) &&
+            !foundTickerKeys.has(closedPos.name.toLowerCase())
+          ) {
+            parsedPositions.push(closedPos);
+          }
+        });
+      }
 
       // Compute weight %
       const totalValuation = parsedPositions
@@ -369,12 +552,15 @@ export default function PortfolioPage({
 
   useEffect(() => {
     loadData();
-  }, [compteFilter, sheetName, syncVersion]);
+  }, [compteFilter, sheetName, syncVersion, dataSourceMode]);
 
   // Summary Metrics
   const summary = useMemo(() => {
     const activePositions = data.filter((p) => p.isActive);
+    const liveDailyPositions = activePositions.filter((p) => !p.isStaleQuote);
+    const staleActivePositions = activePositions.filter((p) => p.isStaleQuote);
     const totalValuation = activePositions.reduce((sum, p) => sum + p.currentValue, 0);
+    const liveDailyValuation = liveDailyPositions.reduce((sum, p) => sum + p.currentValue, 0);
     const totalInvested = activePositions.reduce((sum, p) => sum + p.initialCost, 0);
     const totalCapitalGain = totalValuation - totalInvested;
     const totalCapitalGainPct = totalInvested > 0 ? (totalCapitalGain / totalInvested) * 100 : 0;
@@ -383,10 +569,10 @@ export default function PortfolioPage({
     const totalReturn = totalCapitalGain + totalDividends;
     const totalReturnPct = totalInvested > 0 ? (totalReturn / totalInvested) * 100 : 0;
 
-    const dayChangeEur = activePositions.reduce((sum, p) => sum + p.changeDayEur, 0);
+    const dayChangeEur = liveDailyPositions.reduce((sum, p) => sum + p.changeDayEur, 0);
     const dayChangePct =
-      totalValuation > 0 && dayChangeEur !== 0
-        ? (dayChangeEur / (totalValuation - dayChangeEur)) * 100
+      liveDailyValuation > 0 && dayChangeEur !== 0
+        ? (dayChangeEur / (liveDailyValuation - dayChangeEur)) * 100
         : 0;
 
     const gainersCount = activePositions.filter((p) => p.capitalGain >= 0).length;
@@ -457,6 +643,7 @@ export default function PortfolioPage({
       dayChangePct,
       gainersCount,
       losersCount,
+      staleHoldings: staleActivePositions,
     };
   }, [data, accountTxRows, compteFilter, fiscalOverrides]);
 
@@ -664,7 +851,7 @@ export default function PortfolioPage({
         defaultBenchmark={cashPocketKey === 'CTO' ? 'MSCI_WORLD' : 'CAC40'}
         storageKey={`findash_daily_pulse_open_${compteFilter === 'Ordinaire' ? 'cto' : 'peapme'}_v1`}
         holdings={data
-          .filter((p) => p.isActive)
+          .filter((p) => p.isActive && !p.isStaleQuote)
           .map((p, idx) => ({
             id: p.ticker || `${p.name}-${idx}`,
             ticker: p.ticker,
@@ -676,6 +863,18 @@ export default function PortfolioPage({
             weightPct: p.weightPct,
           }))}
       />
+
+      {summary.staleHoldings.length > 0 && (
+        <div
+          role="status"
+          className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 flex flex-wrap items-center gap-2"
+        >
+          <span className="font-semibold text-amber-300">Variation jour indisponible</span>
+          <span className="text-amber-200/80">
+            pour {summary.staleHoldings.map((h) => h.name).join(', ')} (cours figé/manuel exclu de la moyenne pondérée).
+          </span>
+        </div>
+      )}
 
       {/* 2. Top Summary KPI Cards */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1182,6 +1381,16 @@ export default function PortfolioPage({
                       <td className="px-3 py-3.5 text-right">
                         <div className="font-medium text-white">{formatEUR(pos.unitPrice)}</div>
                         <div className="text-[10px] text-zinc-400">PRU: {formatEUR(pos.pru)}</div>
+                        {pos.quoteSource === 'disk_cache' && (
+                          <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            Cours figé au {formatQuoteDayMonth(pos.quoteAsOfIso)}
+                          </span>
+                        )}
+                        {(pos.quoteSource === 'manual' || pos.quoteSource === 'journal') && (
+                          <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            Cours manuel / journal
+                          </span>
+                        )}
                       </td>
 
                       {/* Total Invested */}
@@ -1196,13 +1405,21 @@ export default function PortfolioPage({
 
                       {/* Day Change */}
                       <td className="px-3 py-3.5 text-right">
-                        <div className={`font-semibold flex items-center justify-end gap-0.5 ${pos.changeDayEur >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {pos.changeDayEur >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                          {formatPct(pos.changeDayPct, { showSign: true })}
-                        </div>
-                        <div className="text-[10px] text-zinc-400">
-                          {formatEUR(pos.changeDayEur, { showSign: true })}
-                        </div>
+                        {pos.isStaleQuote ? (
+                          <span className="text-[11px] text-amber-300/90">
+                            Variation jour indisponible
+                          </span>
+                        ) : (
+                          <>
+                            <div className={`font-semibold flex items-center justify-end gap-0.5 ${pos.changeDayEur >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              {pos.changeDayEur >= 0 ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                              {formatPct(pos.changeDayPct, { showSign: true })}
+                            </div>
+                            <div className="text-[10px] text-zinc-400">
+                              {formatEUR(pos.changeDayEur, { showSign: true })}
+                            </div>
+                          </>
+                        )}
                       </td>
 
                       {/* Sparkline 7d */}
@@ -1261,9 +1478,15 @@ export default function PortfolioPage({
                     </td>
                     <td className="px-3 py-3.5 text-right">
                       <span className={summary.dayChangeEur >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                        {formatEUR(filteredPositions.reduce((acc, p) => acc + p.changeDayEur, 0), { showSign: true })}
+                        {formatEUR(
+                          filteredPositions
+                            .filter((p) => !p.isStaleQuote)
+                            .reduce((acc, p) => acc + p.changeDayEur, 0),
+                          { showSign: true }
+                        )}
                       </span>
                     </td>
+                    <td className="px-3 py-3.5 text-center text-zinc-600">—</td>
                     <td className="px-3 py-3.5 text-right">
                       <span className={summary.totalCapitalGain >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                         {formatEUR(filteredPositions.reduce((acc, p) => acc + p.capitalGain, 0), { showSign: true })}

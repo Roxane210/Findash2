@@ -1,13 +1,28 @@
 import {
   appendBackendSheetRows,
   clearSheetsCache,
-  getBackendSheetData,
+  getBackendBatchSheetsData,
   getServiceAccountStatus,
 } from './googleSheetsService';
-import { getAgentEcheancierPayload } from './agentPortfolioService';
+import {
+  buildAgentPriceSnapshot,
+  collectAgentQuoteSymbols,
+  getAgentEcheancierPayload,
+} from './agentPortfolioService';
+import { getMarketSummary, getStockQuotes, type StockQuote } from './marketService';
 import { sendWebhookNotification } from './notificationService';
 import { DEFAULT_APP_SETTINGS, getAppSettings } from './settingsStore';
-import { summarizePatrimoineRows } from '../src/services/patrimoineParser';
+import {
+  buildCanonicalSnapshotRows,
+  consolidatePatrimoinePortfolio,
+  type CanonicalSnapshotRow,
+  type PatrimoineConsolidationResult,
+  type PriceSnapshot,
+} from '../src/services/patrimoineConsolidationEngine';
+import type { EnvelopeFiscalOverridesMap } from '../src/services/financeAnalytics';
+import type { SheetRow } from '../src/services/financialParsers';
+import type { PeaCashPocketKey, PeaCashPocketsMap } from '../src/services/peaCashDomain';
+import type { DataSourceMode } from '../src/services/settingsClient';
 
 export interface SnapshotCronStatus {
   enabled: boolean;
@@ -31,16 +46,49 @@ const statusState: SnapshotCronStatus = {
   lastMessage: null,
 };
 
-function parseNum(val: unknown): number | null {
-  if (val === null || val === undefined) return null;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  const str = String(val)
-    .replace(/USD|EUR|GBP/gi, '')
-    .replace(/[\s\u00A0\u202F€$%]/g, '')
-    .replace(',', '.')
-    .trim();
-  if (!str || Number.isNaN(Number(str))) return null;
-  return Number(str);
+function round2(n: number): number {
+  const r = Math.round(n * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+export interface ComputeCronSnapshotParams {
+  readonly dataSourceMode?: DataSourceMode;
+  readonly peaCashPockets?: PeaCashPocketsMap | Partial<Record<PeaCashPocketKey, number>>;
+  readonly fiscalOverrides?: EnvelopeFiscalOverridesMap;
+  readonly priceSnapshot: PriceSnapshot;
+  readonly nowDate?: Date;
+  readonly sheets: {
+    readonly patrimoineRows?: ReadonlyArray<SheetRow>;
+    readonly travailPeaRows?: ReadonlyArray<SheetRow>;
+    readonly travailCtoPmeRows?: ReadonlyArray<SheetRow>;
+    readonly revolutRows?: ReadonlyArray<SheetRow>;
+    readonly cryptoRows?: ReadonlyArray<SheetRow>;
+    readonly crowdfundingRows?: ReadonlyArray<SheetRow>;
+    readonly actionsPeaRows?: ReadonlyArray<SheetRow>;
+    readonly actionsCtoPmeRows?: ReadonlyArray<SheetRow>;
+    readonly peaFranceRows?: ReadonlyArray<SheetRow>;
+    readonly peaCassioRows?: ReadonlyArray<SheetRow>;
+    readonly peaOrpheeRows?: ReadonlyArray<SheetRow>;
+  };
+}
+
+export interface CronSnapshotPayload {
+  readonly timestampStr: string;
+  readonly dateFr: string;
+  readonly dataSourceMode: DataSourceMode;
+  readonly netWorthEur: number;
+  readonly grossAssetsEur: number;
+  readonly totalDebtsEur: number;
+  readonly netOfTaxWorthEur: number;
+  readonly estimatedLatentTaxEur: number;
+  readonly availableEur: number;
+  readonly blockedEur: number;
+  readonly availableRatioPct: number;
+  readonly blockedRatioPct: number;
+  readonly historiqueRow: [string, number];
+  readonly historiqueTableauRows: Array<[string, string, number, boolean, string]>;
+  readonly canonicalRows: CanonicalSnapshotRow[];
+  readonly consolidated: PatrimoineConsolidationResult;
 }
 
 function getParisParts(date: Date = new Date()) {
@@ -157,6 +205,62 @@ export function getSnapshotCronStatus(): SnapshotCronStatus {
 }
 
 /**
+ * Prépare de façon pure et déterministe la charge utile complète d'un arrêté (Historique + Historique_Tableau).
+ * Réutilisable en dry-run par le Shadow Check et exécuté par `triggerAutoSnapshotNow`.
+ */
+export function computeCronSnapshotPayload(
+  params: ComputeCronSnapshotParams
+): CronSnapshotPayload {
+  const nowDate = params.nowDate ?? new Date();
+  const paris = getParisParts(nowDate);
+  const consolidated = consolidatePatrimoinePortfolio({
+    dataSourceMode: params.dataSourceMode ?? 'legacy_travail',
+    peaCashPockets: params.peaCashPockets,
+    fiscalOverrides: params.fiscalOverrides,
+    priceSnapshot: params.priceSnapshot,
+    nowDate,
+    sheets: params.sheets,
+  });
+
+  const canonicalRows = buildCanonicalSnapshotRows(consolidated);
+  const netWorthEur = round2(consolidated.household.netWorthBrutEur);
+  const grossAssetsEur = round2(consolidated.household.grossAssetsEur);
+  const totalDebtsEur = round2(consolidated.household.totalDebtsEur);
+  const netOfTaxWorthEur = round2(consolidated.household.netWorthFiscalEur);
+  const estimatedLatentTaxEur = round2(consolidated.household.estimatedLatentTaxEur);
+  const availableEur = round2(consolidated.household.availableEur);
+  const blockedEur = round2(consolidated.household.blockedEur);
+  const shareDenom = availableEur + blockedEur;
+  const availableRatioPct = shareDenom > 0 ? round2((availableEur / shareDenom) * 100) : 0;
+  const blockedRatioPct = shareDenom > 0 ? round2((blockedEur / shareDenom) * 100) : 0;
+
+  return {
+    timestampStr: paris.timestampStr,
+    dateFr: paris.dateFr,
+    dataSourceMode: consolidated.dataSourceMode,
+    netWorthEur,
+    grossAssetsEur,
+    totalDebtsEur,
+    netOfTaxWorthEur,
+    estimatedLatentTaxEur,
+    availableEur,
+    blockedEur,
+    availableRatioPct,
+    blockedRatioPct,
+    historiqueRow: [paris.timestampStr, netWorthEur],
+    historiqueTableauRows: canonicalRows.map((row) => [
+      paris.timestampStr,
+      row.name,
+      round2(row.value),
+      row.isBlocked,
+      row.type,
+    ]),
+    canonicalRows,
+    consolidated,
+  };
+}
+
+/**
  * Exécute un arrêté automatique complet vers Google Sheets (Historique + Historique_Tableau)
  * avec garde anti-doublon journalier et notification Webhook optionnelle.
  */
@@ -187,13 +291,32 @@ export async function triggerAutoSnapshotNow(options?: {
   isRunningJob = true;
   try {
     clearSheetsCache();
-    const paris = getParisParts();
+    const nowDate = new Date();
+    const paris = getParisParts(nowDate);
+    const appSettings = await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
 
-    const [patRes, peaRes, histRes] = await Promise.all([
-      getBackendSheetData('Patrimoine', true),
-      getBackendSheetData('Travail_PEA', true),
-      getBackendSheetData('Historique', true),
+    const sheetKeys = [
+      'Patrimoine',
+      'Historique',
+      'Travail_PEA',
+      'Travail_CTO_PEAPME',
+      'Revolut_action_data',
+      'Crypto',
+      'Crowdfunding',
+      'Actions PEA',
+      'Actions_CTO_PEA_PME',
+      'PEA_France',
+      'PEA_Cassio',
+      'PEA_Orphee',
+      'Cotations_GF',
+    ];
+
+    const [batchSheets, marketSummary] = await Promise.all([
+      getBackendBatchSheetsData(sheetKeys, true),
+      getMarketSummary().catch(() => null),
     ]);
+
+    const histRes = batchSheets['Historique'] || { data: [] };
 
     // Vérifier si un arrêté a déjà été enregistré aujourd'hui (sauf demande forcée)
     if (!options?.allowSameDayDuplicate && histRes.data.length > 0) {
@@ -211,43 +334,71 @@ export async function triggerAutoSnapshotNow(options?: {
       }
     }
 
-    let livePea = 0;
-    for (const r of peaRes.data) {
-      const shares = parseNum(r['Nombre Actions']);
-      const val = parseNum(r['Valeur Totale']);
-      if (shares && shares > 0 && val && val > 0) {
-        livePea += val;
-      }
-    }
+    const patrimoineRows = (batchSheets['Patrimoine'] || { data: [] }).data;
+    const travailPeaRows = (batchSheets['Travail_PEA'] || { data: [] }).data;
+    const travailCtoPmeRows = (batchSheets['Travail_CTO_PEAPME'] || { data: [] }).data;
+    const revolutRows = (batchSheets['Revolut_action_data'] || { data: [] }).data;
+    const cryptoRows = (batchSheets['Crypto'] || { data: [] }).data;
+    const crowdfundingRows = (batchSheets['Crowdfunding'] || { data: [] }).data;
+    const actionsPeaRows = (batchSheets['Actions PEA'] || { data: [] }).data;
+    const actionsCtoPmeRows = (batchSheets['Actions_CTO_PEA_PME'] || { data: [] }).data;
+    const peaFranceRows = (batchSheets['PEA_France'] || { data: [] }).data;
+    const peaCassioRows = (batchSheets['PEA_Cassio'] || { data: [] }).data;
+    const peaOrpheeRows = (batchSheets['PEA_Orphee'] || { data: [] }).data;
+    const cotationsGfRows = (batchSheets['Cotations_GF'] || { data: [] }).data;
 
-    const summary = summarizePatrimoineRows(patRes.data, {
-      livePeaValue: livePea > 0 ? livePea : null,
-      excludeChildren: true,
+    const quoteSymbols = collectAgentQuoteSymbols({
+      actionsPeaRows,
+      actionsCtoPmeRows,
+      peaFranceRows,
+      peaCassioRows,
+      peaOrpheeRows,
+      revolutRows,
+    });
+    const quotesMap =
+      quoteSymbols.length > 0
+        ? await getStockQuotes(quoteSymbols, {
+            quotePriority: appSettings.quotePriority,
+            cotationsGfRows,
+          }).catch(() => ({} as Record<string, StockQuote>))
+        : {};
+    const priceSnapshot = buildAgentPriceSnapshot(marketSummary, quotesMap, nowDate.toISOString());
+
+    const payload = computeCronSnapshotPayload({
+      dataSourceMode: appSettings.dataSourceMode,
+      peaCashPockets: appSettings.peaCashPockets,
+      fiscalOverrides: appSettings.fiscalOverrides,
+      priceSnapshot,
+      nowDate,
+      sheets: {
+        patrimoineRows,
+        travailPeaRows,
+        travailCtoPmeRows,
+        revolutRows,
+        cryptoRows,
+        crowdfundingRows,
+        actionsPeaRows,
+        actionsCtoPmeRows,
+        peaFranceRows,
+        peaCassioRows,
+        peaOrpheeRows,
+      },
     });
 
-    if (summary.netWorth <= 0 || summary.items.length === 0) {
+    if (payload.netWorthEur <= 0 || payload.historiqueTableauRows.length === 0) {
       throw new Error('Patrimoine calculé invalide ou vide, écriture annulée par sécurité.');
     }
 
-    const roundedNet = Math.round(summary.netWorth * 100) / 100;
-    await appendBackendSheetRows('Historique', [[paris.timestampStr, roundedNet]]);
-
-    const detailRows = summary.items.map((it) => [
-      paris.timestampStr,
-      it.name,
-      Math.round(it.value * 100) / 100,
-      it.isBlocked,
-      it.typeRaw || 'Autre',
-    ]);
+    await appendBackendSheetRows('Historique', [payload.historiqueRow]);
 
     const tableRes =
-      detailRows.length > 0
-        ? await appendBackendSheetRows('Historique_Tableau', detailRows)
+      payload.historiqueTableauRows.length > 0
+        ? await appendBackendSheetRows('Historique_Tableau', payload.historiqueTableauRows)
         : { updatedRows: 0 };
 
     clearSheetsCache();
 
-    const msg = `Arrêté ${options?.reason === 'cron' ? 'automatique' : 'serveur'} enregistré : ${roundedNet.toLocaleString('fr-FR')} € (${tableRes.updatedRows} lignes).`;
+    const msg = `Arrêté ${options?.reason === 'cron' ? 'automatique' : 'serveur'} enregistré : ${payload.netWorthEur.toLocaleString('fr-FR')} € (${tableRes.updatedRows} lignes).`;
     statusState.lastStatus = 'success';
     statusState.lastMessage = msg;
     statusState.lastRunAt = new Date().toISOString();
@@ -255,18 +406,17 @@ export async function triggerAutoSnapshotNow(options?: {
     // Notifications Webhook optionnelles
     await sendWebhookNotification({
       title: '📊 FinDash — Arrêté Patrimoine Enregistré',
-      message: `Nouvel arrêté sauvegardé dans Google Sheets (${paris.timestampStr}).`,
+      message: `Nouvel arrêté sauvegardé dans Google Sheets (${payload.timestampStr}).`,
       level: 'success',
       tags: ['chart_with_upwards_trend', 'white_check_mark'],
       fields: [
-        { name: 'Patrimoine Net', value: `${roundedNet.toLocaleString('fr-FR')} €` },
-        { name: 'Disponible / Bloqué', value: `${summary.availableRatioPct.toFixed(1)}% / ${summary.blockedRatioPct.toFixed(1)}%` },
+        { name: 'Patrimoine Net', value: `${payload.netWorthEur.toLocaleString('fr-FR')} €` },
+        { name: 'Disponible / Bloqué', value: `${payload.availableRatioPct.toFixed(1)}% / ${payload.blockedRatioPct.toFixed(1)}%` },
         { name: 'Lignes archivées', value: String(tableRes.updatedRows) },
       ],
     });
 
     const envWebhookRaw = String(process.env.WEBHOOK_OVERDUE_ALERT_ENABLED || '').trim().toLowerCase();
-    const appSettings = await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
     const overdueWebhookEnabled =
       appSettings.alertPreferences.webhookOverdueAlertEnabled || envWebhookRaw === 'true';
 
@@ -299,9 +449,9 @@ export async function triggerAutoSnapshotNow(options?: {
 
     return {
       executed: true,
-      netWorthEur: roundedNet,
+      netWorthEur: payload.netWorthEur,
       tableRowsAdded: tableRes.updatedRows,
-      timestamp: paris.timestampStr,
+      timestamp: payload.timestampStr,
       message: msg,
     };
   } catch (err: any) {

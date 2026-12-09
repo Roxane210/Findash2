@@ -1,6 +1,12 @@
 import { parseNumericString, parseFinancialDate, type SheetRow } from './financialParsers';
 import type { StockQuote } from './marketApi';
 import { calculateXIRR, CashflowEntry, classifyEquityAsset } from './financeAnalytics';
+import {
+  classifyJournalOperationType,
+  OPERATION_SORT_PRIORITY,
+  type JournalAnomaly,
+  type JournalOperationKind,
+} from './equitiesJournalEngine';
 
 export interface ReconstructedPosition {
   id: string;
@@ -33,7 +39,16 @@ export interface ReconstructedTransaction {
   timestamp: number;
   ticker: string;
   name: string;
-  type: 'Achat' | 'Vente' | 'Action gratuite' | 'Dividende';
+  type:
+    | 'Achat'
+    | 'Vente'
+    | 'Action gratuite'
+    | 'Dividende'
+    | 'Rompus'
+    | 'Solde initial'
+    | 'Split / Regroupement'
+    | 'Fusion sortie'
+    | 'Fusion entrée';
   quantity: number;
   unitPrice: number;
   fees: number;
@@ -55,6 +70,7 @@ export interface ReconstructedPEAPortfolio {
   dividendsTotal: number;
   feesTotal: number;
   xirrPct: number | null;
+  anomalies?: JournalAnomaly[];
   // Specific to PEA_France reconciliation with Patrimoine["PEA France"]
   patrimoineReportedTotal: number;
   estimatedCash: number;
@@ -113,11 +129,14 @@ export interface ChildParsedState {
   transactions: ReconstructedTransaction[];
   cashflows: CashflowEntry[];
   netExternalCashInvested: number;
+  anomalies: JournalAnomaly[];
 }
 
 export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | 'PEA_Orphee'): ChildParsedState {
   const ownerLabel = sheetName === 'PEA_Cassio' ? 'PEA Cassio' : 'PEA Orphée';
+  const envelope = sheetName === 'PEA_Cassio' ? 'PEA_CASSIO' : 'PEA_ORPHEE';
   const posMap = new Map<string, RawPosAcc>();
+  const anomalies: JournalAnomaly[] = [];
   const parsedTxs: Array<{
     rawIndex: number;
     dateObj: ReturnType<typeof parseFinancialDate>;
@@ -125,6 +144,7 @@ export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | '
     quoteSymbol: string;
     name: string;
     actionRaw: string;
+    kind: JournalOperationKind;
     qty: number;
     unitPrice: number;
     rawTotal: number | null;
@@ -143,7 +163,8 @@ export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | '
 
     const dateRaw = r['Date de la transaction'] ?? r['Date'] ?? r['DAte'] ?? '';
     const dateObj = parseFinancialDate(dateRaw);
-    const actionRaw = String(r['Action'] ?? r['Type'] ?? 'Achat').trim();
+    const actionRaw = String(r['Action'] ?? r['Type'] ?? '').trim();
+    const kind = classifyJournalOperationType(actionRaw);
 
     const qtyParsed = parseNumericString(r['Quantité'] ?? r['Transacted Units'] ?? 0);
     const qty = typeof qtyParsed === 'number' && !isNaN(qtyParsed) ? Math.abs(qtyParsed) : 0;
@@ -156,6 +177,21 @@ export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | '
 
     if (qty <= 0 && (rawTotal === null || Math.abs(rawTotal) === 0)) return;
 
+    if (kind === 'UNKNOWN') {
+      anomalies.push({
+        sheetName,
+        rowIndex: idx,
+        envelope,
+        ticker: canonicalId,
+        isoDate: dateObj.isoDate,
+        rawType: actionRaw,
+        severity: 'error',
+        code: 'UNKNOWN_OPERATION_TYPE',
+        message: `Type d'opération non reconnu (« ${actionRaw || '(vide)'} ») sur ${canonicalId} (${sheetName}, ligne ${idx + 1}) : ligne ignorée.`,
+      });
+      return;
+    }
+
     parsedTxs.push({
       rawIndex: idx,
       dateObj,
@@ -163,16 +199,23 @@ export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | '
       quoteSymbol,
       name: canonicalId === 'EPA:FDJU' ? 'FDJ United' : labelPart,
       actionRaw,
+      kind,
       qty,
       unitPrice,
       rawTotal,
     });
   });
 
-  parsedTxs.sort((a, b) => a.dateObj.timestamp - b.dateObj.timestamp || a.rawIndex - b.rawIndex);
+  parsedTxs.sort(
+    (a, b) =>
+      a.dateObj.timestamp - b.dateObj.timestamp ||
+      OPERATION_SORT_PRIORITY[a.kind] - OPERATION_SORT_PRIORITY[b.kind] ||
+      a.rawIndex - b.rawIndex
+  );
 
   const transactions: ReconstructedTransaction[] = [];
   const cashflows: CashflowEntry[] = [];
+  const pendingFusions = new Map<string, Array<{ rowIndex: number; ticker: string; costTransferred: number; matched: boolean }>>();
   let netBuys = 0;
 
   for (const tx of parsedTxs) {
@@ -199,85 +242,307 @@ export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | '
       acc.lastKnownPrice = tx.unitPrice;
     }
 
-    const actLower = tx.actionRaw.toLowerCase();
-    if (actLower.includes('div')) {
-      const divAmt = tx.rawTotal !== null ? Math.abs(tx.rawTotal) : tx.qty * tx.unitPrice;
-      acc.dividendsReceived += divAmt;
-      if (divAmt > 0) {
-        cashflows.push({ date: tx.dateObj.timestamp, amount: divAmt });
+    switch (tx.kind) {
+      case 'DIVIDENDE': {
+        const divAmt = tx.rawTotal !== null ? Math.abs(tx.rawTotal) : tx.qty * tx.unitPrice;
+        acc.dividendsReceived += divAmt;
+        if (divAmt > 0) {
+          cashflows.push({ date: tx.dateObj.timestamp, amount: divAmt });
+        }
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Dividende',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: 0,
+          totalAmount: divAmt,
+        });
+        break;
       }
-      transactions.push({
-        id: `${sheetName}-${tx.rawIndex}`,
-        dateFormatted: tx.dateObj.formatted,
-        isoDate: tx.dateObj.isoDate,
-        timestamp: tx.dateObj.timestamp,
-        ticker: tx.canonicalId,
-        name: acc.name,
-        type: 'Dividende',
-        quantity: tx.qty,
-        unitPrice: tx.unitPrice,
-        fees: 0,
-        totalAmount: divAmt,
-      });
-    } else if (actLower.includes('vente') || actLower.includes('sell')) {
-      const proceeds = tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0 ? Math.abs(tx.rawTotal) : tx.qty * tx.unitPrice;
-      const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
-      const soldShares = Math.min(tx.qty, acc.shares);
-      const costBasisRemoved = soldShares * pruBefore;
-      const realized = proceeds - costBasisRemoved;
 
-      acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
-      acc.totalCost = Math.max(0, acc.shares * pruBefore);
-      acc.realizedGain += realized;
+      case 'VENTE': {
+        if (tx.qty > acc.shares + 1e-6) {
+          anomalies.push({
+            sheetName,
+            rowIndex: tx.rawIndex,
+            envelope,
+            ticker: tx.canonicalId,
+            isoDate: tx.dateObj.isoDate,
+            rawType: tx.actionRaw,
+            severity: 'error',
+            code: 'NEGATIVE_STOCK',
+            message: `Stock négatif sur ${tx.canonicalId} (${sheetName}, ligne ${tx.rawIndex + 1}).`,
+          });
+        }
+        const proceeds =
+          tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
+            ? Math.abs(tx.rawTotal)
+            : tx.qty * tx.unitPrice;
+        const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
+        const soldShares = Math.min(tx.qty, acc.shares);
+        const costBasisRemoved = soldShares * pruBefore;
+        const realized = proceeds - costBasisRemoved;
 
-      if (proceeds > 0) {
-        cashflows.push({ date: tx.dateObj.timestamp, amount: proceeds });
+        acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
+        acc.totalCost = Math.max(0, acc.shares * pruBefore);
+        acc.realizedGain += realized;
+
+        if (proceeds > 0) {
+          cashflows.push({ date: tx.dateObj.timestamp, amount: proceeds });
+        }
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Vente',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice || (tx.qty > 0 ? proceeds / tx.qty : 0),
+          fees: 0,
+          totalAmount: proceeds,
+        });
+        break;
       }
-      transactions.push({
-        id: `${sheetName}-${tx.rawIndex}`,
-        dateFormatted: tx.dateObj.formatted,
-        isoDate: tx.dateObj.isoDate,
-        timestamp: tx.dateObj.timestamp,
-        ticker: tx.canonicalId,
-        name: acc.name,
-        type: 'Vente',
-        quantity: tx.qty,
-        unitPrice: tx.unitPrice || (tx.qty > 0 ? proceeds / tx.qty : 0),
-        fees: 0,
-        totalAmount: proceeds,
-      });
-    } else {
-      const isFreeBonusShare =
-        tx.qty > 0 && tx.unitPrice === 0 && (tx.rawTotal === null || Math.abs(tx.rawTotal) === 0);
-      const costAdded = isFreeBonusShare
-        ? 0
-        : tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
-        ? Math.abs(tx.rawTotal)
-        : tx.qty * tx.unitPrice;
 
-      acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
-      acc.totalCost += costAdded;
-      if (isFreeBonusShare) {
+      case 'SOLDE_INITIAL': {
+        const costAdded =
+          tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
+            ? Math.abs(tx.rawTotal)
+            : tx.qty * tx.unitPrice;
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.totalCost += costAdded;
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Solde initial',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice || (tx.qty > 0 ? costAdded / tx.qty : 0),
+          fees: 0,
+          totalAmount: costAdded,
+        });
+        break;
+      }
+
+      case 'OST_GRATUIT': {
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
         acc.bonusShares += tx.qty;
-      }
-      if (costAdded > 0) {
-        netBuys += costAdded;
-        cashflows.push({ date: tx.dateObj.timestamp, amount: -costAdded });
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Action gratuite',
+          quantity: tx.qty,
+          unitPrice: 0,
+          fees: 0,
+          totalAmount: 0,
+        });
+        break;
       }
 
-      transactions.push({
-        id: `${sheetName}-${tx.rawIndex}`,
-        dateFormatted: tx.dateObj.formatted,
-        isoDate: tx.dateObj.isoDate,
-        timestamp: tx.dateObj.timestamp,
-        ticker: tx.canonicalId,
-        name: acc.name,
-        type: isFreeBonusShare ? 'Action gratuite' : 'Achat',
-        quantity: tx.qty,
-        unitPrice: isFreeBonusShare ? 0 : tx.unitPrice || (tx.qty > 0 ? costAdded / tx.qty : 0),
-        fees: 0,
-        totalAmount: costAdded,
-      });
+      case 'SPLIT': {
+        if (tx.qty <= 0) {
+          anomalies.push({
+            sheetName,
+            rowIndex: tx.rawIndex,
+            envelope,
+            ticker: tx.canonicalId,
+            isoDate: tx.dateObj.isoDate,
+            rawType: tx.actionRaw,
+            severity: 'error',
+            code: 'INVALID_SPLIT_RATIO',
+            message: `Ratio SPLIT invalide sur ${tx.canonicalId} (${sheetName}, ligne ${tx.rawIndex + 1}).`,
+          });
+          break;
+        }
+        acc.shares = Math.round(acc.shares * tx.qty * 100000) / 100000;
+        acc.bonusShares = Math.round(acc.bonusShares * tx.qty * 100000) / 100000;
+        if (acc.lastKnownPrice > 0) {
+          acc.lastKnownPrice = acc.lastKnownPrice / tx.qty;
+        }
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Split / Regroupement',
+          quantity: tx.qty,
+          unitPrice: 0,
+          fees: 0,
+          totalAmount: 0,
+        });
+        break;
+      }
+
+      case 'FUSION_SORTIE': {
+        const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
+        const soldShares = Math.min(tx.qty, acc.shares);
+        const costTransferred = soldShares * pruBefore;
+        acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
+        acc.totalCost = acc.shares > 0 ? Math.max(0, acc.totalCost - costTransferred) : 0;
+        const list = pendingFusions.get(tx.dateObj.isoDate) ?? [];
+        list.push({ rowIndex: tx.rawIndex, ticker: tx.canonicalId, costTransferred, matched: false });
+        pendingFusions.set(tx.dateObj.isoDate, list);
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Fusion sortie',
+          quantity: tx.qty,
+          unitPrice: pruBefore,
+          fees: 0,
+          totalAmount: costTransferred,
+        });
+        break;
+      }
+
+      case 'FUSION_ENTREE': {
+        const list = pendingFusions.get(tx.dateObj.isoDate) ?? [];
+        const match = list.find((item) => !item.matched);
+        let costAdded = 0;
+        if (match) {
+          match.matched = true;
+          costAdded =
+            tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
+              ? Math.abs(tx.rawTotal)
+              : match.costTransferred;
+        } else {
+          costAdded = tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0 ? Math.abs(tx.rawTotal) : 0;
+          anomalies.push({
+            sheetName,
+            rowIndex: tx.rawIndex,
+            envelope,
+            ticker: tx.canonicalId,
+            isoDate: tx.dateObj.isoDate,
+            rawType: tx.actionRaw,
+            severity: 'error',
+            code: 'ORPHAN_FUSION_ENTREE',
+            message: `FUSION_ENTREE orpheline sur ${tx.canonicalId} (${sheetName}, ${tx.dateObj.formatted}).`,
+          });
+        }
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.totalCost += costAdded;
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Fusion entrée',
+          quantity: tx.qty,
+          unitPrice: tx.qty > 0 ? costAdded / tx.qty : 0,
+          fees: 0,
+          totalAmount: costAdded,
+        });
+        break;
+      }
+
+      case 'ROMPUS': {
+        const proceeds =
+          tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
+            ? Math.abs(tx.rawTotal)
+            : tx.qty > 0
+              ? tx.qty * tx.unitPrice
+              : tx.unitPrice;
+        if (tx.qty <= 0) {
+          acc.realizedGain += proceeds;
+        } else {
+          const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
+          const soldShares = Math.min(tx.qty, acc.shares);
+          acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
+          acc.totalCost = acc.shares > 0 ? Math.max(0, acc.shares * pruBefore) : 0;
+          acc.realizedGain += proceeds - soldShares * pruBefore;
+        }
+        if (proceeds > 0) {
+          cashflows.push({ date: tx.dateObj.timestamp, amount: proceeds });
+        }
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Rompus',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: 0,
+          totalAmount: proceeds,
+        });
+        break;
+      }
+
+      case 'ACHAT': {
+        const isFreeBonusShare =
+          tx.qty > 0 && tx.unitPrice === 0 && (tx.rawTotal === null || Math.abs(tx.rawTotal) === 0);
+        const costAdded = isFreeBonusShare
+          ? 0
+          : tx.rawTotal !== null && Math.abs(tx.rawTotal) > 0
+            ? Math.abs(tx.rawTotal)
+            : tx.qty * tx.unitPrice;
+
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.totalCost += costAdded;
+        if (isFreeBonusShare) {
+          acc.bonusShares += tx.qty;
+        }
+        if (costAdded > 0) {
+          netBuys += costAdded;
+          cashflows.push({ date: tx.dateObj.timestamp, amount: -costAdded });
+        }
+
+        transactions.push({
+          id: `${sheetName}-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: isFreeBonusShare ? 'Action gratuite' : 'Achat',
+          quantity: tx.qty,
+          unitPrice: isFreeBonusShare ? 0 : tx.unitPrice || (tx.qty > 0 ? costAdded / tx.qty : 0),
+          fees: 0,
+          totalAmount: costAdded,
+        });
+        break;
+      }
+    }
+  }
+
+  for (const [isoDate, list] of pendingFusions.entries()) {
+    for (const exit of list) {
+      if (!exit.matched) {
+        anomalies.push({
+          sheetName,
+          rowIndex: exit.rowIndex,
+          envelope,
+          ticker: exit.ticker,
+          isoDate,
+          rawType: 'FUSION_SORTIE',
+          severity: 'error',
+          code: 'ORPHAN_FUSION_SORTIE',
+          message: `FUSION_SORTIE orpheline sur ${exit.ticker} (${sheetName}, ${isoDate}).`,
+        });
+      }
     }
   }
 
@@ -288,6 +553,7 @@ export function parseChildPeaState(rows: SheetRow[], sheetName: 'PEA_Cassio' | '
     transactions,
     cashflows,
     netExternalCashInvested: Math.max(0, netBuys),
+    anomalies,
   };
 }
 
@@ -296,10 +562,12 @@ export interface PeaFranceParsedState {
   transactions: ReconstructedTransaction[];
   cashflows: CashflowEntry[];
   netExternalCashInvested: number;
+  anomalies: JournalAnomaly[];
 }
 
 export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
   const posMap = new Map<string, RawPosAcc>();
+  const anomalies: JournalAnomaly[] = [];
   const parsedTxs: Array<{
     rawIndex: number;
     dateObj: ReturnType<typeof parseFinancialDate>;
@@ -307,6 +575,7 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     quoteSymbol: string;
     name: string;
     typeRaw: string;
+    kind: JournalOperationKind;
     qty: number;
     unitPrice: number;
     fees: number;
@@ -326,7 +595,7 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
 
     const rawName = String(r['Nom'] ?? r['Nom '] ?? r['Société'] ?? rawTicker).trim();
     const dateObj = parseFinancialDate(r['Date'] ?? r['DAte'] ?? '');
-    const typeRaw = String(r['Type'] ?? r['Action'] ?? 'Buy').trim();
+    const typeRaw = String(r['Type'] ?? r['Action'] ?? '').trim();
 
     const unitsVal = parseNumericString(r['Transacted Units'] ?? r['Quantité'] ?? r['Nombre'] ?? 0);
     const qty = typeof unitsVal === 'number' && !isNaN(unitsVal) ? Math.abs(unitsVal) : 0;
@@ -346,7 +615,28 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     const totCostVal = parseNumericString(r['Total Cost'] ?? r['Coût Total']);
     const totalCostCol = typeof totCostVal === 'number' && !isNaN(totCostVal) ? Math.abs(totCostVal) : null;
 
-    if (qty <= 0 && totalDividende <= 0 && (!totalCostCol || totalCostCol <= 0)) return;
+    if (qty <= 0 && totalDividende <= 0 && (!totalCostCol || totalCostCol <= 0) && (!totalTransacted || Math.abs(totalTransacted) === 0)) {
+      return;
+    }
+
+    let kind = classifyJournalOperationType(typeRaw);
+    if (kind === 'UNKNOWN' && !typeRaw && totalDividende > 0 && qty === 0) {
+      kind = 'DIVIDENDE';
+    }
+    if (kind === 'UNKNOWN') {
+      anomalies.push({
+        sheetName: 'PEA_France',
+        rowIndex: idx,
+        envelope: 'PEA_FRANCE',
+        ticker: canonicalId,
+        isoDate: dateObj.isoDate,
+        rawType: typeRaw,
+        severity: 'error',
+        code: 'UNKNOWN_OPERATION_TYPE',
+        message: `Type d'opération non reconnu (« ${typeRaw || '(vide)'} ») sur ${canonicalId} (PEA_France, ligne ${idx + 1}) : ligne ignorée.`,
+      });
+      return;
+    }
 
     parsedTxs.push({
       rawIndex: idx,
@@ -355,6 +645,7 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
       quoteSymbol,
       name: canonicalId === 'EPA:FDJU' ? 'FDJ United' : rawName,
       typeRaw,
+      kind,
       qty,
       unitPrice,
       fees,
@@ -364,10 +655,16 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     });
   });
 
-  parsedTxs.sort((a, b) => a.dateObj.timestamp - b.dateObj.timestamp || a.rawIndex - b.rawIndex);
+  parsedTxs.sort(
+    (a, b) =>
+      a.dateObj.timestamp - b.dateObj.timestamp ||
+      OPERATION_SORT_PRIORITY[a.kind] - OPERATION_SORT_PRIORITY[b.kind] ||
+      a.rawIndex - b.rawIndex
+  );
 
   const transactions: ReconstructedTransaction[] = [];
   const cashflows: CashflowEntry[] = [];
+  const pendingFusions = new Map<string, Array<{ rowIndex: number; ticker: string; costTransferred: number; matched: boolean }>>();
   let netBuys = 0;
 
   for (const tx of parsedTxs) {
@@ -393,96 +690,326 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     if (tx.unitPrice > 0) acc.lastKnownPrice = tx.unitPrice;
     acc.feesPaid += tx.fees;
 
-    const tLower = tx.typeRaw.toLowerCase();
-    if (tLower.includes('div') || (tx.totalDividende > 0 && tx.qty === 0)) {
-      const divAmt = tx.totalDividende > 0 ? tx.totalDividende : Math.abs(tx.totalTransacted || 0);
-      acc.dividendsReceived += divAmt;
-      if (divAmt > 0) {
-        cashflows.push({ date: tx.dateObj.timestamp, amount: divAmt });
-      }
-      transactions.push({
-        id: `PEA_France-${tx.rawIndex}`,
-        dateFormatted: tx.dateObj.formatted,
-        isoDate: tx.dateObj.isoDate,
-        timestamp: tx.dateObj.timestamp,
-        ticker: tx.canonicalId,
-        name: acc.name,
-        type: 'Dividende',
-        quantity: tx.qty,
-        unitPrice: tx.unitPrice,
-        fees: tx.fees,
-        totalAmount: divAmt,
-      });
-    } else if (tLower.includes('sell') || tLower.includes('vente')) {
-      const proceeds =
-        tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
-          ? Math.abs(tx.totalTransacted)
-          : tx.qty * tx.unitPrice - tx.fees;
-      const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
-      const soldShares = Math.min(tx.qty, acc.shares);
-      const realized = proceeds - soldShares * pruBefore;
-
-      acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
-      acc.totalCost = Math.max(0, acc.shares * pruBefore);
-      acc.realizedGain += realized;
-
-      if (proceeds > 0) {
-        cashflows.push({ date: tx.dateObj.timestamp, amount: proceeds });
-      }
-      transactions.push({
-        id: `PEA_France-${tx.rawIndex}`,
-        dateFormatted: tx.dateObj.formatted,
-        isoDate: tx.dateObj.isoDate,
-        timestamp: tx.dateObj.timestamp,
-        ticker: tx.canonicalId,
-        name: acc.name,
-        type: 'Vente',
-        quantity: tx.qty,
-        unitPrice: tx.unitPrice,
-        fees: tx.fees,
-        totalAmount: proceeds,
-      });
-    } else {
-      const isFreeBonus =
-        tx.qty > 0 &&
-        tx.unitPrice === 0 &&
-        (!tx.totalCostCol || tx.totalCostCol === 0) &&
-        (!tx.totalTransacted || Math.abs(tx.totalTransacted) === 0);
-
-      const costAdded = isFreeBonus
-        ? 0
-        : tx.totalCostCol && tx.totalCostCol > 0
-        ? tx.totalCostCol
-        : tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
-        ? Math.abs(tx.totalTransacted)
-        : tx.qty * tx.unitPrice + tx.fees;
-
-      acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
-      acc.totalCost += costAdded;
-      if (isFreeBonus) acc.bonusShares += tx.qty;
-
-      if (tx.totalDividende > 0) {
-        acc.dividendsReceived += tx.totalDividende;
-        cashflows.push({ date: tx.dateObj.timestamp, amount: tx.totalDividende });
-      }
-      if (costAdded > 0) {
-        netBuys += costAdded;
-        cashflows.push({ date: tx.dateObj.timestamp, amount: -costAdded });
+    switch (tx.kind) {
+      case 'DIVIDENDE': {
+        const divAmt = tx.totalDividende > 0 ? tx.totalDividende : Math.abs(tx.totalTransacted || 0);
+        acc.dividendsReceived += divAmt;
+        if (divAmt > 0) {
+          cashflows.push({ date: tx.dateObj.timestamp, amount: divAmt });
+        }
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Dividende',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: tx.fees,
+          totalAmount: divAmt,
+        });
+        break;
       }
 
-      transactions.push({
-        id: `PEA_France-${tx.rawIndex}`,
-        dateFormatted: tx.dateObj.formatted,
-        isoDate: tx.dateObj.isoDate,
-        timestamp: tx.dateObj.timestamp,
-        ticker: tx.canonicalId,
-        name: acc.name,
-        type: isFreeBonus ? 'Action gratuite' : 'Achat',
-        quantity: tx.qty,
-        unitPrice: tx.unitPrice,
-        fees: tx.fees,
-        totalAmount: costAdded,
-      });
+      case 'VENTE': {
+        if (tx.qty > acc.shares + 1e-6) {
+          anomalies.push({
+            sheetName: 'PEA_France',
+            rowIndex: tx.rawIndex,
+            envelope: 'PEA_FRANCE',
+            ticker: tx.canonicalId,
+            isoDate: tx.dateObj.isoDate,
+            rawType: tx.typeRaw,
+            severity: 'error',
+            code: 'NEGATIVE_STOCK',
+            message: `Stock négatif sur ${tx.canonicalId} (PEA_France, ligne ${tx.rawIndex + 1}).`,
+          });
+        }
+        const proceeds =
+          tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
+            ? Math.abs(tx.totalTransacted)
+            : tx.qty * tx.unitPrice - tx.fees;
+        const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
+        const soldShares = Math.min(tx.qty, acc.shares);
+        const realized = proceeds - soldShares * pruBefore;
+
+        acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
+        acc.totalCost = Math.max(0, acc.shares * pruBefore);
+        acc.realizedGain += realized;
+
+        if (proceeds > 0) {
+          cashflows.push({ date: tx.dateObj.timestamp, amount: proceeds });
+        }
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Vente',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: tx.fees,
+          totalAmount: proceeds,
+        });
+        break;
+      }
+
+      case 'SOLDE_INITIAL': {
+        const costAdded =
+          tx.totalCostCol && tx.totalCostCol > 0
+            ? tx.totalCostCol
+            : tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
+              ? Math.abs(tx.totalTransacted)
+              : tx.qty * tx.unitPrice;
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.totalCost += costAdded;
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Solde initial',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: tx.fees,
+          totalAmount: costAdded,
+        });
+        break;
+      }
+
+      case 'OST_GRATUIT': {
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.bonusShares += tx.qty;
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Action gratuite',
+          quantity: tx.qty,
+          unitPrice: 0,
+          fees: 0,
+          totalAmount: 0,
+        });
+        break;
+      }
+
+      case 'SPLIT': {
+        if (tx.qty <= 0) {
+          anomalies.push({
+            sheetName: 'PEA_France',
+            rowIndex: tx.rawIndex,
+            envelope: 'PEA_FRANCE',
+            ticker: tx.canonicalId,
+            isoDate: tx.dateObj.isoDate,
+            rawType: tx.typeRaw,
+            severity: 'error',
+            code: 'INVALID_SPLIT_RATIO',
+            message: `Ratio SPLIT invalide sur ${tx.canonicalId} (PEA_France, ligne ${tx.rawIndex + 1}).`,
+          });
+          break;
+        }
+        acc.shares = Math.round(acc.shares * tx.qty * 100000) / 100000;
+        acc.bonusShares = Math.round(acc.bonusShares * tx.qty * 100000) / 100000;
+        if (acc.lastKnownPrice > 0) {
+          acc.lastKnownPrice = acc.lastKnownPrice / tx.qty;
+        }
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Split / Regroupement',
+          quantity: tx.qty,
+          unitPrice: 0,
+          fees: 0,
+          totalAmount: 0,
+        });
+        break;
+      }
+
+      case 'FUSION_SORTIE': {
+        const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
+        const soldShares = Math.min(tx.qty, acc.shares);
+        const costTransferred = soldShares * pruBefore;
+        acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
+        acc.totalCost = acc.shares > 0 ? Math.max(0, acc.totalCost - costTransferred) : 0;
+        const list = pendingFusions.get(tx.dateObj.isoDate) ?? [];
+        list.push({ rowIndex: tx.rawIndex, ticker: tx.canonicalId, costTransferred, matched: false });
+        pendingFusions.set(tx.dateObj.isoDate, list);
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Fusion sortie',
+          quantity: tx.qty,
+          unitPrice: pruBefore,
+          fees: 0,
+          totalAmount: costTransferred,
+        });
+        break;
+      }
+
+      case 'FUSION_ENTREE': {
+        const list = pendingFusions.get(tx.dateObj.isoDate) ?? [];
+        const match = list.find((item) => !item.matched);
+        let costAdded = 0;
+        if (match) {
+          match.matched = true;
+          costAdded =
+            tx.totalCostCol && tx.totalCostCol > 0
+              ? tx.totalCostCol
+              : tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
+                ? Math.abs(tx.totalTransacted)
+                : match.costTransferred;
+        } else {
+          costAdded =
+            tx.totalCostCol && tx.totalCostCol > 0
+              ? tx.totalCostCol
+              : tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
+                ? Math.abs(tx.totalTransacted)
+                : 0;
+          anomalies.push({
+            sheetName: 'PEA_France',
+            rowIndex: tx.rawIndex,
+            envelope: 'PEA_FRANCE',
+            ticker: tx.canonicalId,
+            isoDate: tx.dateObj.isoDate,
+            rawType: tx.typeRaw,
+            severity: 'error',
+            code: 'ORPHAN_FUSION_ENTREE',
+            message: `FUSION_ENTREE orpheline sur ${tx.canonicalId} (PEA_France, ${tx.dateObj.formatted}).`,
+          });
+        }
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.totalCost += costAdded;
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Fusion entrée',
+          quantity: tx.qty,
+          unitPrice: tx.qty > 0 ? costAdded / tx.qty : 0,
+          fees: 0,
+          totalAmount: costAdded,
+        });
+        break;
+      }
+
+      case 'ROMPUS': {
+        const proceeds =
+          tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
+            ? Math.abs(tx.totalTransacted)
+            : tx.totalCostCol && tx.totalCostCol > 0
+              ? tx.totalCostCol
+              : tx.qty > 0
+                ? tx.qty * tx.unitPrice
+                : tx.unitPrice;
+        if (tx.qty <= 0) {
+          acc.realizedGain += proceeds;
+        } else {
+          const pruBefore = acc.shares > 0 ? acc.totalCost / acc.shares : 0;
+          const soldShares = Math.min(tx.qty, acc.shares);
+          acc.shares = Math.max(0, Math.round((acc.shares - tx.qty) * 100000) / 100000);
+          acc.totalCost = acc.shares > 0 ? Math.max(0, acc.totalCost - soldShares * pruBefore) : 0;
+          acc.realizedGain += proceeds - soldShares * pruBefore;
+        }
+        if (proceeds > 0) {
+          cashflows.push({ date: tx.dateObj.timestamp, amount: proceeds });
+        }
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: 'Rompus',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: tx.fees,
+          totalAmount: proceeds,
+        });
+        break;
+      }
+
+      case 'ACHAT': {
+        const isFreeBonus =
+          tx.qty > 0 &&
+          tx.unitPrice === 0 &&
+          (!tx.totalCostCol || tx.totalCostCol === 0) &&
+          (!tx.totalTransacted || Math.abs(tx.totalTransacted) === 0);
+
+        const costAdded = isFreeBonus
+          ? 0
+          : tx.totalCostCol && tx.totalCostCol > 0
+            ? tx.totalCostCol
+            : tx.totalTransacted !== null && Math.abs(tx.totalTransacted) > 0
+              ? Math.abs(tx.totalTransacted)
+              : tx.qty * tx.unitPrice + tx.fees;
+
+        acc.shares = Math.round((acc.shares + tx.qty) * 100000) / 100000;
+        acc.totalCost += costAdded;
+        if (isFreeBonus) acc.bonusShares += tx.qty;
+
+        if (tx.totalDividende > 0) {
+          acc.dividendsReceived += tx.totalDividende;
+          cashflows.push({ date: tx.dateObj.timestamp, amount: tx.totalDividende });
+        }
+        if (costAdded > 0) {
+          netBuys += costAdded;
+          cashflows.push({ date: tx.dateObj.timestamp, amount: -costAdded });
+        }
+
+        transactions.push({
+          id: `PEA_France-${tx.rawIndex}`,
+          dateFormatted: tx.dateObj.formatted,
+          isoDate: tx.dateObj.isoDate,
+          timestamp: tx.dateObj.timestamp,
+          ticker: tx.canonicalId,
+          name: acc.name,
+          type: isFreeBonus ? 'Action gratuite' : 'Achat',
+          quantity: tx.qty,
+          unitPrice: tx.unitPrice,
+          fees: tx.fees,
+          totalAmount: costAdded,
+        });
+        break;
+      }
+    }
+  }
+
+  for (const [isoDate, list] of pendingFusions.entries()) {
+    for (const exit of list) {
+      if (!exit.matched) {
+        anomalies.push({
+          sheetName: 'PEA_France',
+          rowIndex: exit.rowIndex,
+          envelope: 'PEA_FRANCE',
+          ticker: exit.ticker,
+          isoDate,
+          rawType: 'FUSION_SORTIE',
+          severity: 'error',
+          code: 'ORPHAN_FUSION_SORTIE',
+          message: `FUSION_SORTIE orpheline sur ${exit.ticker} (PEA_France, ${isoDate}).`,
+        });
+      }
     }
   }
 
@@ -491,6 +1018,7 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     transactions,
     cashflows,
     netExternalCashInvested: Math.max(0, netBuys),
+    anomalies,
   };
 }
 
@@ -502,7 +1030,8 @@ export function buildPortfolioSnapshotSync(
   cashflows: CashflowEntry[],
   patrimoineReportedTotal: number,
   netExternalCashInvested: number,
-  liveQuotes: Record<string, StockQuote>
+  liveQuotes: Record<string, StockQuote>,
+  anomalies: JournalAnomaly[] = []
 ): ReconstructedPEAPortfolio {
   const activePositions: ReconstructedPosition[] = [];
   const closedPositions: ReconstructedPosition[] = [];
@@ -622,6 +1151,7 @@ export function buildPortfolioSnapshotSync(
     dividendsTotal,
     feesTotal,
     xirrPct,
+    anomalies,
     patrimoineReportedTotal,
     estimatedCash,
     accountTotalValue,
@@ -646,7 +1176,8 @@ export function reconstructChildPeaFromRows(
     parsed.cashflows,
     0,
     parsed.netExternalCashInvested,
-    quotesMap
+    quotesMap,
+    parsed.anomalies
   );
 }
 
@@ -668,6 +1199,7 @@ export function reconstructPeaFranceFromRows(
     parsed.cashflows,
     patrimoineReportedTotal,
     parsed.netExternalCashInvested,
-    quotesMap
+    quotesMap,
+    parsed.anomalies
   );
 }
