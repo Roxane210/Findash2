@@ -42,11 +42,18 @@ export function normalizePatrimoineRowKey(rawName: string): string {
 }
 
 /**
- * Égalité stricte (jamais `.includes()`) sur la liste fermée des doublons `Patrimoine`.
+ * Égalité stricte (jamais `.includes()`) sur la liste fermée des doublons `Patrimoine`,
+ * plus les libellés qualifiés de `PEA France` (ex. `PEA France (Bourso)`).
  */
 export function isPatrimoineDuplicateName(rawName: string): boolean {
   const key = normalizePatrimoineRowKey(rawName);
-  return key.length > 0 && PATRIMOINE_DUPLICATE_SET.has(key);
+  if (key.length === 0) return false;
+  if (PATRIMOINE_DUPLICATE_SET.has(key)) return true;
+  return (
+    key.startsWith('pea france ') ||
+    key.startsWith('pea_france ') ||
+    key.startsWith('pea france(')
+  );
 }
 
 export interface ParsedPatrimoineRow {

@@ -196,6 +196,9 @@ describe('Lot 2 Jalon 4 — patrimoineConsolidationEngine, Crypto unifié & Cont
     assert.equal(isPatrimoineDuplicateName('PEA'), true);
     assert.equal(isPatrimoineDuplicateName('PEA France'), true);
     assert.equal(isPatrimoineDuplicateName('PEA_France'), true);
+    assert.equal(isPatrimoineDuplicateName('PEA France (Bourso)'), true);
+    assert.equal(isPatrimoineDuplicateName('PEA France(Bourso)'), true);
+    assert.equal(isPatrimoineDuplicateName('PEA_France Bourso'), true);
     assert.equal(isPatrimoineDuplicateName('Compte Ordi Bourso'), true);
     assert.equal(isPatrimoineDuplicateName('Revolut Robo'), false);
     assert.equal(isPatrimoineDuplicateName('Compte courant Bourso'), false);
@@ -204,19 +207,81 @@ describe('Lot 2 Jalon 4 — patrimoineConsolidationEngine, Crypto unifié & Cont
     const summary = summarizePatrimoineRows(
       [
         { Nom: 'Revolut', Type: 'Actions', Valeur: '1000', Bloqué: 'FALSE' },
+        { Nom: 'PEA France (Bourso)', Type: 'Actions', Valeur: '16093,37', Bloqué: 'TRUE' },
         { Nom: 'Revolut Robo', Type: 'Épargne', Valeur: '4850', Bloqué: 'FALSE' },
+        { Nom: 'Compte courant Bourso', Type: 'Cash', Valeur: '7240', Bloqué: 'FALSE' },
         { Nom: 'Prêt Travaux', Type: 'Crédit', Valeur: '8000', Bloqué: 'FALSE' },
       ],
       { neutralizeDuplicates: true }
     );
-    assert.equal(summary.neutralizedDuplicates.length, 1);
-    assert.equal(summary.neutralizedDuplicates[0].name, 'Revolut');
+    assert.equal(summary.neutralizedDuplicates.length, 2);
+    assert.deepEqual(
+      summary.neutralizedDuplicates.map((d) => d.name),
+      ['Revolut', 'PEA France (Bourso)']
+    );
     assert.deepEqual(
       summary.items.map((i) => i.name),
-      ['Revolut Robo', 'Prêt Travaux']
+      ['Revolut Robo', 'Compte courant Bourso', 'Prêt Travaux']
     );
-    assert.equal(summary.items[1].canonicalType, 'Passif / Dette');
-    assert.equal(summary.items[1].value, -8000);
+    assert.equal(summary.items[2].canonicalType, 'Passif / Dette');
+    assert.equal(summary.items[2].value, -8000);
+
+    // Vérification bout-en-bout en mode journal_first : écart <= 0,02 € avec PEA France (Bourso)
+    const qualifiedPriceSnapshot: PriceSnapshot = {
+      capturedAtIso: '2026-12-09T10:30:00.000Z',
+      eurUsdRate: 1.1,
+      quotes: {
+        'EPA:VIE': makeQuote('EPA:VIE', 30, 'Veolia'),
+      },
+      crypto: {},
+    };
+    const qualifiedSheets = {
+      peaFranceRows: [
+        { Date: '01/01/2025', Type: 'Buy', Ticker: 'EPA:VIE', Nom: 'Veolia', 'Transacted Units': '10', 'Cost per Unit': '28', 'Total Cost': '280' },
+      ],
+      patrimoineRows: [
+        { Nom: 'PEA France (Bourso)', Type: 'Actions', Valeur: '500', Bloqué: 'TRUE' },
+        { Nom: 'Revolut Robo', Type: 'Épargne', Valeur: '4850', Bloqué: 'FALSE' },
+        { Nom: 'Compte courant Bourso', Type: 'Cash', Valeur: '7240', Bloqué: 'FALSE' },
+      ],
+    };
+    const qualifiedCashPockets = {
+      PEA: 0,
+      PEA_FRANCE: 200,
+      PEA_PME: 0,
+      CTO: 0,
+      REVOLUT: 0,
+      PEA_CASSIO: 0,
+      PEA_ORPHEE: 0,
+    };
+    const journalFirstExact = consolidatePatrimoinePortfolio({
+      dataSourceMode: 'journal_first',
+      peaCashPockets: qualifiedCashPockets,
+      priceSnapshot: qualifiedPriceSnapshot,
+      nowDate: new Date('2026-12-09T12:00:00Z'),
+      sheets: qualifiedSheets,
+    });
+    const legacyBaseline = consolidatePatrimoinePortfolio({
+      dataSourceMode: 'legacy_travail',
+      peaCashPockets: qualifiedCashPockets,
+      priceSnapshot: qualifiedPriceSnapshot,
+      nowDate: new Date('2026-12-09T12:00:00Z'),
+      sheets: {
+        ...qualifiedSheets,
+        patrimoineRows: qualifiedSheets.patrimoineRows.map((row) =>
+          row.Nom === 'PEA France (Bourso)' ? { ...row, Nom: 'PEA France' } : row
+        ),
+      },
+    });
+    assert.equal(journalFirstExact.household.netWorthBrutEur, 12590);
+    assert.ok(
+      Math.abs(journalFirstExact.household.netWorthBrutEur - legacyBaseline.household.netWorthBrutEur) <= 0.02
+    );
+    assert.ok(journalFirstExact.household.offMarketItems.some((i) => i.name === 'Revolut Robo'));
+    assert.ok(journalFirstExact.household.offMarketItems.some((i) => i.name === 'Compte courant Bourso'));
+    assert.ok(
+      journalFirstExact.neutralizedDuplicates.some((d) => d.name === 'PEA France (Bourso)')
+    );
   });
 
   it('normalise les alias /history Date A vs Date B et agrège PEA France + Cash PEA France quand asymétrique', () => {
