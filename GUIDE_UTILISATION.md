@@ -1,221 +1,189 @@
-# 📘 Guide d'Utilisation & d'Administration — FinDash v4.2.0 (Copilote Patrimonial 2.2)
+# 📘 Guide d'Utilisation & d'Administration — FinDash v4.3.0 (`FinDash_Master` & Shadow Check)
 
-Bienvenue dans le guide complet de **FinDash v4.2.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, réconcilier vos poches cash avec Google Sheets, analyser le **Pouls du jour** de chaque portefeuille et projeter votre retraite à partir de votre classeur maître **Google Sheets** 100 % confidentiel (**16 onglets connectés**).
+Bienvenue dans le guide complet de **FinDash v4.3.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, réconcilier vos poches cash avec Google Sheets, analyser le **Pouls du jour** de chaque portefeuille et projeter votre retraite à partir du classeur unique autonome **`FinDash_Master` (12 onglets)**.
 
 ---
 
 ## 📑 Sommaire
-1. [Nouveautés v4.1.0 : Routine du 5 du mois, Poches Cash universelles & Paliers d'Indépendance](#1-nouveautés-v410--routine-du-5-du-mois-poches-cash-universelles--paliers-dindépendance)
-2. [Saisir vos 7 poches espèces directement en haut de chaque compte Bourse & ETF](#2-saisir-vos-7-poches-espèces-directement-en-haut-de-chaque-compte-bourse--etf)
-3. [Lire la Vue d'ensemble en 3 étages, la Routine du 5 du mois & le Bilan Vivant (`/`)](#3-lire-la-vue-densemble-en-3-étages-la-routine-du-5-du-mois--le-bilan-vivant-)
-4. [Préparer votre versement mensuel avec le Conseiller IA (`/ai-analysis`)](#4-préparer-votre-versement-mensuel-avec-le-conseiller-ia-ai-analysis)
-5. [Tester votre retraite & vos imprévus sur `/trajectoire`](#5-tester-votre-retraite--vos-imprévus-sur-trajectoire)
-6. [Architecture & Modes de connexion Google Sheets (Lecture & Écriture)](#6-architecture--modes-de-connexion-google-sheets-lecture--écriture)
-7. [Configuration sécurisée du Compte de Service IAM & Clés API Gemini](#7-configuration-sécurisée-du-compte-de-service-iam--clés-api-gemini)
-8. [Règles d'Isolation Patrimoniale & Tour d'horizon des 16 modules](#8-règles-disolation-patrimoniale--tour-dhorizon-des-16-modules)
-9. [Barre d'outils globale & Référentiel des 16 onglets Google Sheets](#9-barre-doutils-globale--référentiel-des-16-onglets-google-sheets)
-10. [Déploiement NAS / Portainer, Reverse Proxy & API Agent IA (`/api/agent/*`)](#10-déploiement-nas--portainer-reverse-proxy--api-agent-ia-apiagent)
+1. [Nouveautés v4.3.0 : `FinDash_Master` (12 onglets), Cotations Hybrides & `Crypto.Cout_Achat`](#1-nouveautés-v430--findash_master-12-onglets-cotations-hybrides--cryptocout_achat)
+2. [Audit Migration (Shadow Check) dans `/sheets` : pas-à-pas vers `journal_first`](#2-audit-migration-shadow-check-dans-sheets--pas-à-pas-vers-journal_first)
+3. [Stratégie de Sauvegarde 3-2-1 (NAS quotidien, Apps Script & Drive 1 clic)](#3-stratégie-de-sauvegarde-3-2-1-nas-quotidien-apps-script--drive-1-clic)
+4. [Bonnes pratiques de saisie dans les journaux & Isolation PEA Enfants](#4-bonnes-pratiques-de-saisie-dans-les-journaux--isolation-pea-enfants)
+5. [Saisir vos 7 poches espèces directement en haut de chaque compte Bourse & ETF](#5-saisir-vos-7-poches-espèces-directement-en-haut-de-chaque-compte-bourse--etf)
+6. [Lire la Vue d'ensemble en 3 étages, la Routine du 5 du mois & le Bilan Vivant (`/`)](#6-lire-la-vue-densemble-en-3-étages-la-routine-du-5-du-mois--le-bilan-vivant-)
+7. [Préparer votre versement mensuel & Tester votre retraite (`/ai-analysis`, `/trajectoire`)](#7-préparer-votre-versement-mensuel--tester-votre-retraite-ai-analysis-trajectoire)
+8. [Architecture Google Sheets, Compte de Service IAM & Clés API Gemini](#8-architecture-google-sheets-compte-de-service-iam--clés-api-gemini)
+9. [Tour d'horizon des 16 modules & Référentiel des 12 onglets (`FinDash_Master`)](#9-tour-dhorizon-des-16-modules--référentiel-des-12-onglets-findash_master)
+10. [Déploiement NAS / Portainer, Persistance `/app/data` & API Agent IA (`/api/agent/*`)](#10-déploiement-nas--portainer-persistance-appdata--api-agent-ia-apiagent)
 
 ---
 
-## 1. Nouveautés v4.1.0 : Routine du 5 du mois, Poches Cash universelles & Paliers d'Indépendance
+## 1. Nouveautés v4.3.0 : `FinDash_Master` (12 onglets), Cotations Hybrides & `Crypto.Cout_Achat`
 
-FinDash v4.1.0 étend le Copilote Patrimonial pour automatiser votre **routine du 5 du mois** et affiner votre **indépendance financière** sans quitter votre tableau de bord :
+Avec **FinDash v4.3.0 (Lot 2)**, vos calculs boursiers et patrimoniaux ne dépendent plus de formules `IMPORTRANGE` ni des anciens onglets lourds `Travail_PEA` / `Travail_CTO_PEAPME` : FinDash recalcule l'ensemble des positions, PRU, dividendes et arrêtés directement depuis vos **journaux d'ordres bruts** grâce au moteur unifié Front + Back (`equitiesJournalEngine` + `patrimoineConsolidationEngine`, parité stricte `<= 0,02 €`).
 
-1. **Fenêtre « Poche Cash » tout en haut de chaque compte Actions / ETF** : sur **PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut**, **PEA Enfants** (`Cassio` & `Orphée`) et en résumé consolidé sur **Toutes mes Actions & ETF**, votre solde espèces non investi est toujours visible en haut d'écran et modifiable en **1 clic**. La **Vue d'ensemble** additionne automatiquement ces liquidités (`Bloqué` pour les PEA, `Disponible` pour CTO & Revolut, **toujours hors enfants** pour `Cassio` & `Orphée`).
-2. **Routine automatique du 5 du mois (sur `/`)** : chaque **5 du mois à 08h00** (avec rattrapage automatique au démarrage si vous ouvrez l'application après le 5), FinDash génère votre briefing du mois et affiche une **checklist guidée en 3 étapes** : *1. Confirmer le cash → 2. Valider le plan d'achat → 3. Figer le patrimoine*.
-3. **Paliers d'Indépendance, Revenus Complémentaires & Salaire avant retraite (`/trajectoire` et `/dividendes`)** : pilotez vos **3 paliers d'indépendance éditables** à partir de votre **date de naissance** (âge réel calculé automatiquement), d'une **date libre de départ à la retraite**, de votre **salaire mensuel** (affichable sur le graphique jusqu'au départ à la retraite) et d'une liste complète de **revenus complémentaires** (mensuels, **trimestriels ÷ 3** type Assurance Vie CARAC, ou annuels ÷ 12) répartis en 3 phases (*Avant retraite*, *Toujours*, *À la retraite*), avec sauvegarde jusqu'à **5 scénarios favoris** sur le serveur.
+### Architecture `FinDash_Master` (12 onglets) & Onglet `Cotations_GF`
+- **12 onglets autonomes** : `Actions PEA`, `Actions_CTO_PEA_PME`, `Revolut_action_data`, `PEA_France`, `PEA_Cassio`, `PEA_Orphee`, `Crypto`, `Crowdfunding`, `Patrimoine` (hors-bourse uniquement après bascule), `Historique`, `Historique_Tableau` et **`Cotations_GF`**.
+- **Structure anti-décalage de `Cotations_GF`** (2 blocs indépendants) :
+  - **Bloc A (`A:E`) — Cotations Google Finance** : `Ticker`, `Cours`, `Chgt_day`, `Chgt_pct`, `Tradetime`. Les cellules en chargement ou erreur (`#N/A`, `Chargement...`, `Loading...`, `#VALUE!`) sont automatiquement écartées.
+  - **Bloc B (`G:I`) — Table d'exceptions indépendante** : `Ticker_Cle`, `Ticker_Yahoo` (ex. `EPA:CEU2-EUR` → `CEU2.PA`), `Cours_Secours`. Indexée par clé exacte, elle ne dépend jamais du numéro de ligne du Bloc A.
+- **Colonne `Cout_Achat` de l'onglet `Crypto`** :
+  - `Cout_Achat` (ou `Investi` / `Montant Investi`) représente le **coût total investi en EUR pour toute la ligne** (et non un prix unitaire).
+  - Si la cellule est **vide**, FinDash affiche *« Coût non renseigné »* sans inventer de plus-value latente ni de PFU 30 % artificiel.
+  - Si vous saisissez explicitement **`0`** (staking ou airdrop), la plus-value latente est calculée à 100 % de la valeur. Aucune quantité codée en dur n'est injectée.
 
----
+### Cascade de cotations à 4 niveaux & signification des badges
+Pour éviter qu'une coupure Google Finance ou Yahoo n'affiche une action à `0,00 €`, FinDash applique une cascade configurable (`quotePriority` : **`Google Finance → Yahoo`** par défaut, ou **`Yahoo → Google Finance`** dans `/sheets`) :
+1. **Niveau 1 — `Cotations_GF`** : utilisé si `Cours > 0` et si `Tradetime` date de **`<= 2` jours ouvrés** (fuseau `Europe/Paris`, tolérant week-ends et jours fériés).
+2. **Niveau 2 — Yahoo Finance live** : utilise en priorité `Ticker_Yahoo` du Bloc B et convertit les devises étrangères en `EUR`.
+3. **Niveau 3 — Cache disque atomique NAS (`/app/data/findash-quotes-cache.json`)** : si les deux flux live échouent, FinDash conserve le dernier cours connu (*Last Known Good* pour Actions EU, Revolut US, taux FX et Crypto) et affiche un badge orange **`Cours figé au JJ/MM`**.
+4. **Niveau 4 — Cours de secours / Journal** : repli ultime sur `Cours_Secours` (Bloc B) ou le dernier cours issu du journal, signalé par un badge bleu **`Cours manuel / journal`**.
 
-## 2. Saisir vos 7 poches espèces directement en haut de chaque compte Bourse & ETF
-
-Lorsque vous déposez du cash sur un compte titres ou percevez des dividendes en attente d'investissement, ces espèces ne figurent pas dans les colonnes titres de votre Google Sheet :
-
-1. Rendez-vous sur n'importe quel onglet boursier (**PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut**, **PEA Enfants**) ou dans **Analyse IA / Conseiller** (`/ai-analysis`).
-2. Cliquez sur **Modifier la poche cash** dans le bandeau situé tout en haut de l'onglet :
-   - **PEA Principal** et **PEA-PME** : ajoutés en **« Bloqué »** dans votre patrimoine global (*Brut* et *Net*) sur la Vue d'ensemble, sans impôt latent supplémentaire.
-   - **PEA France (Conjoint)** : si votre Google Sheet `Patrimoine` inclut déjà le cash dans la ligne `"PEA France"`, FinDash le réconcilie automatiquement pour **éviter tout double comptage**. Seul un éventuel surplus non encore reporté dans le Sheet est ajouté en **« Bloqué »**.
-   - **CTO** et **Revolut** : ces liquidités restant librement retirables sans clôture fiscale, elles sont ajoutées en **« Disponible »** dans votre Vue d'ensemble (pilule *dont cash CTO/Revolut dispo*), sans impôt latent supplémentaire.
-   - **PEA Cassio** & **PEA Orphée** : toujours **strictement exclus** de votre patrimoine personnel/foyer. Ils apparaissent en haut de **PEA Enfants** (`/pea-enfants`), dans le bloc isolé *PEA Enfants* de l'accueil et dans l'enveloppe dédiée du Conseiller.
-3. Cliquez sur **Enregistrer** : la sauvegarde est stockée sur votre serveur (`data/findash-settings.json`, conservée entre vos appareils et redémarrages Docker) et met immédiatement à jour toute l'application.
-4. **Radar d'écart automatique (Option 3 — v4.2.0)** : dès qu'un nouvel achat, une vente ou un dividende est détecté dans vos journaux Google Sheets, un encart apparaît directement sous votre Poche Cash (et sur `/` et `/ai-analysis`) pour vous proposer en 1 clic de **déduire ou créditer** la poche espèces (ou d'**ignorer** si déjà ajusté). Cliquez sur **« Scanner les 30 derniers jours »** à tout moment pour rattraper un mouvement récent.
-5. **Pouls du jour de chaque portefeuille (v4.2.0)** : juste sous la Poche Cash de **PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut** (comparé par défaut au **S&P 500**), **PEA Enfants** et **Toutes Actions & ETF**, dépliez le panneau **Pouls du jour** pour voir la variation `%` de chaque action en barres, la **double jauge à aiguille Portefeuille vs Indice** et votre **gain/perte du jour en €**.
-
-> **Astuce :** Une fois vos achats effectués chez votre courtier et saisis dans votre Google Sheet, pensez à ajuster ou remettre à zéro le solde espèces correspondant en haut de l'onglet.
+> **Pouls du jour :** toute ligne en repli figé (`isStale`) affiche **`Variation jour indisponible`** et reste exclue de la moyenne pondérée journalière pour ne pas fausser l'écart face à l'indice de référence.
 
 ---
 
-## 3. Lire la Vue d'ensemble en 3 étages, la Routine du 5 du mois & le Bilan Vivant (`/`)
+## 2. Audit Migration (Shadow Check) dans `/sheets` : pas-à-pas vers `journal_first`
 
-La page d'accueil est organisée en **3 étages clairs** plus le bandeau **Routine du 5 du mois** :
+Rendez-vous dans **Sources Google Sheets (`/sheets`)** pour piloter votre bascule en toute sécurité (lecture seule absolue sur votre Google Sheet) :
 
-- **Bandeau « Routine du 5 du mois » (en haut de `/`)** :
-  - Se génère automatiquement chaque **5 du mois** (et peut être actualisé à tout moment via **Actualiser**).
-  - Affiche l'anneau de progression (`0/3` à `3/3`), le total du cash déployable, l'éventuelle opportunité `EUR/USD` et 3 étapes cliquables : *Confirmer mes poches cash*, *Valider le plan d'achat* (accès direct au Conseiller) et *Figer le patrimoine* (ouvre directement la modale d'arrêté mensuel).
-- **Étage 1 — En-tête épuré** :
-  - Affiche votre **Patrimoine Total** (bascule *Brut* / *Net de fiscalité latente* en haut), avec le rappel distinct du **cash PEA bloqué** et du **cash CTO/Revolut disponible** inclus (toujours hors *PEA Enfants*).
-  - Choisissez l'horizon de variation (*Dernier, 1M, YTD, 1A, Max*) avec sa mini-courbe *sparkline*.
-  - Le bouton principal **« Préparer mon versement »** ouvre directement l'assistant d'investissement.
-- **Étage 2 — Barre d'alertes intelligentes (3 alertes maximum)** :
-  - **Capacité d'investissement du mois** : additionne votre apport mensuel habituel, vos dividendes et votre cash PEA mobilisable.
-  - **Opportunité EUR / USD en direct** : vous signale si le taux de change du moment favorise plutôt les achats en dollars (*CTO / Revolut*) ou en euros (*PEA*).
-  - **Vigilance concentration ou retards** : met en avant d'éventuels projets Crowdfunding en retard ou une ligne devenue trop lourde, **sans jamais émettre de faux avertissement « trop de France » sur vos PEA / PEA-PME** (puisque l'éligibilité France/Europe est imposée par la loi sur ces enveloppes).
-- **Étage 3 — Tableau « Bilan Vivant & Match Marché » + Graphiques + Bloc PEA Enfants** :
-  - Pour chaque poche (*PEA Principal, PEA France, PEA-PME, CTO, Revolut, Crypto, Crowdfunding, Épargne, Immobilier*), consultez en un coup d'œil :
-    - la **Valeur** (avec le détail *dont X € en espèces* si applicable),
-    - le **Poids (%)** dans votre patrimoine,
-    - le **Rendement annualisé réel (TRI / XIRR)**,
-    - le **Match Marché** comparant votre performance à l'indice adapté (*MSCI World*, *CAC 40*, *Bitcoin* ou *9 % cible Crowdfunding*) avec l'écart (*Alpha*).
-  - En dessous se trouvent vos graphiques principaux (historique + répartition) puis le **bloc isolé *PEA Enfants*** (*Cassio* & *Orphée*, titres + cash dédié, clairement séparé du patrimoine foyer).
-
----
-
-## 4. Préparer votre versement mensuel avec le Conseiller IA (`/ai-analysis`)
-
-1. **Vérifiez vos 5 cartes de capacité (pré-remplies automatiquement)** :
-   - *Apport mensuel issu des revenus* (modifiable et mémorisable par défaut),
-   - *Dividendes du mois / 12 mois glissants*,
-   - *Part mobilisable du cash PEA / PEA-PME* (curseur pour décider quelle part du matelas espèces investir ce mois-ci),
-   - *Capacité totale Foyer à déployer*,
-   - *Enveloppe séparée PEA Enfants* (*apport enfants + cash Cassio / Orphée*, jamais mélangée à votre budget personnel).
-2. **Choisissez vos 4 réglages simples en un clic** :
-   - **Orientation** : *Priorité Dividendes*, *Équilibre* ou *Croissance*.
-   - **Contexte marché & EUR/USD** : active la prise en compte du taux `EUR/USD` et du marché en direct.
-   - **Périmètre** : *Renforcer mes lignes existantes* par défaut, avec case optionnelle *« Autoriser 1 à 2 nouvelles idées »*.
-   - **Règles d'enveloppes** : respect strict de l'éligibilité *PEA / PEA-PME (France / Europe)* activé en permanence.
-3. **Générez & affinez votre plan** :
-   - Cliquez sur **« Générer mon plan de versement »**.
-   - FinDash produit des **cartes d'allocation chiffrées** (montant en €, enveloppe cible, justification financière, badge de conformité PEA et sources publiques citées comme *Boursorama*, *Simply Wall St* ou *Motley Fool*).
-   - En cas d'absence de clé API Gemini ou de quota atteint, un **moteur déterministe local** prend le relais automatiquement afin que le plan reste utilisable 100 % hors-ligne.
-   - Utilisez la zone de dialogue sous les cartes pour affiner en langage naturel (*ex. « Mets un peu plus sur TotalEnergies et garde 200 € de cash sur le PEA »*).
+1. **Lancer l'audit Shadow Check** :
+   - Cliquez sur **« Lancer l'audit Shadow Check »**. FinDash fige un instantané unique des cours (`priceSnapshot`) et audite **6 contrôles** :
+     1. *Quantités (`PEA`, `CTO`, `PEA-PME`)*,
+     2. *PRU & Prix de revient (frais/TTF inclus)*,
+     3. *Continuité Patrimoine Foyer & `PEA France`* (avec vérification des doublons),
+     4. *Parité Front / Back / Cron* (seuil `<= 0,02 €`, incluant les 7 poches cash et vos surcharges fiscales),
+     5. *Santé des cotations & Pouls du jour*,
+     6. *Non-régression Radar Cash `v4.2` & Isolation PEA Enfants (`0,00 €`)*.
+   - Exportez à tout moment la synthèse complète via **« Exporter le rapport (.md) »**.
+2. **Corriger les écarts avec les lignes prêtes à copier** :
+   - Pour chaque écart Orange ou Rouge (Contrôles 1, 2 ou 5), le panneau affiche la cause probable et la ligne exacte prête à coller dans votre Google Sheet (`SOLDE_INITIAL`, `OST_GRATUIT`, `Ticker_Yahoo` dans `Cotations_GF` Bloc B, ou `Cout_Achat` Crypto) avec un bouton **« Copier »**.
+3. **Reporter le cash `PEA France` en 1 clic** :
+   - Le bloc comparatif **Cash PEA France** compare les liquidités historiques déduites de `Patrimoine["PEA France"]` face à votre poche serveur `PEA_FRANCE`. Cliquez sur **« Reporter ce solde dans la Poche Cash PEA France »** pour aligner le solde avant bascule.
+4. **Basculer `dataSourceMode` en mode réversible (`legacy_travail` ↔ `journal_first`)** :
+   - Une fois l'audit au Vert (ou *Ajustements mineurs* validés), sélectionnez **`journal_first`** et confirmez dans la modale native de sécurité. Vous pouvez revenir en **`legacy_travail`** à tout instant pendant la période de test.
+5. **Nettoyer `Patrimoine` et supprimer `Travail_*` après J+30** :
+   - Tant que d'anciennes lignes boursières (`PEA`, `PEA France`, `PEA-PME`, `Compte Ordi Bourso`, `CTO`, `Crowdfunding`, `Revolut`, `Crypto`) subsistent dans `Patrimoine`, FinDash les neutralise automatiquement par égalité stricte (sans jamais toucher à `Revolut Robo`, `Compte courant Bourso`, `Livret A`, `CARAC`, `Linxea` ou `Maison`) et affiche un rappel non bloquant sur `/` et `/sheets`. Supprimez ces doublons dans `Patrimoine` une fois le passage en `journal_first` stabilisé.
+   - Après **30 jours** sans écart, vous pouvez supprimer les onglets `Travail_PEA` et `Travail_CTO_PEAPME` dans Google Sheets : les Contrôles 1 et 2 du Shadow Check basculent automatiquement sur le badge neutre **`ARCHIVÉ (N/A)`** (jamais en Rouge).
 
 ---
 
-## 5. Tester votre retraite & vos imprévus sur `/trajectoire`
+## 3. Stratégie de Sauvegarde 3-2-1 (NAS quotidien, Apps Script & Drive 1 clic)
 
-Accessible depuis l'unique nouvel onglet **« Trajectoire & Retraite »** du menu latéral :
+FinDash protège votre patrimoine contre toute erreur de saisie ou perte d'onglet grâce à trois niveaux de sauvegarde complémentaires :
 
-1. **Point de départ & Dates libres** : renseignez votre **date de naissance** (calcul exact de votre âge en années et mois) et choisissez directement une **date cible de départ à la retraite** (plutôt qu'un nombre figé d'années). La simulation démarre avec votre patrimoine personnel actuel (en *Brut* ou *Net*, **hors PEA Enfants**).
-2. **Salaire actuel & Revenus complémentaires en 3 phases** :
-   - Saisissez votre **salaire mensuel net** et cochez l'option pour l'afficher sur le graphique avant la retraite (il s'arrête automatiquement le mois de votre date de départ).
-   - Ajoutez, modifiez, activez/désactivez ou supprimez vos **revenus complémentaires** (ex. *Assurance Vie CARAC 1 500 € / trimestre → 500 €/mois*, *Pension de réversion*, *Loyer*) avec choix de périodicité (**Mensuel**, **Trimestriel**, **Annuel**) et de phase d'activité : **Avant retraite uniquement**, **Toujours (avant & après)** ou **À la retraite uniquement**.
-   - Seuls les revenus actifs à la retraite viennent réduire automatiquement le capital à puiser dans vos simulations Monte-Carlo.
-3. **3 Paliers d'Indépendance éditables** : suivez en direct vos objectifs concrets (ex. *Loisirs*, *Charges fixes*, *Indépendance complète*) avec **% atteint aujourd'hui**, **projection à la retraite** et **âge / année d'atteinte estimés** (visibles en vue complète sur `/trajectoire` et en vue synthétique sur `/dividendes`).
-4. **Contrôles interactifs & Comparateur + Scénarios favoris** :
-   - Ajustez en temps réel l'apport mensuel, le réinvestissement des dividendes, le revenu souhaité, le profil de rendement (*Prudent*, *Équilibré*, *Dynamique*) et les tests d'imprévu (*Krach -30 %* / *Gros achat*).
-   - Sauvegardez jusqu'à **5 scénarios favoris** sur le serveur pour comparer vos hypothèses d'un clic en plus du comparateur A vs B.
+1. **Niveau 1 — Archive quotidienne automatique sur NAS (`/app/data/backups/YYYY-MM-DD/`)** :
+   - Déclenchée automatiquement au plus **1 fois par jour** (date `Europe/Paris`) lors d'une synchronisation complète, et à tout moment via **« Sauvegarder sur NAS maintenant »** dans `/sheets`.
+   - Contient `sheets-raw.json`, **12 fichiers CSV UTF-8 avec BOM** (ouvrables directement dans Excel/LibreOffice) et `settings-public.json` filtré par liste blanche (**garanti zéro secret** : aucune clé API, clé IAM ni mot de passe).
+   - **Rétention automatique** : conserve les **30 derniers jours** ainsi que **toutes les archives datées du `05` du mois (`YYYY-MM-05`)** de façon permanente.
+2. **Niveau 2 — Sauvegarde hebdomadaire automatique Google Drive (`docs/scripts/apps_script_backup_drive.gs`)** :
+   - Ouvrez votre classeur `FinDash_Master` > *Extensions > Apps Script*, collez le script [`docs/scripts/apps_script_backup_drive.gs`](./docs/scripts/apps_script_backup_drive.gs), puis exécutez une fois `installWeeklyBackupTrigger()`.
+   - Chaque dimanche entre 22h et 23h (`Europe/Paris`), une copie complète horodatée est enregistrée dans votre dossier Drive `Archives_FinDash` avec rotation automatique conservant les **12 dernières copies**.
+3. **Niveau 3 — Copie manuelle Drive en 1 clic (`/sheets`)** :
+   - Cliquez sur **« Archiver une copie sur Drive maintenant »** dans `/sheets` pour créer immédiatement `FinDash_Master - Archive (JJ/MM/AAAA)` sur votre Drive via votre connexion Google OAuth navigateur (scope minimal `drive.file`).
+   - *Note :* si vous utilisez uniquement le Compte de Service serveur sans connexion OAuth navigateur active, ce bouton reste désactivé avec un message explicite vous invitant à vous connecter ci-dessus.
 
 ---
 
-## 6. Architecture & Modes de connexion Google Sheets (Lecture & Écriture)
+## 4. Bonnes pratiques de saisie dans les journaux & Isolation PEA Enfants
 
-FinDash v4.0 prend en charge **trois mécanismes complémentaires** pour lire et mettre à jour vos données Google Sheets :
+### Types d'opérations reconnus dans `Actions PEA`, `Actions_CTO_PEA_PME` et `PEA_France`
+Utilisez exclusivement ces libellés explicites dans la colonne `Type` (en cas de même date, FinDash applique un ordre comptable déterministe : `SOLDE_INITIAL` → `SPLIT`/`REGROUPEMENT` → `FUSION_SORTIE` → `FUSION_ENTREE` → `ACHAT`/`OST_GRATUIT` → `VENTE` → `ROMPUS` → `DIVIDENDE`) :
+- **`SOLDE_INITIAL`** : reprise ou initialisation historique d'une position avec quantité et coût initial.
+- **`ACHAT` / `BUY`** et **`VENTE` / `SELL`** : ordres classiques (pour un achat, `Cout Achat` > 0 prime sur `Quantité × Prix + Frais` afin de sécuriser les anciens historiques).
+- **`OST_GRATUIT`** : attribution d'actions gratuites (`0 €` de coût ajouté, dilue le PRU sans déclencher de faux positif dans le Radar Cash). *Un `ACHAT` saisi à `0 €` émet un rappel conseillant de le renommer `OST_GRATUIT`.*
+- **`SPLIT` / `REGROUPEMENT`** : division ou regroupement de titres (multiplie la quantité par le ratio sans modifier le coût total).
+- **`FUSION_SORTIE` & `FUSION_ENTREE`** : changement de code ISIN/ticker sans impact fiscal immédiat (transfère exactement le PRU de l'ancien titre vers le nouveau à la même date et sur le même compte).
+- **`ROMPUS`** : indemnisation en espèces d'une fraction d'action lors d'une opération sur titre (créditée automatiquement au Radar Cash).
+- **`DIVIDENDE` / `DIV`** : dividende encaissé (quantité et PRU inchangés).
+- *Important pour `Actions_CTO_PEA_PME` :* renseignez toujours la colonne `Compte` (`Ordinaire` / `CTO` ou `PEA-PME`). Les lignes pré-remplies vides (même contenant `0` ou `€0,00`) sont ignorées automatiquement.
 
-| Mode de connexion | Usage principal | Confidentialité du Google Sheet | Capacité d'écriture & IA 24/7 |
+### Isolation stricte des PEA Enfants (`PEA_Cassio` & `PEA_Orphee`)
+- Les titres détenus sur `PEA_Cassio` et `PEA_Orphee` ainsi que leurs poches espèces (`PEA_CASSIO` et `PEA_ORPHEE`) sont **strictement isolés** dans `/pea-enfants` et contribuent exactement à **`0,00 €`** dans votre patrimoine foyer (`/`, `/history`, `Historique`, `Historique_Tableau`, `/api/agent/resume`, `/trajectoire`).
+
+---
+
+## 5. Saisir vos 7 poches espèces directement en haut de chaque compte Bourse & ETF
+
+1. Rendez-vous sur **PEA**, **PEA France**, **PEA-PME**, **CTO**, **Revolut**, **PEA Enfants** ou dans **Analyse IA / Conseiller** (`/ai-analysis`).
+2. Cliquez sur **Modifier la poche cash** dans le bandeau supérieur :
+   - **PEA Principal**, **PEA-PME** et **PEA France** (en mode `journal_first`) : comptabilisés en **« Bloqué »** dans votre patrimoine global, sans impôt latent supplémentaire. *(En mode `legacy_travail`, seul l'éventuel surplus non encore présent dans `Patrimoine["PEA France"]` est ajouté en Bloqué.)*
+   - **CTO** et **Revolut** : liquidités librement retirables ajoutées en **« Disponible »** (pilule *dont cash CTO/Revolut dispo*).
+   - **PEA Cassio** & **PEA Orphée** : isolés exclusivement dans le bloc *PEA Enfants*.
+3. Cliquez sur **Enregistrer** : la sauvegarde serveur atomique (`data/findash-settings.json`) met à jour immédiatement toute l'application.
+4. **Radar d'écart automatique (Option 3)** : dès qu'un achat, une vente, un dividende ou un `ROMPUS` est saisi dans vos journaux, un encart propose en 1 clic de **déduire ou créditer** la poche cash (ou d'**ignorer**), avec persistance serveur complète. Les types techniques (`SOLDE_INITIAL`, `OST_GRATUIT`, `SPLIT`, `REGROUPEMENT`, `FUSION_SORTIE`, `FUSION_ENTREE`) sont filtrés sans faux positif.
+
+---
+
+## 6. Lire la Vue d'ensemble en 3 étages, la Routine du 5 du mois & le Bilan Vivant (`/`)
+
+- **Bandeau « Routine du 5 du mois » (en haut de `/`)** : généré le **5 de chaque mois à 08h00**, avec anneau de progression (`0/3` à `3/3`), cash déployable et 3 étapes cliquables (*Confirmer le cash → Valider le plan → Figer le patrimoine*).
+- **Étage 1 — En-tête épuré** : **Patrimoine Total** (*Brut* / *Net de fiscalité latente*), rappel du cash PEA bloqué et du cash CTO/Revolut disponible, variation multi-horizons (*Dernier, 1M, YTD, 1A, Max*), mini-*sparkline* et bouton **« Préparer mon versement »**.
+- **Étage 2 — Barre d'alertes intelligentes (3 alertes max)** : capacité du mois, opportunité `EUR/USD`, et vigilance concentration / retards Crowdfunding (sans faux avertissement géographique sur les PEA). Un bandeau discret non bloquant s'affiche également si des doublons restent à nettoyer dans `Patrimoine` en mode `journal_first`.
+- **Étage 3 — Tableau « Bilan Vivant & Match Marché » + Graphiques + Bloc PEA Enfants** : valeur, poids `%`, TRI (`XIRR`) et comparaison aux indices (*MSCI World*, *CAC 40*, *Bitcoin*, *9 % cible*), puis bloc isolé *PEA Enfants*.
+
+---
+
+## 7. Préparer votre versement mensuel & Tester votre retraite (`/ai-analysis`, `/trajectoire`)
+
+- **Conseiller d'Investissement (`/ai-analysis`)** : 5 cartes de capacité pré-remplies (*apport mensuel, dividendes, part mobilisable du cash PEA/PEA-PME, capacité Foyer et enveloppe séparée PEA Enfants*), 4 réglages rapides (*Orientation, Conjoncture & EUR/USD, Renforcement / 1 à 2 nouvelles idées, Éligibilité PEA*), cartes chiffrées sourcées avec repli déterministe sans clé Gemini et dialogue d'affinage.
+- **Trajectoire & Retraite (`/trajectoire`)** : simulateur Monte-Carlo **500 trajectoires** démarrant sur votre patrimoine personnel réel (hors *PEA Enfants*), piloté par votre **date de naissance**, une **date libre de départ à la retraite**, votre **salaire mensuel net**, vos **revenus complémentaires en 3 phases** (*Avant retraite*, *Toujours*, *À la retraite*, dont trimestriels ÷ 3), **3 paliers d'indépendance éditables**, les tests d'imprévus (*Krach -30 %*, *Gros achat*) et jusqu'à **5 scénarios favoris** persistés sur serveur.
+
+---
+
+## 8. Architecture Google Sheets, Compte de Service IAM & Clés API Gemini
+
+| Mode de connexion | Usage principal | Confidentialité | Capacité |
 | :--- | :--- | :--- | :--- |
-| **1. Compte de Service IAM** *(Recommandé)* | Lecture temps réel des **16 onglets** (`API v4`), écriture en 1 clic (*Figer le patrimoine*) et analyses IA autonomes | **100 % Privé** (*Accès limité*, aucune publication web requise) | **Oui — Permanente** (avec rôle **Éditeur** accordé au `client_email`) |
-| **2. Google Workspace OAuth 2.0** | Exploration interactive de votre Google Drive et export d'un bilan complet vers un nouveau fichier Google Sheets | **Privé** (jeton navigateur temporaire de 60 min) | Export à la demande durant la session active |
-| **3. Flux CSV Publié** *(Secours / Legacy)* | Mode de repli automatique en lecture seule uniquement si aucun Compte de Service n'est configuré | Public par lien d'export CSV (`Publier sur le web`) | Lecture seule uniquement |
+| **1. Compte de Service IAM** *(Recommandé)* | Lecture batch des **12 onglets**, *Figer le patrimoine* (`Historique*`), Cron & Backup quotidien NAS | **100 % Privé** (*Accès limité*) | Lecture + Écriture `Historique*` (rôle **Éditeur** sur `client_email`) |
+| **2. Google Workspace OAuth 2.0** | Navigation Drive, export bilan et **copie Drive 1 clic** (`https://www.googleapis.com/auth/drive.file`) | **Privé** (jeton navigateur 60 min) | Export & archivage Drive durant la session active |
+| **3. Flux CSV Publié** *(Secours)* | Repli lecture seule si aucun IAM ni OAuth n'est configuré | Public par lien CSV | Lecture seule (disjoncteur 10 min sur HTTP 401/403/404) |
 
-> **Priorité automatique & Batch :** Dès que le Compte de Service est actif côté serveur, FinDash interroge prioritairement `POST /api/sheets/batch` (et `GET /api/sheets-batch`) via l'API Google Sheets v4 (cache mémoire de 60 secondes purgeable en 1 clic via **Synchroniser**). Un bandeau ambre signale tout basculement temporaire sur le cache hors-ligne local.
-
----
-
-## 7. Configuration sécurisée du Compte de Service IAM & Clés API Gemini
-
-### Compte de Service Google Sheets
-Un assistant interactif est accessible depuis **Sources Google Sheets (`/sheets`)** ainsi que via le bouton **Guide & Documentation** du menu latéral :
-1. **Clé JSON IAM** : Créez un compte de service dans [Google Cloud Console > IAM & Admin > Comptes de service](https://console.cloud.google.com/iam-admin/serviceaccounts) avec l'API **Google Sheets API** activée.
-2. **Identifiant du classeur (`GOOGLE_SHEET_ID`)** : Renseignez l'identifiant situé entre `/d/` et `/edit` dans l'URL de votre Google Sheet maître.
-3. **Partage en rôle « Éditeur »** : Copiez l'adresse `client_email` (`@...iam.gserviceaccount.com`) depuis `/sheets` et ajoutez-la dans **Partager** de Google Sheets avec le droit **Éditeur** (nécessaire pour *Figer le patrimoine*).
-4. **Fermeture de l'accès public** : Réglez *Accès général* sur **« Accès limité »** et désactivez *Publier sur le web*.
-
-### Gestion Multi-Clés & Modèles Gemini (`MarketTicker` en haut à droite)
-- Cliquez sur la pilule **Gemini** dans le bandeau supérieur pour ajouter, renommer ou sélectionner vos profils de clés API (`Free Tier`, `Compte facturation`, ou `Par défaut Serveur .env`) et associer à chacun le modèle souhaité.
-- Les clés sont stockées de façon isolée et chiffrée en lecture serveur (`data/findash-gemini-profiles.json`, `0o600`), **jamais** renvoyées en clair au navigateur, et **aucune bascule silencieuse** n'a lieu vers une clé payante en cas de quota atteint.
+- **Clés API Gemini (`MarketTicker` en haut à droite)** : gérez vos profils (`Free Tier`, `Compte facturation`, `.env` serveur) stockés en lecture seule serveur (`data/findash-gemini-profiles.json`, `0o600`), jamais renvoyés en clair au navigateur et sans bascule silencieuse vers une clé payante.
 
 ---
 
-## 8. Règles d'Isolation Patrimoniale & Tour d'horizon des 16 modules
+## 9. Tour d'horizon des 16 modules & Référentiel des 12 onglets (`FinDash_Master`)
 
-### Règles d'isolation patrimoniale
-- **Zéro double comptage `PEA France` (Épouse)** : `Patrimoine["PEA France"]` inclut déjà actions + espèces réconciliées. La poche `PEA_FRANCE` n'ajoute au patrimoine global que l'éventuel surplus non encore reporté dans le Sheet.
-- **Exclusion stricte des comptes enfants (`PEA_Cassio` & `PEA_Orphee`)** : Titres comme poches espèces enfants ne sont **jamais additionnés** à votre patrimoine personnel ni aux arrêtés `Historique`.
+### Les 16 vues du dashboard
+1. `/` (**Vue d'ensemble**) · 2. `/trajectoire` (**Trajectoire & Retraite**) · 3. `/actions-globales` (**Toutes mes Actions & ETF**) · 4. `/echeancier` (**Échéancier 12 mois & Retards**) · 5. `/history` (**Historique, Arrêtés & Comparateur Date A vs B** avec bucket explicite `Passif` et table d'alias) · 6. `/pea` (**PEA Principal**) · 7. `/pea-france` (**PEA France**) · 8. `/pea-pme` (**PEA-PME**) · 9. `/cto` (**CTO**) · 10. `/revolut` (**Revolut**) · 11. `/dividendes` (**Dividendes & Rente**) · 12. `/crypto` (**Cryptomonnaies**) · 13. `/crowdfunding` (**Crowdfunding**) · 14. `/pea-enfants` (**PEA Enfants**) · 15. `/sheets` (**Sources Sheets, Shadow Check & Backups 3-2-1**) · 16. `/ai-analysis` (**Conseiller IA**).
 
-### Les 16 modules de FinDash v4.0.0
-1. **Vue d'ensemble (`/`)** : Synthèse 3 étages, alertes intelligentes (max 3), tableau *Bilan Vivant & Match Marché*, graphiques, bloc isolé *PEA Enfants* et bouton **« Figer le patrimoine »**.
-2. **Trajectoire & Retraite (`/trajectoire`)** *(Nouveau v4.0)* : Simulateur Monte-Carlo 500 trajectoires, 6 curseurs, imprévus (*Krach -30 %* / *Gros achat*) et comparateur 2 scénarios.
-3. **Toutes mes Actions & ETF (`/actions-globales`)** : Consolidation multi-courtiers, exposition devises Look-Through, **Tax-Loss Harvesting**, Top 10, doublons et tiroir `AssetDetailDrawer`.
-4. **Échéancier & Retards (`/echeancier`)** : Calendrier unifié sur 12 mois (dividendes + remboursements Crowdfunding) et radar des retards.
-5. **Historique & Benchmarks (`/history`)** : Courbe multi-horizons, sous-vues empilées, comparatif indices, *Figer le patrimoine* et comparateur d'arrêtés.
-6. **PEA Principal (`/pea`)** : Positions actives, fiscalité **PS 17,2 %** (> 5 ans), XIRR, plafond 150 000 € et Heatmap.
-7. **PEA France — Épouse (`/pea-france`)** : Portefeuille reconstruit depuis `PEA_France`, réconciliation cash, fiscalité PFU 30 % (< 5 ans) + projection maturité 06/2031.
-8. **PEA-PME (`/pea-pme`)** : Valeurs moyennes et ETI, plafond 75 000 €, cap 5 ans (02/2028) et XIRR.
-9. **Compte-Titres Ordinaire — CTO (`/cto`)** : Positions internationales hors PEA, PFU 30 %, Tax-Loss Harvesting et XIRR.
-10. **Revolut Actions (`/revolut`)** : Actions US (`$`) et ETF européens (`€`) avec CMP fiscal chronologique et FX historiques.
-11. **Dividendes & Rente (`/dividendes`)** : Historique depuis 2013, **Yield on Cost (YoC 12m)**, jauge FIRE 4 % et simulateur d'intérêts composés.
-12. **Cryptomonnaies (`/crypto`)** : Valorisation temps réel EUR & USD unifiée avec le taux `EUR/USD` du bandeau supérieur.
-13. **Crowdfunding Immobilier (`/crowdfunding`)** : Suivi des projets, alertes de retard automatiques et filtre *En retard*.
-14. **PEA Enfants — Cassio & Orphée (`/pea-enfants`)** : Suivi individuel ou comparé hors patrimoine foyer, actions gratuites à `0,00 €` et cash dédié.
-15. **Sources Google Sheets (`/sheets`)** : Statut des **16 onglets**, Cron & Webhooks NAS, partage IAM et export Drive.
-16. **Conseiller d'Investissement & Audit IA (`/ai-analysis`)** : Poches espèces PEA, assistant **« Préparer mon versement »**, diagnostic global, chat contextuel et audit action retraite.
+*Barre d'outils globale :* Recherche `⌘K` / `Ctrl+K`, bascule **Brut / Net**, **Mode Discret (`•••• €`)**, bascule **Clair / Sombre**, **Synchroniser** et **Figer le patrimoine**.
 
----
+### Référentiel des 12 onglets de `FinDash_Master` (+ onglets legacy optionnels)
 
-## 9. Barre d'outils globale & Référentiel des 16 onglets Google Sheets
-
-- **🔎 Recherche instantanée (`⌘K` / `Ctrl+K`)** : Accès clavier aux 16 vues, aux titres et aux 7 Actions Rapides (*Brut/Net, Mode Discret, Thème, Densité, Synchroniser, Figer le patrimoine, Simuler versement*).
-- **⚖️ Interrupteur « Brut / Net »** : Bascule 100 % des écrans (y compris `/trajectoire`) entre valorisation Brute et Nette de fiscalité latente estimée (`17,2 %` PS PEA > 5 ans ; `30 %` PFU sur enveloppes < 5 ans ou CTO/Revolut/Crypto/Crowdfunding).
-- **👁️ Mode Discret 100 % Intégral** : Masque EUR (`•••• €`), USD (`•••• $`), quantités sensibles et axes de graphiques sur tous les écrans (y compris *Bilan Vivant*, *Poches Espèces*, *Conseiller* et *Trajectoire*).
-- **🔄 Synchroniser & 📸 Figer le patrimoine** : Rafraîchissement des caches serveur et enregistrement d'arrêtés dans `Historique` / `Historique_Tableau`.
-
-| # | Nom exact de l'onglet | GID de réf. | Rôle dans FinDash v4.0 |
+| # | Onglet (`FinDash_Master`) | GID de réf. | Rôle dans FinDash v4.3.0 |
 | :- | :--- | :--- | :--- |
-| 1 | `Actions PEA` | `0` | Journal des achats, ventes et dividendes du PEA principal |
-| 2 | `Travail_PEA` | `1954309916` | Synthèse des positions actives du PEA principal |
-| 3 | `Actions_CTO_PEA_PME` | `1539711208` | Journal des transactions CTO (`Ordinaire`) et `PEA-PME` |
-| 4 | `Travail_CTO_PEAPME` | `1165556749` | Synthèse des positions actives CTO et PEA-PME |
-| 5 | `Revolut_action_data` | `1715849347` | Journal complet des transactions Revolut (`BUY`, `SELL`, `DIVIDEND`, `SPLIT`) |
-| 6 | `Travail_Revolut` | `604417662` | Synthèse Revolut de consolidation / secours |
-| 7 | `Crowdfunding` | `809040591` | Projets immobiliers (suivi des échéances, remboursements et retards) |
-| 8 | `Crypto` | `1482184136` | Quantités détenues par actif crypto (`BTC`, `ETH`, `SOL`...) |
-| 9 | `Patrimoine` | `202478253` | Consolidation globale par enveloppe (inclut la ligne `"PEA France"`) |
-| 10 | `Patrimoine_Détail` | `524707751` | Alias de rétrocompatibilité vers `Historique_Tableau` |
-| 11 | `Historique` | `826876759` | Relevés chronologiques de la valeur globale (lecture + écriture *Figer le patrimoine*) |
-| 12 | `Dividendes_Annuel` | `1609636632` | Archivage annuel des dividendes perçus |
-| 13 | `PEA_France` | `1065869327` | Journal des ordres du PEA Épouse (réconcilié sans doublon avec `Patrimoine`) |
-| 14 | `PEA_Cassio` | `108274019` | Portefeuille actions enfant Cassio (`Symbole = Ticker + Nom`, hors patrimoine) |
-| 15 | `PEA_Orphee` | `480993108` | Portefeuille actions enfant Orphée (`Symbole = Ticker + Nom`, hors patrimoine) |
-| 16 | `Historique_Tableau` | `524707751` | Matrice d'archives historiques détaillées poste par poste |
+| 1 | `Actions PEA` | `0` | Journal chronologique PEA Principal (achats, ventes, OST, dividendes) |
+| 2 | `Actions_CTO_PEA_PME` | `1539711208` | Journal chronologique CTO (`Ordinaire`) et `PEA-PME` via clé `(Compte, Ticker)` |
+| 3 | `Revolut_action_data` | `1715849347` | Journal brut Revolut (`BUY`, `SELL`, `DIVIDEND`, `SPLIT`, FX `USD`/`EUR`) |
+| 4 | `PEA_France` | `1065869327` | Journal PEA Conjoint (espèces portées par `peaCashPockets.PEA_FRANCE` en `journal_first`) |
+| 5 | `PEA_Cassio` | `108274019` | Journal enfant Cassio (**strictement isolé**, `0,00 €` foyer & `Historique`) |
+| 6 | `PEA_Orphee` | `480993108` | Journal enfant Orphée (**strictement isolé**, `0,00 €` foyer & `Historique`) |
+| 7 | `Crypto` | `1482184136` | Quantités Crypto + `Cout_Achat` (coût total investi EUR pour toute la ligne) |
+| 8 | `Crowdfunding` | `809040591` | Projets immobiliers, rendements, échéances et radar des retards |
+| 9 | `Patrimoine` | `202478253` | Actifs hors-bourse et dettes (`Passif / Dette`), doublons boursiers neutralisés en `journal_first` |
+| 10 | `Historique` | `826876759` | Relevés chronologiques du patrimoine net foyer (lecture + écriture *append-only*) |
+| 11 | `Historique_Tableau` | `524707751` | Archives détaillées poste par poste (alias `Patrimoine_Détail`, horodatage unifié `Europe/Paris`) |
+| 12 | `Cotations_GF` | `—` *(optionnel)* | **Bloc A (`A:E`)** Google Finance + `Tradetime` ; **Bloc B (`G:I`)** exceptions `Ticker_Yahoo` / `Cours_Secours` |
+
+> **Onglets legacy optionnels (`OPTIONAL_LEGACY_SHEETS`) :** `Travail_PEA` (`1954309916`), `Travail_CTO_PEAPME` (`1165556749`), `Travail_Revolut` (`604417662`), `Dividendes_Annuel` (`1609636632`) et `Cotations_GF` (avant création) sont tolérés absents sans aucune erreur.
 
 ---
 
-## 10. Déploiement NAS / Portainer, Reverse Proxy & API Agent IA (`/api/agent/*`)
+## 10. Déploiement NAS / Portainer, Persistance `/app/data` & API Agent IA (`/api/agent/*`)
 
-### Variables d'environnement (`.env.example` / Stack Portainer)
-```env
-PORT=3000
-APP_USERNAME="admin"
-APP_PASSWORD="VOTRE_MOT_DE_PASSE_FORT"
-APP_SESSION_TTL_HOURS=168
-GEMINI_API_KEY="VOTRE_CLE_GEMINI"
-GOOGLE_SHEET_ID="VOTRE_ID_GOOGLE_SHEET"
-GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL="votre-compte@...iam.gserviceaccount.com"
-GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-SNAPSHOT_CRON_SCHEDULE=""
-WEBHOOK_NOTIFY_URL=""
-WEBHOOK_OVERDUE_ALERT_ENABLED="false"
-```
+### Persistance Docker obligatoire sur `/app/data`
+Montez un volume persistant sur `/app/data` afin de préserver entre deux mises à jour d'image Docker :
+- `data/findash-settings.json` (écriture atomique : 7 poches cash, `dataSourceMode`, `quotePriority`, `fiscalOverrides`, `cashReconciliationState`, revenus & paliers d'indépendance),
+- `data/findash-quotes-cache.json` (cache disque atomique des dernières cotations, taux FX et crypto),
+- `data/backups/YYYY-MM-DD/` (archives quotidiennes JSON + 12 CSV BOM + réglages publics sans secret),
+- `data/findash-gemini-profiles.json` (`0o600`) et `data/findash-monthly-briefing.json`.
 
-### Persistance Docker sur NAS (Important pour v3.7+ & v4.0)
-Montez un volume persistant sur `/app/data` afin de conserver vos réglages applicatifs (`data/findash-settings.json`, dont vos **poches espèces PEA** et **préférences Conseiller**) ainsi que vos profils Gemini (`data/findash-gemini-profiles.json`) lors des mises à jour d'image Docker.
-
-### API REST Lecture Seule pour Agent IA Local sur NAS (`/api/agent/*`)
-- **Fail-Closed (`HTTP 503`)** tant que `AGENT_API_KEY` (16 caractères min.) n'est pas configurée.
-- **Cloisonnement LAN / Docker (`HTTP 403`)** et **lecture seule stricte (`GET`/`HEAD`)** avec mode anonymisé (`?anonymize=true` / `AGENT_ANONYMIZE_AMOUNTS=true`).
-- Routes : `GET /api/agent/schema`, `GET /api/agent/resume`, `GET /api/agent/positions`, `GET /api/agent/echeancier`.
+### API REST Lecture Seule pour Agent IA Local (`/api/agent/*`)
+- **Fail-Closed (`HTTP 503`)** sans `AGENT_API_KEY` (16 caractères min.), **cloisonnement LAN / Docker (`HTTP 403`)**, **lecture seule stricte (`GET`/`HEAD`)** et mode anonymisé (`?anonymize=true`).
+- Toutes les routes (`/api/agent/schema`, `/api/agent/resume`, `/api/agent/positions`, `/api/agent/echeancier`) utilisent le même moteur unifié que la Vue d'ensemble et le Cron d'arrêté (`<= 0,02 €` d'écart max, PEA Enfants toujours isolés dans la section dédiée).
 
 ### Règles strictes de sécurité
 - Ne versionnez jamais vos fichiers `.env`, `service-account.json`, `*.pem`, `data/*.json`, `AGENT_API_KEY` ou mots de passe sur GitHub.
-- Conservez votre classeur Google Sheets en **Accès limité**, partagé uniquement avec votre compte Google personnel et le `client_email` de votre Compte de Service IAM.
+- Conservez `FinDash_Master` en **Accès limité**, partagé uniquement avec votre compte personnel et le `client_email` de votre Compte de Service IAM.

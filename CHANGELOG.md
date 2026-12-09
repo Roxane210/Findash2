@@ -6,6 +6,36 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.3.0] - 2026-12-09
+
+### ✨ Ajouté — Classeur Unique `FinDash_Master` (12 onglets), Moteur `journal-first`, Shadow Check & Sauvegarde 3-2-1
+
+- **Architecture cible `FinDash_Master` (12 onglets) & Onglet `Cotations_GF` (`server/quotesCacheStore.ts`, `server/marketService.ts`, `server/googleSheetsService.ts`, `src/services/googleSheets.ts`, `src/services/marketApi.ts`)** :
+  - Prise en charge de l'onglet technique `Cotations_GF` en deux blocs indépendants : **Bloc A (`A:E`)** (`Ticker`, `Cours`, `Chgt_day`, `Chgt_pct`, `Tradetime`, fraîcheur validée si `<= 2` jours ouvrés en fuseau `Europe/Paris`) et **Bloc B (`G:I`)** (`Ticker_Cle`, `Ticker_Yahoo`, `Cours_Secours` indexés par clé exacte sans décalage de ligne).
+  - Ajout de `Travail_PEA`, `Travail_CTO_PEAPME` et `Cotations_GF` dans `OPTIONAL_LEGACY_SHEETS` et retrait des blocages `isValidDataset` afin de garantir le fonctionnement post-J+30 après suppression des onglets `Travail_*`.
+  - Cascade de cotations à **4 niveaux** pilotée par `quotePriority` (`'gf_first'` par défaut vs `'yahoo_first'`) avec repli sur cache disque atomique `/app/data/findash-quotes-cache.json` (*Last Known Good* Actions EU, Revolut, FX, Crypto — badge orange *« Cours figé au JJ/MM »*) puis `Cours_Secours` / journal (badge bleu *« Cours manuel / journal »*), et exclusion des lignes `isStale` de la moyenne pondérée du `PortfolioDailyPulseCard`.
+- **Moteurs purs isomorphes Front + Back (`src/services/equitiesJournalEngine.ts`, `src/services/patrimoineConsolidationEngine.ts`)** :
+  - Reconstruction comptable complète de `Actions PEA` et `Actions_CTO_PEA_PME` avec clé composite stricte `(Compte, Ticker)`, filtrage silencieux des lignes vierges pré-remplies (`0` / `€0,00`), priorité `Cout Achat > 0`, ordre déterministe à date identique et classification explicite des 9 types (`SOLDE_INITIAL`, `ACHAT`/`BUY`, `VENTE`/`SELL`, `OST_GRATUIT`, `ROMPUS`, `SPLIT`/`REGROUPEMENT`, `FUSION_SORTIE`, `FUSION_ENTREE`, `DIVIDENDE`/`DIV`).
+  - Consolidation unifiée partagée entre `PortfolioTotalsContext`, `server/agentPortfolioService.ts`, `server/snapshotCronService.ts` et `server/monthlyBriefingService.ts` avec bascule réversible **`dataSourceMode`** (`'legacy_travail'` vs `'journal_first'`), 5 poches cash foyer + 2 poches enfants isolées (`0,00 €` foyer & `Historique`), `fiscalOverrides` persistables et génération des lignes canoniques `buildCanonicalSnapshotRows`.
+  - Neutralisation exacte par égalité stricte normalisée (sans `.includes()`) des 11 libellés boursiers doublons dans `Patrimoine` en mode `journal_first`, préservant `Revolut Robo`, `Compte courant Bourso`, `Livret A`, etc., et affichage d'une alerte non bloquante sur `/` et `/sheets`.
+  - Adaptation complète des écrans `Overview`, `PEA`, `PortfolioPage` (`CTO` / `PEA-PME`), `PEAFrance`, `ActionsConsolidees`, `Echeancier`, `DividendsPEA`, `Crypto`, `History` et `SnapshotPatrimoineModal` au moteur unifié sans dépendance bloquante sur `Travail_*`.
+- **Audit Migration (Shadow Check) & Sauvegarde 3-2-1 (`src/services/shadowCheckEngine.ts`, `src/components/ShadowCheckPanel.tsx`, `server/backupService.ts`, `docs/scripts/apps_script_backup_drive.gs`)** :
+  - Nouvel écran **Audit Migration (Shadow Check)** dans `GoogleSheetsWorkspace.tsx` (`/sheets`) et route protégée `POST /api/migration/shadow-check` (lecture seule Google Sheets, `priceSnapshot` figé, 6 contrôles avec passage automatique des Contrôles 1–2 en `ARCHIVÉ (N/A)` post-J+30, lignes correctives prêtes à copier, export `.md`, report 1 clic Cash `PEA France`, sélecteur `dataSourceMode` protégé par `<dialog>` et `quotePriority`).
+  - **Backup quotidien atomique NAS** (`/app/data/backups/YYYY-MM-DD/` en `Europe/Paris`) contenant `sheets-raw.json`, 12 CSV UTF-8 BOM et `settings-public.json` par liste blanche (**zéro secret**), avec rétention **30 jours + conservation permanente du 05 du mois** et routes `GET /api/backups/status` / `POST /api/backups/run`.
+  - **Copie Drive manuelle 1 clic** via scope OAuth minimal `https://www.googleapis.com/auth/drive.file` (`src/services/googleAuth.ts`, `src/context/GoogleAuthContext.tsx`) et script Google Apps Script hebdomadaire `docs/scripts/apps_script_backup_drive.gs` (dossier `Archives_FinDash`, rotation 12 copies).
+- **Documentation & Tests (`docs/AUDIT_GOOGLE_SHEETS_FINDASH.md`, `AUDIT_GOOGLE_SHEETS_FINDASH.pdf`, `public/GUIDE_SOURCES_GOOGLE_SHEETS.txt`, `GUIDE_UTILISATION.md`, `docs/mockups/v4.3-shadow-check-mock.html`, `tests/*.test.ts`)** :
+  - Mise à jour complète de l'audit technique (`8` pages PDF), du guide des sources et du mode d'emploi ; ajout de `34` nouveaux tests automatisés (passant de `95` à **`129/129`** tests au vert sur `47` suites).
+
+### 🐛 Corrigé
+
+- **Persistance serveur Radar Cash (`server/apiRouter.ts`, `server/settingsStore.ts`, `server/schemas.ts`)** : propagation explicite de `cashReconciliationState`, `dataSourceMode`, `quotePriority` et `fiscalOverrides` sur `PUT /api/settings` avec écriture atomique systématique (`.tmp.<pid>` + `fs.rename()`) et rétrocompatibilité `v4.1`/`v4.2`.
+- **Bug silencieux `0 €` sur `Travail_CTO_PEAPME` (`src/services/equitiesJournalEngine.ts`, `server/agentPortfolioService.ts`, `src/pages/Echeancier.tsx`)** : reconnaissance des en-têtes réels `Nombre d'actions`, `Valeur Totale du jour`, `Cours action jour` et `SUM de Total cost of Transaction`.
+- **Durcissement `peaJournalCore.ts` & Radar Cash (`src/services/peaJournalCore.ts`, `src/services/cashReconciliationDomain.ts`)** : suppression du `else` fourre-tout convertissant les types inconnus en `Achat`, conservation des actions gratuites historiques `PEA_Cassio` / `PEA_Orphee`, exclusion stricte des types techniques du Radar Cash et prise en charge des crédits `ROMPUS`.
+- **Calcul Crypto (`src/services/cryptoCalculator.ts`, `src/pages/Crypto.tsx`)** : suppression définitive des quantités codées en dur (`defaultQty`), unification sur le taux `EUR/USD` du bandeau et lecture de `Cout_Achat` comme coût total EUR de toute la ligne (`null` = non renseigné sans PFU artificiel vs `0` = staking/airdrop).
+- **Parité Front / Back / Cron & Continuité `/history` (`tests/frontBackParity.test.ts`, `src/pages/History.tsx`)** : convergence à `<= 0,02 €` sur toutes enveloppes + 7 poches cash + `fiscalOverrides`, ajout du bucket explicite `'Passif'` (`Type = "Passif / Dette"`) et branchement de `normalizeHistoryComparisonRows` pour l'appariement des anciens libellés (`Compte Ordi Bourso`, `PEA PME`, `Invested actions revolut`, `PEA France (titres + cash)`).
+
+---
+
 ## [4.2.0] - 2026-12-08
 
 ### ✨ Nouveautés — Radar Cash ↔ Google Sheets (Option 3), Pouls du Jour & Briefing Lot 2
