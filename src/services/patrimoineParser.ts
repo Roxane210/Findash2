@@ -9,7 +9,7 @@ export type PatrimoineCategoryKey =
   | 'passif'
   | 'autre';
 
-export const PATRIMOINE_DUPLICATE_KEYS = [
+export const PATRIMOINE_BOURSE_DUPLICATE_KEYS = [
   'pea',
   'pea france',
   'pea_france',
@@ -19,11 +19,28 @@ export const PATRIMOINE_DUPLICATE_KEYS = [
   'cto',
   'crowdfunding',
   'invested actions revolut',
-  'revolut',
-  'crypto',
 ] as const;
 
-const PATRIMOINE_DUPLICATE_SET = new Set<string>(PATRIMOINE_DUPLICATE_KEYS);
+export const PATRIMOINE_CRYPTO_DUPLICATE_KEYS = [
+  'crypto',
+  'cryptos',
+  'bitcoin',
+  'btc',
+  'ether',
+  'ethereum',
+  'eth',
+  'solana',
+  'sol',
+] as const;
+
+export const PATRIMOINE_DUPLICATE_KEYS = [
+  ...PATRIMOINE_BOURSE_DUPLICATE_KEYS,
+  'revolut',
+  ...PATRIMOINE_CRYPTO_DUPLICATE_KEYS,
+] as const;
+
+const PATRIMOINE_BOURSE_DUPLICATE_SET = new Set<string>(PATRIMOINE_BOURSE_DUPLICATE_KEYS);
+const PATRIMOINE_CRYPTO_DUPLICATE_SET = new Set<string>(PATRIMOINE_CRYPTO_DUPLICATE_KEYS);
 
 export interface NeutralizedPatrimoineDuplicate {
   readonly name: string;
@@ -42,19 +59,35 @@ export function normalizePatrimoineRowKey(rawName: string): string {
 }
 
 /**
- * Égalité stricte (jamais `.includes()`) sur la liste fermée des doublons `Patrimoine`,
- * plus les libellés qualifiés de `PEA France` (ex. `PEA France (Bourso)`).
+ * Détecte si une ligne `Patrimoine` est un doublon d'une enveloppe gérée en direct
+ * (Bourse, Crowdfunding, Crypto), tout en préservant les comptes bancaires cash (`REVOLUT` + `Type = Cash`,
+ * `REVOLUT Robo`, `Compte courant Bourso`, `Compte epargne bourso`, etc.).
  */
-export function isPatrimoineDuplicateName(rawName: string): boolean {
-  const key = normalizePatrimoineRowKey(rawName);
-  if (key.length === 0) return false;
-  if (PATRIMOINE_DUPLICATE_SET.has(key)) return true;
+export function isDuplicateBoursePatrimoineLabel(label: string, type?: string): boolean {
+  const normalizedLabel = normalizePatrimoineRowKey(label);
+  if (normalizedLabel.length === 0) return false;
+  const normalizedType = normalizePatrimoineRowKey(type ?? '');
+
+  if (normalizedType === 'crypto' || PATRIMOINE_CRYPTO_DUPLICATE_SET.has(normalizedLabel)) {
+    return true;
+  }
+
+  if (normalizedLabel === 'revolut') {
+    return normalizedType !== 'cash';
+  }
+
+  if (PATRIMOINE_BOURSE_DUPLICATE_SET.has(normalizedLabel)) {
+    return true;
+  }
+
   return (
-    key.startsWith('pea france ') ||
-    key.startsWith('pea_france ') ||
-    key.startsWith('pea france(')
+    normalizedLabel.startsWith('pea france ') ||
+    normalizedLabel.startsWith('pea_france ') ||
+    normalizedLabel.startsWith('pea france(')
   );
 }
+
+export const isPatrimoineDuplicateName = isDuplicateBoursePatrimoineLabel;
 
 export interface ParsedPatrimoineRow {
   name: string;
@@ -350,7 +383,8 @@ export function detectPatrimoineDuplicates(
     if (lowerName.includes('cassio') || lowerName.includes('orphee') || lowerName.includes('orphée')) {
       continue;
     }
-    if (!isPatrimoineDuplicateName(rawName)) continue;
+    const typeRaw = resolvePatrimoineType(row);
+    if (!isDuplicateBoursePatrimoineLabel(rawName, typeRaw)) continue;
     const parsedVal =
       parseNum(row['Valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant'] ?? row['Total'] ?? row.valeur) ?? 0;
     if (parsedVal === 0) continue;
@@ -359,7 +393,7 @@ export function detectPatrimoineDuplicates(
       normalizedKey: normalizePatrimoineRowKey(rawName),
       rawValueEur: parsedVal,
       isBlocked: parsePatrimoineBlocked(row),
-      typeRaw: resolvePatrimoineType(row),
+      typeRaw,
     });
   }
   return found;
@@ -405,7 +439,7 @@ export function summarizePatrimoineRows(
     const typeRaw = resolvePatrimoineType(row);
     const isBlocked = parsePatrimoineBlocked(row);
 
-    if (neutralizeDuplicates && isPatrimoineDuplicateName(rawName)) {
+    if (neutralizeDuplicates && isDuplicateBoursePatrimoineLabel(rawName, typeRaw)) {
       if (parsedVal !== 0) {
         neutralizedDuplicates.push({
           name: rawName,

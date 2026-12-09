@@ -17,6 +17,7 @@ import {
   type PriceSnapshot,
 } from '../src/services/patrimoineConsolidationEngine';
 import {
+  isDuplicateBoursePatrimoineLabel,
   isPatrimoineDuplicateName,
   summarizePatrimoineRows,
 } from '../src/services/patrimoineParser';
@@ -204,27 +205,41 @@ describe('Lot 2 Jalon 4 — patrimoineConsolidationEngine, Crypto unifié & Cont
     assert.equal(isPatrimoineDuplicateName('Compte courant Bourso'), false);
     assert.equal(isPatrimoineDuplicateName('Assurance Vie Linxea'), false);
 
+    assert.equal(isDuplicateBoursePatrimoineLabel('REVOLUT', 'Cash'), false);
+    assert.equal(isDuplicateBoursePatrimoineLabel('REVOLUT', 'Actions'), true);
+    assert.equal(isDuplicateBoursePatrimoineLabel('REVOLUT Robo', 'Épargne'), false);
+    assert.equal(isDuplicateBoursePatrimoineLabel('Compte epargne bourso', 'Cash'), false);
+    assert.equal(isDuplicateBoursePatrimoineLabel('BITCOIN', 'Crypto'), true);
+    assert.equal(isDuplicateBoursePatrimoineLabel('SOLANA', 'Crypto'), true);
+    assert.equal(isDuplicateBoursePatrimoineLabel('ETHER', 'Crypto'), true);
+    assert.equal(isDuplicateBoursePatrimoineLabel('Mon Token Custom', 'Crypto'), true);
+
     const summary = summarizePatrimoineRows(
       [
-        { Nom: 'Revolut', Type: 'Actions', Valeur: '1000', Bloqué: 'FALSE' },
+        { Nom: 'REVOLUT', Type: 'Cash', Valeur: '10370', Bloqué: 'FALSE' },
+        { Nom: 'Invested actions revolut', Type: 'Actions', Valeur: '28840,07', Bloqué: 'FALSE' },
+        { Nom: 'BITCOIN', Type: 'Crypto', Valeur: '20000', Bloqué: 'FALSE' },
+        { Nom: 'SOLANA', Type: 'Crypto', Valeur: '4000', Bloqué: 'FALSE' },
+        { Nom: 'ETHER', Type: 'Crypto', Valeur: '2376,74', Bloqué: 'FALSE' },
         { Nom: 'PEA France (Bourso)', Type: 'Actions', Valeur: '16093,37', Bloqué: 'TRUE' },
-        { Nom: 'Revolut Robo', Type: 'Épargne', Valeur: '4850', Bloqué: 'FALSE' },
+        { Nom: 'REVOLUT Robo', Type: 'Épargne', Valeur: '4850', Bloqué: 'FALSE' },
+        { Nom: 'Compte epargne bourso', Type: 'Cash', Valeur: '15000', Bloqué: 'FALSE' },
         { Nom: 'Compte courant Bourso', Type: 'Cash', Valeur: '7240', Bloqué: 'FALSE' },
         { Nom: 'Prêt Travaux', Type: 'Crédit', Valeur: '8000', Bloqué: 'FALSE' },
       ],
       { neutralizeDuplicates: true }
     );
-    assert.equal(summary.neutralizedDuplicates.length, 2);
+    assert.equal(summary.neutralizedDuplicates.length, 5);
     assert.deepEqual(
       summary.neutralizedDuplicates.map((d) => d.name),
-      ['Revolut', 'PEA France (Bourso)']
+      ['Invested actions revolut', 'BITCOIN', 'SOLANA', 'ETHER', 'PEA France (Bourso)']
     );
     assert.deepEqual(
       summary.items.map((i) => i.name),
-      ['Revolut Robo', 'Compte courant Bourso', 'Prêt Travaux']
+      ['REVOLUT', 'REVOLUT Robo', 'Compte epargne bourso', 'Compte courant Bourso', 'Prêt Travaux']
     );
-    assert.equal(summary.items[2].canonicalType, 'Passif / Dette');
-    assert.equal(summary.items[2].value, -8000);
+    assert.equal(summary.items[4].canonicalType, 'Passif / Dette');
+    assert.equal(summary.items[4].value, -8000);
 
     // Vérification bout-en-bout en mode journal_first : écart <= 0,02 € avec PEA France (Bourso)
     const qualifiedPriceSnapshot: PriceSnapshot = {

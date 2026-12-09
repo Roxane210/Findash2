@@ -670,12 +670,15 @@ describe('Lot 2 Jalon 8 — shadowCheckEngine, backupService & Routes REST', () 
 
     it('expose la ventilation ligne par ligne du Contrôle 3 (details + markdownReport) et met en évidence tout écart > 0,02 €', () => {
       const { nowDate, priceSnapshot, sheets, peaCashPockets } = buildBaseReadyFixture();
-      // Remplace "Crypto" par "Cryptos" dans Patrimoine pour reproduire un libellé non neutralisé + écart sur le poste Crypto
+      // Remplace "Crypto" par un libellé hors-liste + ajoute une ligne Actions non neutralisée
       const mismatchSheets: ShadowCheckSheetsInput = {
         ...sheets,
-        patrimoineRows: (sheets.patrimoineRows ?? []).map((r) =>
-          r['Nom'] === 'Crypto' ? { ...r, Nom: 'Cryptos' } : r
-        ),
+        patrimoineRows: [
+          ...(sheets.patrimoineRows ?? []).map((r) =>
+            r['Nom'] === 'Crypto' ? { ...r, Nom: 'Kraken Wallet', Type: 'Divers' } : r
+          ),
+          { Nom: 'Actions Diverses', Type: 'Actions', Valeur: 500, Bloqué: 'FALSE' },
+        ],
       };
 
       const res = runShadowCheck({
@@ -714,7 +717,7 @@ describe('Lot 2 Jalon 8 — shadowCheckEngine, backupService & Routes REST', () 
       assert.equal(cryptoRow['status'], 'ERROR');
 
       const suspectRow = c3Details.find(
-        (d) => d['Poste / Enveloppe'] === 'Patrimoine (non neutralisé) · Cryptos'
+        (d) => d['Poste / Enveloppe'] === 'Patrimoine (non neutralisé) · Actions Diverses'
       );
       assert.ok(suspectRow);
       assert.equal(suspectRow['status'], 'WARNING');

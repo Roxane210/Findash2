@@ -20,8 +20,9 @@ import {
   type ValuedEquityPosition,
 } from './patrimoineConsolidationEngine';
 import {
-  isPatrimoineDuplicateName,
+  isDuplicateBoursePatrimoineLabel,
   normalizePatrimoineRowKey,
+  PATRIMOINE_CRYPTO_DUPLICATE_KEYS,
 } from './patrimoineParser';
 import type { PeaCashPocketsMap } from './peaCashDomain';
 import { normalizeFrenchTickerForYahoo } from './peaJournalCore';
@@ -583,19 +584,31 @@ function buildContinuityBreakdown(params: {
     offMarket: 0,
   };
 
+  const cryptoKeysSet = new Set<string>(PATRIMOINE_CRYPTO_DUPLICATE_KEYS);
+
   for (const item of legacyResult.household.offMarketItems) {
     const key = normalizePatrimoineRowKey(item.name);
+    const typeNorm = normalizePatrimoineRowKey(item.typeRaw);
     if (key === 'pea') {
       legacyBuckets.pea += item.value;
-    } else if (key === 'pea france' || key === 'pea_france') {
+    } else if (
+      key === 'pea france' ||
+      key === 'pea_france' ||
+      key.startsWith('pea france ') ||
+      key.startsWith('pea_france ') ||
+      key.startsWith('pea france(')
+    ) {
       legacyBuckets.peaFranceRaw += item.value;
     } else if (key === 'pea pme' || key === 'pea-pme') {
       legacyBuckets.peaPme += item.value;
     } else if (key === 'compte ordi bourso' || key === 'cto') {
       legacyBuckets.cto += item.value;
-    } else if (key === 'invested actions revolut' || key === 'revolut') {
+    } else if (
+      key === 'invested actions revolut' ||
+      (key === 'revolut' && isDuplicateBoursePatrimoineLabel(item.name, item.typeRaw))
+    ) {
       legacyBuckets.revolut += item.value;
-    } else if (key === 'crypto') {
+    } else if (typeNorm === 'crypto' || cryptoKeysSet.has(key)) {
       legacyBuckets.crypto += item.value;
     } else if (key === 'crowdfunding') {
       legacyBuckets.crowdfunding += item.value;
@@ -1139,7 +1152,7 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
   const neutralizedDuplicates = journalResult.neutralizedDuplicates;
 
   const unneutralized = journalResult.household.offMarketItems.filter((item) =>
-    isPatrimoineDuplicateName(item.name)
+    isDuplicateBoursePatrimoineLabel(item.name, item.typeRaw)
   );
   if (unneutralized.length > 0) {
     c3Issues.push({

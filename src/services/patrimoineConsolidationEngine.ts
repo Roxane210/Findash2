@@ -32,7 +32,7 @@ import {
 } from './peaJournalCore';
 import {
   detectPatrimoineDuplicates,
-  isPatrimoineDuplicateName,
+  isDuplicateBoursePatrimoineLabel,
   summarizePatrimoineRows,
   type NeutralizedPatrimoineDuplicate,
   type ParsedPatrimoineRow,
@@ -787,7 +787,7 @@ export function buildCanonicalSnapshotRows(
   for (const item of consolidated.household.offMarketItems) {
     if (
       consolidated.dataSourceMode === 'legacy_travail' &&
-      isPatrimoineDuplicateName(item.name)
+      isDuplicateBoursePatrimoineLabel(item.name, item.typeRaw)
     ) {
       continue;
     }
