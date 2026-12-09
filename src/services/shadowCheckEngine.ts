@@ -19,7 +19,10 @@ import {
   type PriceSnapshot,
   type ValuedEquityPosition,
 } from './patrimoineConsolidationEngine';
-import { isPatrimoineDuplicateName } from './patrimoineParser';
+import {
+  isPatrimoineDuplicateName,
+  normalizePatrimoineRowKey,
+} from './patrimoineParser';
 import type { PeaCashPocketsMap } from './peaCashDomain';
 import { normalizeFrenchTickerForYahoo } from './peaJournalCore';
 import type { DataSourceMode, QuotePriority } from './settingsClient';
@@ -148,6 +151,7 @@ export interface ShadowCheckResult {
     ShadowCheckItem,
   ];
   readonly peaFranceReconciliation: ShadowCheckPeaFranceReconciliation;
+  readonly continuityBreakdown: ReadonlyArray<ContinuityBreakdownRow>;
   readonly suggestedSheetRows: ReadonlyArray<SuggestedSheetRow>;
   readonly markdownReport: string;
 }
@@ -554,6 +558,136 @@ function buildAnomalyFix(
   return null;
 }
 
+export interface ContinuityBreakdownRow {
+  readonly poste: string;
+  readonly legacyEur: number;
+  readonly journalEur: number;
+  readonly deltaEur: number;
+  readonly status: 'OK' | 'WARNING' | 'ERROR';
+  readonly isMainEnvelope: boolean;
+}
+
+function buildContinuityBreakdown(params: {
+  legacyResult: PatrimoineConsolidationResult;
+  journalComp: PatrimoineConsolidationResult;
+}): ContinuityBreakdownRow[] {
+  const { legacyResult, journalComp } = params;
+  const legacyBuckets = {
+    pea: 0,
+    peaFranceRaw: 0,
+    peaPme: 0,
+    cto: 0,
+    revolut: 0,
+    crypto: 0,
+    crowdfunding: 0,
+    offMarket: 0,
+  };
+
+  for (const item of legacyResult.household.offMarketItems) {
+    const key = normalizePatrimoineRowKey(item.name);
+    if (key === 'pea') {
+      legacyBuckets.pea += item.value;
+    } else if (key === 'pea france' || key === 'pea_france') {
+      legacyBuckets.peaFranceRaw += item.value;
+    } else if (key === 'pea pme' || key === 'pea-pme') {
+      legacyBuckets.peaPme += item.value;
+    } else if (key === 'compte ordi bourso' || key === 'cto') {
+      legacyBuckets.cto += item.value;
+    } else if (key === 'invested actions revolut' || key === 'revolut') {
+      legacyBuckets.revolut += item.value;
+    } else if (key === 'crypto') {
+      legacyBuckets.crypto += item.value;
+    } else if (key === 'crowdfunding') {
+      legacyBuckets.crowdfunding += item.value;
+    } else {
+      legacyBuckets.offMarket += item.value;
+    }
+  }
+
+  const legacyPeaFranceStocksPart = round2(
+    legacyBuckets.peaFranceRaw - legacyResult.household.cashPockets.peaFranceSheetReconciledCashEur
+  );
+  const legacyCashTotal = round2(
+    legacyResult.household.cashPockets.PEA +
+      legacyResult.household.cashPockets.PEA_PME +
+      legacyResult.household.cashPockets.CTO +
+      legacyResult.household.cashPockets.REVOLUT +
+      legacyResult.household.cashPockets.peaFranceSheetReconciledCashEur +
+      legacyResult.household.cashPockets.peaFranceBlockedSurplusEur
+  );
+  const journalOffMarketTotal = round2(
+    journalComp.household.offMarketItems.reduce((s, item) => s + item.value, 0)
+  );
+
+  const makeRow = (
+    poste: string,
+    legacyVal: number,
+    journalVal: number,
+    isMainEnvelope = true
+  ): ContinuityBreakdownRow => {
+    const legacyEur = round2(legacyVal);
+    const journalEur = round2(journalVal);
+    const deltaEur = round2(journalEur - legacyEur);
+    const absDelta = Math.abs(deltaEur);
+    const status: 'OK' | 'WARNING' | 'ERROR' =
+      absDelta > 50 ? 'ERROR' : absDelta > 0.02 ? 'WARNING' : 'OK';
+    return { poste, legacyEur, journalEur, deltaEur, status, isMainEnvelope };
+  };
+
+  const rows: ContinuityBreakdownRow[] = [
+    makeRow('PEA', legacyBuckets.pea, journalComp.household.envelopes.peaStocksEur),
+    makeRow(
+      'PEA France',
+      legacyPeaFranceStocksPart,
+      journalComp.household.envelopes.peaFranceStocksEur
+    ),
+    makeRow('PEA-PME', legacyBuckets.peaPme, journalComp.household.envelopes.peaPmeStocksEur),
+    makeRow('CTO', legacyBuckets.cto, journalComp.household.envelopes.ctoStocksEur),
+    makeRow('Revolut', legacyBuckets.revolut, journalComp.household.envelopes.revolutStocksEur),
+    makeRow('Crypto', legacyBuckets.crypto, journalComp.household.envelopes.cryptoEur),
+    makeRow(
+      'Crowdfunding',
+      legacyBuckets.crowdfunding,
+      journalComp.household.envelopes.crowdfundingEur
+    ),
+    makeRow(
+      'Poches Cash Foyer',
+      legacyCashTotal,
+      journalComp.household.cashPockets.totalHouseholdCashEur
+    ),
+    makeRow('Actifs & Passifs Hors-Bourse', legacyBuckets.offMarket, journalOffMarketTotal),
+    makeRow(
+      'TOTAL PATRIMOINE FOYER',
+      legacyResult.household.netWorthBrutEur,
+      journalComp.household.netWorthBrutEur,
+      false
+    ),
+  ];
+
+  // Ajoute les lignes non neutralisées de Patrimoine pour repérer d'éventuels intitulés divergents (ex. Cryptos, PEA-France)
+  const nonNeutralizedRows: ContinuityBreakdownRow[] = journalComp.household.offMarketItems.map(
+    (item) => {
+      const suspectBourse =
+        item.categoryKey === 'bourse' ||
+        item.categoryKey === 'crypto' ||
+        item.categoryKey === 'crowdfunding';
+      const val = round2(item.value);
+      return {
+        poste: `Patrimoine (non neutralisé) · ${item.name}`,
+        legacyEur: val,
+        journalEur: val,
+        deltaEur: 0,
+        status: suspectBourse ? 'WARNING' : 'OK',
+        isMainEnvelope: false,
+      };
+    }
+  );
+  nonNeutralizedRows.sort((a, b) => (a.status === b.status ? 0 : a.status === 'WARNING' ? -1 : 1));
+  rows.push(...nonNeutralizedRows);
+
+  return rows;
+}
+
 function buildMarkdownReport(params: {
   readonly status: ShadowCheckVerdict;
   readonly generatedAtIso: string;
@@ -562,6 +696,7 @@ function buildMarkdownReport(params: {
   readonly priceSnapshot: ShadowCheckResult['priceSnapshot'];
   readonly checks: ShadowCheckResult['checks'];
   readonly peaFranceReconciliation: ShadowCheckPeaFranceReconciliation;
+  readonly continuityBreakdown: ReadonlyArray<ContinuityBreakdownRow>;
   readonly suggestedSheetRows: ReadonlyArray<SuggestedSheetRow>;
 }): string {
   const verdictLabel =
@@ -600,6 +735,20 @@ function buildMarkdownReport(params: {
       (c) => `| ${c.id} | ${c.title} | ${statusIcon(c.status)} | ${c.summary.replace(/\|/g, '\\|')} |`
     ),
   ];
+
+  if (params.continuityBreakdown.length > 0) {
+    lines.push(
+      '',
+      '## Ventilation ligne par ligne (Contrôle 3 — Continuité Foyer)',
+      '',
+      '| Poste / Enveloppe | legacy_travail | journal_first | Écart € | Statut |',
+      '| :--- | ---: | ---: | ---: | :--- |',
+      ...params.continuityBreakdown.map(
+        (r) =>
+          `| ${r.poste.replace(/\|/g, '\\|')} | ${formatNumberFr(r.legacyEur)} € | ${formatNumberFr(r.journalEur)} € | ${r.deltaEur > 0 ? '+' : ''}${formatNumberFr(r.deltaEur)} € | ${r.status} |`
+      )
+    );
+  }
 
   const allIssues = params.checks.flatMap((c) =>
     c.issues.map((iss) => ({ checkId: c.id, ...iss }))
@@ -1002,6 +1151,7 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
 
   let continuityDeltaEur = 0;
   let journalSimulatedNetWorthEur = journalResult.household.netWorthBrutEur;
+  let journalForComparison: PatrimoineConsolidationResult = journalResult;
 
   if (hasTravailSheets || settings.dataSourceMode === 'legacy_travail') {
     const rawContinuityDelta = round2(
@@ -1023,8 +1173,26 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
         simWithCash.household.netWorthBrutEur - legacyResult.household.netWorthBrutEur
       );
       journalSimulatedNetWorthEur = simWithCash.household.netWorthBrutEur;
+      journalForComparison = simWithCash;
     } else {
       continuityDeltaEur = rawContinuityDelta;
+    }
+  }
+
+  const continuityBreakdown = buildContinuityBreakdown({
+    legacyResult,
+    journalComp: journalForComparison,
+  });
+
+  if (hasTravailSheets || settings.dataSourceMode === 'legacy_travail') {
+    for (const row of continuityBreakdown) {
+      if (!row.isMainEnvelope || Math.abs(row.deltaEur) <= 0.02) continue;
+      c3Issues.push({
+        severity: Math.abs(row.deltaEur) > 50 ? 'error' : 'warning',
+        code: 'CONTINUITY_POST_MISMATCH',
+        message: `Poste « ${row.poste} » : legacy_travail = ${formatNumberFr(row.legacyEur)} € vs journal_first = ${formatNumberFr(row.journalEur)} € (écart ${row.deltaEur > 0 ? '+' : ''}${formatNumberFr(row.deltaEur)} €).`,
+        envelope: row.poste,
+      });
     }
   }
 
@@ -1526,20 +1694,13 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
       summary: c3Summary,
       thresholds:
         'Vert : écart ≤ 1,00 € (doublons Patrimoine en Vert/Info sous legacy_travail) · Orange : 1–50 €, cash PEA France à reporter ou doublon à nettoyer en journal_first · Rouge : > 50 €',
-      details: [
-        {
-          legacyNetWorthBrutEur: legacyResult.household.netWorthBrutEur,
-          journalNetWorthBrutEur: journalSimulatedNetWorthEur,
-          continuityDeltaEur,
-          detectedPeaFranceCashEur: detectedCashEur,
-          currentPeaFrancePocketEur: currentPocketEur,
-          neutralizedDuplicatesCount: neutralizedDuplicates.length,
-          neutralizedDuplicates: neutralizedDuplicates.map((d) => ({
-            name: d.name,
-            rawValueEur: d.rawValueEur,
-          })),
-        },
-      ],
+      details: continuityBreakdown.map((row) => ({
+        'Poste / Enveloppe': row.poste,
+        'legacy_travail (EUR)': row.legacyEur,
+        'journal_first (EUR)': row.journalEur,
+        absDiffEur: row.deltaEur,
+        status: row.status,
+      })),
       issues: c3Issues,
       suggestedFixes: [],
     },
@@ -1620,6 +1781,7 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
     priceSnapshot: snapshotMeta,
     checks,
     peaFranceReconciliation,
+    continuityBreakdown,
     suggestedSheetRows,
   });
 
@@ -1632,6 +1794,7 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
     counts,
     checks,
     peaFranceReconciliation,
+    continuityBreakdown,
     suggestedSheetRows,
     markdownReport,
   };

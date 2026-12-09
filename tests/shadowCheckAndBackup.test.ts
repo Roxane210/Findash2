@@ -667,6 +667,70 @@ describe('Lot 2 Jalon 8 — shadowCheckEngine, backupService & Routes REST', () 
       assert.equal(cols[7], '2,0000');
       assert.equal(cols[8], '');
     });
+
+    it('expose la ventilation ligne par ligne du Contrôle 3 (details + markdownReport) et met en évidence tout écart > 0,02 €', () => {
+      const { nowDate, priceSnapshot, sheets, peaCashPockets } = buildBaseReadyFixture();
+      // Remplace "Crypto" par "Cryptos" dans Patrimoine pour reproduire un libellé non neutralisé + écart sur le poste Crypto
+      const mismatchSheets: ShadowCheckSheetsInput = {
+        ...sheets,
+        patrimoineRows: (sheets.patrimoineRows ?? []).map((r) =>
+          r['Nom'] === 'Crypto' ? { ...r, Nom: 'Cryptos' } : r
+        ),
+      };
+
+      const res = runShadowCheck({
+        sheets: mismatchSheets,
+        priceSnapshot,
+        settings: {
+          dataSourceMode: 'legacy_travail',
+          quotePriority: 'gf_first',
+          peaCashPockets,
+        },
+        nowDate,
+      });
+
+      const c3Details = res.checks[2].details;
+      const postes = c3Details.map((d) => d['Poste / Enveloppe']);
+      for (const expectedPoste of [
+        'PEA',
+        'PEA France',
+        'PEA-PME',
+        'CTO',
+        'Revolut',
+        'Crypto',
+        'Crowdfunding',
+        'Poches Cash Foyer',
+        'Actifs & Passifs Hors-Bourse',
+        'TOTAL PATRIMOINE FOYER',
+      ]) {
+        assert.equal(postes.includes(expectedPoste), true, `Poste manquant: ${expectedPoste}`);
+      }
+
+      const cryptoRow = c3Details.find((d) => d['Poste / Enveloppe'] === 'Crypto');
+      assert.ok(cryptoRow);
+      assert.equal(cryptoRow['legacy_travail (EUR)'], 0);
+      assert.equal(cryptoRow['journal_first (EUR)'], 8000);
+      assert.equal(cryptoRow['absDiffEur'], 8000);
+      assert.equal(cryptoRow['status'], 'ERROR');
+
+      const suspectRow = c3Details.find(
+        (d) => d['Poste / Enveloppe'] === 'Patrimoine (non neutralisé) · Cryptos'
+      );
+      assert.ok(suspectRow);
+      assert.equal(suspectRow['status'], 'WARNING');
+
+      assert.equal(
+        res.checks[2].issues.some(
+          (i) => i.code === 'CONTINUITY_POST_MISMATCH' && i.envelope === 'Crypto'
+        ),
+        true
+      );
+      assert.equal(
+        res.markdownReport.includes('| Poste / Enveloppe | legacy_travail | journal_first | Écart € | Statut |'),
+        true
+      );
+      assert.equal(res.markdownReport.includes('| Crypto | 0,00 € | 8\u202f000,00 € | +8\u202f000,00 € | ERROR |') || res.markdownReport.includes('| Crypto | 0,00 € |'), true);
+    });
   });
 
   describe('Service backupService (atomique, BOM UTF-8, zéro secret, purge 30 j + 05)', () => {

@@ -32,6 +32,7 @@ import {
 } from './peaJournalCore';
 import {
   detectPatrimoineDuplicates,
+  isPatrimoineDuplicateName,
   summarizePatrimoineRows,
   type NeutralizedPatrimoineDuplicate,
   type ParsedPatrimoineRow,
@@ -786,9 +787,7 @@ export function buildCanonicalSnapshotRows(
   for (const item of consolidated.household.offMarketItems) {
     if (
       consolidated.dataSourceMode === 'legacy_travail' &&
-      ['pea', 'pea france', 'pea_france', 'pea pme', 'pea-pme', 'compte ordi bourso', 'cto', 'crowdfunding', 'invested actions revolut', 'revolut', 'crypto'].includes(
-        item.name.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      )
+      isPatrimoineDuplicateName(item.name)
     ) {
       continue;
     }
