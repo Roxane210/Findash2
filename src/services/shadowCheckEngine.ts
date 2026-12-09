@@ -562,8 +562,11 @@ function buildAnomalyFix(
 export interface ContinuityBreakdownRow {
   readonly poste: string;
   readonly legacyEur: number;
+  readonly sourceEur: number;
   readonly journalEur: number;
   readonly deltaEur: number;
+  readonly engineDeltaEur: number;
+  readonly isStalePatrimoineOnly: boolean;
   readonly status: 'OK' | 'WARNING' | 'ERROR';
   readonly isMainEnvelope: boolean;
 }
@@ -635,49 +638,141 @@ function buildContinuityBreakdown(params: {
   const makeRow = (
     poste: string,
     legacyVal: number,
+    sourceVal: number,
     journalVal: number,
-    isMainEnvelope = true
+    options?: {
+      isMainEnvelope?: boolean;
+      canBeStalePatrimoine?: boolean;
+    }
   ): ContinuityBreakdownRow => {
+    const isMainEnvelope = options?.isMainEnvelope ?? true;
+    const canBeStalePatrimoine = options?.canBeStalePatrimoine ?? false;
     const legacyEur = round2(legacyVal);
+    const sourceEur = round2(sourceVal);
     const journalEur = round2(journalVal);
     const deltaEur = round2(journalEur - legacyEur);
+    const engineDeltaEur = round2(journalEur - sourceEur);
     const absDelta = Math.abs(deltaEur);
+    const absEngineDelta = Math.abs(engineDeltaEur);
+
+    // Une enveloppe est considérée comme simple "écart de cellule figée Patrimoine" uniquement si :
+    // 1. elle est bien présente et neutralisée dans Patrimoine (legacyEur > 0.02 et journalEur > 0.02),
+    // 2. l'onglet source legacy (Travail_* / Revolut / Crypto / Crowdfunding) concorde avec journal_first (<= 50 € ou <= 1 % pour tolérer un écart de cours intra-journée Travail vs live).
+    const engineTolerance = Math.max(50, Math.abs(journalEur) * 0.01);
+    const isStalePatrimoineOnly =
+      canBeStalePatrimoine &&
+      absDelta > 0.02 &&
+      Math.abs(legacyEur) > 0.02 &&
+      Math.abs(journalEur) > 0.02 &&
+      absEngineDelta <= engineTolerance;
+
     const status: 'OK' | 'WARNING' | 'ERROR' =
-      absDelta > 50 ? 'ERROR' : absDelta > 0.02 ? 'WARNING' : 'OK';
-    return { poste, legacyEur, journalEur, deltaEur, status, isMainEnvelope };
+      absDelta <= 0.02
+        ? 'OK'
+        : isStalePatrimoineOnly
+        ? 'WARNING'
+        : absDelta > 50
+        ? 'ERROR'
+        : 'WARNING';
+
+    return {
+      poste,
+      legacyEur,
+      sourceEur,
+      journalEur,
+      deltaEur,
+      engineDeltaEur,
+      isStalePatrimoineOnly,
+      status,
+      isMainEnvelope,
+    };
   };
 
+  const legacyEnv = legacyResult.household.envelopes;
+  const journalEnv = journalComp.household.envelopes;
+
   const rows: ContinuityBreakdownRow[] = [
-    makeRow('PEA', legacyBuckets.pea, journalComp.household.envelopes.peaStocksEur),
+    makeRow('PEA', legacyBuckets.pea, legacyEnv.peaStocksEur, journalEnv.peaStocksEur),
     makeRow(
       'PEA France',
       legacyPeaFranceStocksPart,
-      journalComp.household.envelopes.peaFranceStocksEur
+      legacyEnv.peaFranceStocksEur,
+      journalEnv.peaFranceStocksEur
     ),
-    makeRow('PEA-PME', legacyBuckets.peaPme, journalComp.household.envelopes.peaPmeStocksEur),
-    makeRow('CTO', legacyBuckets.cto, journalComp.household.envelopes.ctoStocksEur),
-    makeRow('Revolut', legacyBuckets.revolut, journalComp.household.envelopes.revolutStocksEur),
-    makeRow('Crypto', legacyBuckets.crypto, journalComp.household.envelopes.cryptoEur),
+    makeRow('PEA-PME', legacyBuckets.peaPme, legacyEnv.peaPmeStocksEur, journalEnv.peaPmeStocksEur, {
+      canBeStalePatrimoine: true,
+    }),
+    makeRow('CTO', legacyBuckets.cto, legacyEnv.ctoStocksEur, journalEnv.ctoStocksEur, {
+      canBeStalePatrimoine: true,
+    }),
+    makeRow('Revolut', legacyBuckets.revolut, legacyEnv.revolutStocksEur, journalEnv.revolutStocksEur, {
+      canBeStalePatrimoine: true,
+    }),
+    makeRow('Crypto', legacyBuckets.crypto, legacyEnv.cryptoEur, journalEnv.cryptoEur, {
+      canBeStalePatrimoine: true,
+    }),
     makeRow(
       'Crowdfunding',
       legacyBuckets.crowdfunding,
-      journalComp.household.envelopes.crowdfundingEur
+      legacyEnv.crowdfundingEur,
+      journalEnv.crowdfundingEur,
+      { canBeStalePatrimoine: true }
     ),
     makeRow(
       'Poches Cash Foyer',
       legacyCashTotal,
+      legacyCashTotal,
       journalComp.household.cashPockets.totalHouseholdCashEur
     ),
-    makeRow('Actifs & Passifs Hors-Bourse', legacyBuckets.offMarket, journalOffMarketTotal),
     makeRow(
-      'TOTAL PATRIMOINE FOYER',
-      legacyResult.household.netWorthBrutEur,
-      journalComp.household.netWorthBrutEur,
-      false
+      'Actifs & Passifs Hors-Bourse',
+      legacyBuckets.offMarket,
+      legacyBuckets.offMarket,
+      journalOffMarketTotal
     ),
   ];
 
-  // Ajoute les lignes non neutralisées de Patrimoine pour repérer d'éventuels intitulés divergents (ex. Cryptos, PEA-France)
+  const stalePatrimoineDeltaSum = round2(
+    rows
+      .filter((r) => r.isMainEnvelope && r.isStalePatrimoineOnly)
+      .reduce((s, r) => s + r.deltaEur, 0)
+  );
+  const totalDelta = round2(
+    journalComp.household.netWorthBrutEur - legacyResult.household.netWorthBrutEur
+  );
+  const residualTotalDelta = round2(totalDelta - stalePatrimoineDeltaSum);
+  const hasAnyRowError = rows.some((r) => r.status === 'ERROR');
+  const totalStatus: 'OK' | 'WARNING' | 'ERROR' =
+    Math.abs(totalDelta) <= 0.02
+      ? 'OK'
+      : hasAnyRowError || Math.abs(residualTotalDelta) > 50
+      ? 'ERROR'
+      : 'WARNING';
+
+  rows.push({
+    poste: 'TOTAL PATRIMOINE FOYER',
+    legacyEur: round2(legacyResult.household.netWorthBrutEur),
+    sourceEur: round2(
+      legacyEnv.peaStocksEur +
+        legacyEnv.peaFranceStocksEur +
+        legacyEnv.peaPmeStocksEur +
+        legacyEnv.ctoStocksEur +
+        legacyEnv.revolutStocksEur +
+        legacyEnv.cryptoEur +
+        legacyEnv.crowdfundingEur +
+        legacyCashTotal +
+        legacyBuckets.offMarket
+    ),
+    journalEur: round2(journalComp.household.netWorthBrutEur),
+    deltaEur: totalDelta,
+    engineDeltaEur: residualTotalDelta,
+    isStalePatrimoineOnly:
+      Math.abs(totalDelta) > 0.02 && !hasAnyRowError && Math.abs(residualTotalDelta) <= 50,
+    status: totalStatus,
+    isMainEnvelope: false,
+  });
+
+  // Ajoute les lignes non neutralisées de Patrimoine pour repérer d'éventuels intitulés divergents
   const nonNeutralizedRows: ContinuityBreakdownRow[] = journalComp.household.offMarketItems.map(
     (item) => {
       const suspectBourse =
@@ -688,8 +783,11 @@ function buildContinuityBreakdown(params: {
       return {
         poste: `Patrimoine (non neutralisé) · ${item.name}`,
         legacyEur: val,
+        sourceEur: val,
         journalEur: val,
         deltaEur: 0,
+        engineDeltaEur: 0,
+        isStalePatrimoineOnly: false,
         status: suspectBourse ? 'WARNING' : 'OK',
         isMainEnvelope: false,
       };
@@ -1162,11 +1260,12 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
     });
   }
 
+  const compareLegacyVsJournal = hasTravailSheets || settings.dataSourceMode === 'legacy_travail';
   let continuityDeltaEur = 0;
   let journalSimulatedNetWorthEur = journalResult.household.netWorthBrutEur;
   let journalForComparison: PatrimoineConsolidationResult = journalResult;
 
-  if (hasTravailSheets || settings.dataSourceMode === 'legacy_travail') {
+  if (compareLegacyVsJournal) {
     const rawContinuityDelta = round2(
       journalResult.household.netWorthBrutEur - legacyResult.household.netWorthBrutEur
     );
@@ -1197,32 +1296,58 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
     journalComp: journalForComparison,
   });
 
-  if (hasTravailSheets || settings.dataSourceMode === 'legacy_travail') {
-    for (const row of continuityBreakdown) {
-      if (!row.isMainEnvelope || Math.abs(row.deltaEur) <= 0.02) continue;
-      c3Issues.push({
-        severity: Math.abs(row.deltaEur) > 50 ? 'error' : 'warning',
-        code: 'CONTINUITY_POST_MISMATCH',
-        message: `Poste « ${row.poste} » : legacy_travail = ${formatNumberFr(row.legacyEur)} € vs journal_first = ${formatNumberFr(row.journalEur)} € (écart ${row.deltaEur > 0 ? '+' : ''}${formatNumberFr(row.deltaEur)} €).`,
-        envelope: row.poste,
-      });
-    }
-  }
+  const stalePatrimoineDeltaSum = round2(
+    continuityBreakdown
+      .filter((r) => r.isMainEnvelope && r.isStalePatrimoineOnly)
+      .reduce((s, r) => s + r.deltaEur, 0)
+  );
+  const residualContinuityDeltaEur = round2(continuityDeltaEur - stalePatrimoineDeltaSum);
+  const hasBlockingPostError =
+    compareLegacyVsJournal &&
+    continuityBreakdown.some((r) => r.isMainEnvelope && r.status === 'ERROR');
 
   const absContinuityDelta = Math.abs(continuityDeltaEur);
+  const absResidualDelta = Math.abs(residualContinuityDeltaEur);
 
-  if (absContinuityDelta > 50) {
-    c3Issues.push({
-      severity: 'error',
-      code: 'HOUSEHOLD_CONTINUITY_GAP_HIGH',
-      message: `Écart foyer excessif entre legacy_travail (${formatNumberFr(legacyResult.household.netWorthBrutEur)} €) et journal_first (${formatNumberFr(journalSimulatedNetWorthEur)} €) : ${formatNumberFr(continuityDeltaEur)} € (> 50 €).`,
-    });
-  } else if (absContinuityDelta > 1.0) {
-    c3Issues.push({
-      severity: 'warning',
-      code: 'HOUSEHOLD_CONTINUITY_GAP_MINOR',
-      message: `Écart mineur foyer entre legacy_travail et journal_first : ${formatNumberFr(continuityDeltaEur)} € (1 € à 50 €).`,
-    });
+  if (compareLegacyVsJournal) {
+    for (const row of continuityBreakdown) {
+      if (!row.isMainEnvelope || Math.abs(row.deltaEur) <= 0.02) continue;
+      if (row.isStalePatrimoineOnly) {
+        c3Issues.push({
+          severity: 'warning',
+          code: 'PATRIMOINE_STALE_CELL_DIFF',
+          message: `Poste « ${row.poste} » : cellule figée Patrimoine (${formatNumberFr(row.legacyEur)} €) vs valorisation live journal_first (${formatNumberFr(row.journalEur)} €, écart ${row.deltaEur > 0 ? '+' : ''}${formatNumberFr(row.deltaEur)} €) — onglet source aligné (${formatNumberFr(row.sourceEur)} €). Vérifier la fraîcheur de la cellule ou d'éventuelles espèces courtier non reportées dans les poches cash.`,
+          envelope: row.poste,
+        });
+      } else {
+        c3Issues.push({
+          severity: row.status === 'ERROR' ? 'error' : 'warning',
+          code: 'CONTINUITY_POST_MISMATCH',
+          message: `Poste « ${row.poste} » : legacy_travail = ${formatNumberFr(row.legacyEur)} € (source ${formatNumberFr(row.sourceEur)} €) vs journal_first = ${formatNumberFr(row.journalEur)} € (écart ${row.deltaEur > 0 ? '+' : ''}${formatNumberFr(row.deltaEur)} €).`,
+          envelope: row.poste,
+        });
+      }
+    }
+
+    if (absResidualDelta > 50 || hasBlockingPostError) {
+      c3Issues.push({
+        severity: 'error',
+        code: 'HOUSEHOLD_CONTINUITY_GAP_HIGH',
+        message: `Écart foyer bloquant entre legacy_travail (${formatNumberFr(legacyResult.household.netWorthBrutEur)} €) et journal_first (${formatNumberFr(journalSimulatedNetWorthEur)} €) : ${formatNumberFr(continuityDeltaEur)} € (écart structurel résiduel ${formatNumberFr(residualContinuityDeltaEur)} € > 50 €).`,
+      });
+    } else if (absContinuityDelta > 50) {
+      c3Issues.push({
+        severity: 'warning',
+        code: 'HOUSEHOLD_PATRIMOINE_STALE_GAP',
+        message: `Écart foyer entre cellules figées de Patrimoine (${formatNumberFr(legacyResult.household.netWorthBrutEur)} €) et valorisation live journal_first (${formatNumberFr(journalSimulatedNetWorthEur)} €) : ${formatNumberFr(continuityDeltaEur)} € — 100 % expliqué par la mise à jour live des enveloppes déjà neutralisées (écart structurel résiduel ${formatNumberFr(residualContinuityDeltaEur)} €).`,
+      });
+    } else if (absContinuityDelta > 1.0) {
+      c3Issues.push({
+        severity: 'warning',
+        code: 'HOUSEHOLD_CONTINUITY_GAP_MINOR',
+        message: `Écart mineur foyer entre legacy_travail et journal_first : ${formatNumberFr(continuityDeltaEur)} € (1 € à 50 €).`,
+      });
+    }
   }
 
   if (needsPeaFrReport) {
@@ -1710,6 +1835,7 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
       details: continuityBreakdown.map((row) => ({
         'Poste / Enveloppe': row.poste,
         'legacy_travail (EUR)': row.legacyEur,
+        'Sources / Travail (EUR)': row.sourceEur,
         'journal_first (EUR)': row.journalEur,
         absDiffEur: row.deltaEur,
         status: row.status,

@@ -734,6 +734,64 @@ describe('Lot 2 Jalon 8 — shadowCheckEngine, backupService & Routes REST', () 
       );
       assert.equal(res.markdownReport.includes('| Crypto | 0,00 € | 8\u202f000,00 € | +8\u202f000,00 € | ERROR |') || res.markdownReport.includes('| Crypto | 0,00 € |'), true);
     });
+
+    it('déclasse en WARNING les écarts de cellules figées Patrimoine quand les onglets sources concordent et aligne Crowdfunding sur Investissement initial', () => {
+      const { nowDate, priceSnapshot, sheets, peaCashPockets } = buildBaseReadyFixture();
+      const stalePatrimoineSheets: ShadowCheckSheetsInput = {
+        ...sheets,
+        // Projet Crowdfunding actif avec Valeur encore investie vide -> doit reprendre Investissement initial (5000 €)
+        crowdfundingRows: [
+          {
+            'Nom opération crowdfunding immobilier': 'Projet Sans Colonne Restant',
+            'Investissement initial': '5000',
+            'Valeur encore investie': '',
+            Statut: 'En cours',
+          },
+        ],
+        // Cellules Patrimoine figées à des montants manuels/anciens alors que Travail_* / Revolut / Crypto concordent
+        patrimoineRows: (sheets.patrimoineRows ?? []).map((r) => {
+          if (r['Nom'] === 'PEA PME') return { ...r, Valeur: 1500 }; // figé 1500 vs Travail/journal 1000
+          if (r['Nom'] === 'Crypto') return { ...r, Valeur: 7200 }; // figé 7200 vs Crypto live 8000
+          if (r['Nom'] === 'Invested actions revolut') return { ...r, Valeur: 950 }; // figé 950 vs Revolut live 800
+          return r;
+        }),
+      };
+
+      const res = runShadowCheck({
+        sheets: stalePatrimoineSheets,
+        priceSnapshot,
+        settings: {
+          dataSourceMode: 'legacy_travail',
+          quotePriority: 'gf_first',
+          peaCashPockets,
+        },
+        nowDate,
+      });
+
+      // Crowdfunding repris sur Investissement initial -> 5000 vs 5000 (0 € d'écart)
+      const cfRow = res.checks[2].details.find((d) => d['Poste / Enveloppe'] === 'Crowdfunding');
+      assert.ok(cfRow);
+      assert.equal(cfRow['journal_first (EUR)'], 5000);
+      assert.equal(cfRow['absDiffEur'], 0);
+      assert.equal(cfRow['status'], 'OK');
+
+      // Écarts de cellules figées Patrimoine -> WARNING non bloquant (jamais ERROR)
+      assert.equal(res.checks[2].status, 'WARNING');
+      assert.equal(res.status, 'WARNINGS');
+      assert.equal(res.counts.error, 0);
+      assert.equal(
+        res.checks[2].issues.some(
+          (i) => i.code === 'HOUSEHOLD_PATRIMOINE_STALE_GAP' && i.severity === 'warning'
+        ),
+        true
+      );
+      assert.equal(
+        res.checks[2].issues.some(
+          (i) => i.code === 'PATRIMOINE_STALE_CELL_DIFF' && i.envelope === 'Crypto'
+        ),
+        true
+      );
+    });
   });
 
   describe('Service backupService (atomique, BOM UTF-8, zéro secret, purge 30 j + 05)', () => {

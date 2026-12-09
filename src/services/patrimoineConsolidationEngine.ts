@@ -256,19 +256,38 @@ function computeCrowdfundingEncours(rows: ReadonlyArray<SheetRow>): {
     const project = String(
       r['Nom opération crowdfunding immobilier'] ?? r['Opération'] ?? r['Projet'] ?? r['Nom'] ?? ''
     ).trim();
-    if (!project || project.toLowerCase().includes('total')) continue;
+    const projectLower = project.toLowerCase();
+    if (!project || projectLower.includes('total') || projectLower.includes('chargement')) continue;
 
-    const status = String(r['Statut'] ?? r['État'] ?? 'En cours').trim().toLowerCase();
-    const valEncore = parseNumOrZero(
-      r['Valeur encore investie'] ?? r['En cours'] ?? r['Montant investi']
+    const initial = parseNumOrZero(
+      r['Investissement initial'] ?? r['Investissement'] ?? r['Montant']
     );
-    const gainsReels = parseNumOrZero(r['Gains réels'] ?? r['Intérêts perçus']);
-    const isCompleted =
+    const rawRemaining =
+      r['Valeur encore investie'] ?? r['Encours'] ?? r['En cours'] ?? r['Montant investi'];
+    const hasRemainingCol =
+      rawRemaining !== undefined && rawRemaining !== null && String(rawRemaining).trim() !== '';
+    const remaining = hasRemainingCol ? parseNumOrZero(rawRemaining) : initial;
+
+    const status = String(r['Statut'] ?? r['État'] ?? r['Etat'] ?? '').trim().toLowerCase();
+    const gainsReels = parseNumOrZero(
+      r['Intérets réalisés'] ??
+        r['Intérêts réalisés'] ??
+        r['Plus value réalisé'] ??
+        r['Gains réels'] ??
+        r['Intérêts perçus']
+    );
+    const isStatutCompleted =
       status.includes('rembours') ||
       status.includes('termin') ||
       status.includes('clos') ||
       status.includes('soldé') ||
-      (valEncore <= 0 && gainsReels > 0);
+      status.includes('solde') ||
+      status.includes('finalis');
+    const isCompleted =
+      isStatutCompleted ||
+      (hasRemainingCol && remaining <= 0) ||
+      (!hasRemainingCol && initial <= 0 && gainsReels > 0);
+    const valEncore = isCompleted ? 0 : remaining > 0 ? remaining : initial;
 
     if (!isCompleted && valEncore > 0) {
       totalEur += valEncore;
