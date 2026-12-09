@@ -445,6 +445,28 @@ function formatNumberFr(val: number, decimals = 2): string {
   return val.toFixed(decimals).replace('.', ',');
 }
 
+function formatSoldeInitialLineTsv(params: {
+  targetSheet: 'Actions PEA' | 'Actions_CTO_PEA_PME';
+  comptePrefix: string;
+  dateStr: string;
+  ticker: string;
+  name: string;
+  qty: number;
+  unitPriceEur: number;
+  totalCostEur: number;
+  note: string;
+}): string {
+  const qtyFr = formatNumberFr(params.qty, 4);
+  const priceFr = formatNumberFr(params.unitPriceEur);
+  const costFr = formatNumberFr(params.totalCostEur);
+  if (params.targetSheet === 'Actions PEA') {
+    const cleanName = params.name.trim() || params.ticker;
+    // Ordre exact Actions PEA : A: Date | B: Type | C: Ticker | D: Nom | E: Nbre | F: Prix | G: Fee | H: Nbre actions | I: Dividende | J: Cout Achat
+    return `${params.dateStr}\tSOLDE_INITIAL\t${params.ticker}\t${cleanName}\t${qtyFr}\t${priceFr}\t0\t${qtyFr}\t\t${costFr}`;
+  }
+  return `${params.dateStr}\t${params.comptePrefix}SOLDE_INITIAL\t${params.ticker}\t${qtyFr}\t${priceFr}\t${costFr}\t${params.note}`;
+}
+
 function buildAnomalyFix(
   checkId: 1 | 2,
   anomaly: JournalAnomaly,
@@ -463,10 +485,17 @@ function buildAnomalyFix(
   const ticker = anomaly.ticker || 'EPA:TICKER';
 
   if (anomaly.code === 'NEGATIVE_STOCK') {
-    const lineTsv =
-      targetSheet === 'Actions PEA'
-        ? `${dateStr}\tSOLDE_INITIAL\t${ticker}\t1,0000\t0,00\t0,00\tPEA\tReprise stock initial pré-journal`
-        : `${dateStr}\t${comptePrefix}SOLDE_INITIAL\t${ticker}\t1,0000\t0,00\t0,00\tReprise stock initial pré-journal`;
+    const lineTsv = formatSoldeInitialLineTsv({
+      targetSheet,
+      comptePrefix,
+      dateStr,
+      ticker,
+      name: ticker,
+      qty: 1,
+      unitPriceEur: 0,
+      totalCostEur: 0,
+      note: 'Reprise stock initial pré-journal',
+    });
     return {
       checkId,
       severity: 'error',
@@ -495,17 +524,15 @@ function buildAnomalyFix(
   }
 
   if (anomaly.code === 'ACHAT_ZERO_TO_OST_GRATUIT') {
-    const lineTsv =
-      targetSheet === 'Actions PEA'
-        ? `${dateStr}\tOST_GRATUIT\t${ticker}\t1,0000\t0,00\t0,00\tPEA\tRemplace ACHAT à 0,00 €`
-        : `${dateStr}\t${comptePrefix}OST_GRATUIT\t${ticker}\t1,0000\t0,00\t0,00\tRemplace ACHAT à 0,00 €`;
+    const lineLabel = anomaly.rowIndex > 0 ? `ligne ${anomaly.rowIndex + 1}` : 'ligne concernée';
+    const colLabel = targetSheet === 'Actions PEA' ? 'colonne B (Type)' : 'colonne Type';
     return {
       checkId,
       severity: 'warning',
       targetSheet,
       actionType: 'OST_GRATUIT',
-      cause: anomaly.message,
-      lineTsv,
+      cause: `${anomaly.message} Remplacez la valeur de la ${colLabel} par OST_GRATUIT sur la ligne existante (${lineLabel}) dans ${targetSheet} (ne pas insérer de nouvelle ligne).`,
+      lineTsv: 'OST_GRATUIT',
     };
   }
 
@@ -717,10 +744,17 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
             targetSheet,
             actionType: 'SOLDE_INITIAL',
             cause: msg,
-            lineTsv:
-              targetSheet === 'Actions PEA'
-                ? `${formatParisDateSlash(nowDate)}\tSOLDE_INITIAL\t${ticker}\t${formatNumberFr(qtyMissing, 4)}\t${formatNumberFr(refPrice)}\t${formatNumberFr(costEst)}\tPEA\tAlignement quantité initiale`
-                : `${formatParisDateSlash(nowDate)}\t${comptePrefix}SOLDE_INITIAL\t${ticker}\t${formatNumberFr(qtyMissing, 4)}\t${formatNumberFr(refPrice)}\t${formatNumberFr(costEst)}\tAlignement quantité initiale`,
+            lineTsv: formatSoldeInitialLineTsv({
+              targetSheet,
+              comptePrefix,
+              dateStr: formatParisDateSlash(nowDate),
+              ticker,
+              name: leg?.name || ticker,
+              qty: qtyMissing,
+              unitPriceEur: refPrice,
+              totalCostEur: costEst,
+              note: 'Alignement quantité initiale',
+            }),
           });
         }
       }
@@ -793,31 +827,88 @@ export function runShadowCheck(input: ShadowCheckInput): ShadowCheckResult {
       const relPct =
         leg.pruEur > 0 ? round2((absDiff / leg.pruEur) * 100) : absDiff > 0.05 ? 100 : 0;
 
+      const qtyDelta = round4(leg.shares - jrn.shares);
+      const qtyIsExact = Math.abs(qtyDelta) <= 1e-6;
+      const hasValidJournalCmp = jrn.totalCostEur > 0 && jrn.pruEur > 0;
+
       let rowStatus: 'OK' | 'WARNING' | 'ERROR' = 'OK';
-      if ((jrn.totalCostEur <= 0 && leg.totalCostEur > 0.05) || (absDiff > 0.05 && relPct > 1.0)) {
+      if (jrn.totalCostEur <= 0 && leg.totalCostEur > 0.05) {
         rowStatus = 'ERROR';
-        const msg = `${envelopeDisplayLabel(leg.envelope)} · ${jrn.ticker} : écart PRU ${relPct.toFixed(2)} % (${formatNumberFr(absDiff)} €) entre Travail (${formatNumberFr(leg.pruEur)} €) et CMP journal (${formatNumberFr(jrn.pruEur)} €).`;
+        const msg = `${envelopeDisplayLabel(leg.envelope)} · ${jrn.ticker} : coût nul dans le journal alors que Travail indique ${formatNumberFr(leg.totalCostEur)} € (PRU ${formatNumberFr(leg.pruEur)} €).`;
         c2Issues.push({
           severity: 'error',
-          code: jrn.totalCostEur <= 0 ? 'ZERO_COST_BASIS' : 'PRU_DRIFT_HIGH',
+          code: 'ZERO_COST_BASIS',
           message: msg,
           envelope: envelopeDisplayLabel(leg.envelope),
           ticker: jrn.ticker,
         });
-        const targetSheet = targetSheetForEnvelope(leg.envelope);
-        const comptePrefix =
-          leg.envelope === 'PEA_PME' ? 'PEA-PME\t' : leg.envelope === 'CTO' ? 'Ordinaire\t' : '';
-        c2Fixes.push({
-          checkId: 2,
-          severity: 'error',
-          targetSheet,
-          actionType: 'SOLDE_INITIAL',
-          cause: msg,
-          lineTsv:
-            targetSheet === 'Actions PEA'
-              ? `${formatParisDateSlash(nowDate)}\tSOLDE_INITIAL\t${jrn.ticker}\t${formatNumberFr(leg.shares, 4)}\t${formatNumberFr(leg.pruEur)}\t${formatNumberFr(leg.totalCostEur)}\tPEA\tRecalage PRU initial`
-              : `${formatParisDateSlash(nowDate)}\t${comptePrefix}SOLDE_INITIAL\t${jrn.ticker}\t${formatNumberFr(leg.shares, 4)}\t${formatNumberFr(leg.pruEur)}\t${formatNumberFr(leg.totalCostEur)}\tRecalage PRU initial`,
+        if (qtyDelta > 1e-6) {
+          const targetSheet = targetSheetForEnvelope(leg.envelope);
+          const comptePrefix =
+            leg.envelope === 'PEA_PME' ? 'PEA-PME\t' : leg.envelope === 'CTO' ? 'Ordinaire\t' : '';
+          const costMissing = round2(Math.max(0, leg.totalCostEur - jrn.totalCostEur));
+          c2Fixes.push({
+            checkId: 2,
+            severity: 'error',
+            targetSheet,
+            actionType: 'SOLDE_INITIAL',
+            cause: msg,
+            lineTsv: formatSoldeInitialLineTsv({
+              targetSheet,
+              comptePrefix,
+              dateStr: formatParisDateSlash(nowDate),
+              ticker: jrn.ticker,
+              name: leg.name || jrn.name || jrn.ticker,
+              qty: qtyDelta,
+              unitPriceEur: leg.pruEur,
+              totalCostEur: costMissing > 0 ? costMissing : round2(qtyDelta * leg.pruEur),
+              note: 'Recalage PRU et quantité manquante',
+            }),
+          });
+        }
+      } else if (absDiff > 0.05 && relPct > 1.0 && qtyIsExact && hasValidJournalCmp) {
+        rowStatus = 'WARNING';
+        c2Issues.push({
+          severity: 'warning',
+          code: 'PRU_CMP_METHOD_DIFF',
+          message: `${envelopeDisplayLabel(leg.envelope)} · ${jrn.ticker} : écart PRU ${relPct.toFixed(2)} % (${formatNumberFr(absDiff)} €) entre Travail (${formatNumberFr(leg.pruEur)} €) et CMP journal (${formatNumberFr(jrn.pruEur)} €). Écart historique de méthode CMP (ventes partielles / frais) — quantités exactes, aucune action requise dans Google Sheets.`,
+          envelope: envelopeDisplayLabel(leg.envelope),
+          ticker: jrn.ticker,
         });
+      } else if (absDiff > 0.05 && relPct > 1.0) {
+        rowStatus = 'ERROR';
+        const msg = `${envelopeDisplayLabel(leg.envelope)} · ${jrn.ticker} : écart PRU ${relPct.toFixed(2)} % (${formatNumberFr(absDiff)} €) entre Travail (${formatNumberFr(leg.pruEur)} €) et CMP journal (${formatNumberFr(jrn.pruEur)} €).`;
+        c2Issues.push({
+          severity: 'error',
+          code: 'PRU_DRIFT_HIGH',
+          message: msg,
+          envelope: envelopeDisplayLabel(leg.envelope),
+          ticker: jrn.ticker,
+        });
+        if (qtyDelta > 1e-6) {
+          const targetSheet = targetSheetForEnvelope(leg.envelope);
+          const comptePrefix =
+            leg.envelope === 'PEA_PME' ? 'PEA-PME\t' : leg.envelope === 'CTO' ? 'Ordinaire\t' : '';
+          const costMissing = round2(Math.max(0, leg.totalCostEur - jrn.totalCostEur));
+          c2Fixes.push({
+            checkId: 2,
+            severity: 'error',
+            targetSheet,
+            actionType: 'SOLDE_INITIAL',
+            cause: msg,
+            lineTsv: formatSoldeInitialLineTsv({
+              targetSheet,
+              comptePrefix,
+              dateStr: formatParisDateSlash(nowDate),
+              ticker: jrn.ticker,
+              name: leg.name || jrn.name || jrn.ticker,
+              qty: qtyDelta,
+              unitPriceEur: leg.pruEur,
+              totalCostEur: costMissing > 0 ? costMissing : round2(qtyDelta * leg.pruEur),
+              note: 'Recalage PRU et quantité manquante',
+            }),
+          });
+        }
       } else if (absDiff > 0.05 && relPct > 0.1) {
         rowStatus = 'WARNING';
         c2Issues.push({

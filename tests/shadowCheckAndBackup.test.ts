@@ -460,10 +460,10 @@ describe('Lot 2 Jalon 8 — shadowCheckEngine, backupService & Routes REST', () 
       assert.equal(res.checks[1].status, 'WARNING'); // ACHAT à 0 € -> OST_GRATUIT
       assert.equal(res.checks[2].status, 'WARNING'); // PEA France cash + doublons Patrimoine en journal_first
       assert.equal(res.checks[4].status, 'WARNING'); // Crypto.Cout_Achat vide + EPA:SU absent Cotations_GF
-      assert.equal(
-        res.suggestedSheetRows.some((s) => s.actionType === 'OST_GRATUIT'),
-        true
-      );
+      const ostFix = res.suggestedSheetRows.find((s) => s.actionType === 'OST_GRATUIT');
+      assert.ok(ostFix);
+      assert.equal(ostFix.lineTsv, 'OST_GRATUIT');
+      assert.equal(ostFix.cause.includes('colonne B (Type)'), true);
       assert.equal(
         res.suggestedSheetRows.some((s) => s.actionType === 'CRYPTO_COUT_ACHAT'),
         true
@@ -588,6 +588,84 @@ describe('Lot 2 Jalon 8 — shadowCheckEngine, backupService & Routes REST', () 
       assert.equal(res.counts.archived, 2);
       assert.equal(res.counts.ok, 4);
       assert.equal(res.counts.error, 0);
+    });
+
+    it('déclasse en WARNING les écarts CMP à quantité exacte, sans SOLDE_INITIAL, et formate Actions PEA sur 10 colonnes si quantité manquante', () => {
+      const { nowDate, priceSnapshot, sheets, peaCashPockets } = buildBaseReadyFixture();
+      // Cas 1 : quantité exacte (10 === 10) sur EPA:AI mais PRU Travail différent (> 1 %)
+      const exactQtyPruDiffSheets: ShadowCheckSheetsInput = {
+        ...sheets,
+        travailPeaRows: (sheets.travailPeaRows ?? []).map((r) =>
+          r['Ticker'] === 'EPA:AI'
+            ? { ...r, PRU: 140, 'Cout Achat': 1400 }
+            : r
+        ),
+      };
+
+      const resExact = runShadowCheck({
+        sheets: exactQtyPruDiffSheets,
+        priceSnapshot,
+        settings: {
+          dataSourceMode: 'legacy_travail',
+          quotePriority: 'gf_first',
+          peaCashPockets,
+        },
+        nowDate,
+      });
+
+      assert.equal(resExact.checks[1].status, 'WARNING');
+      assert.equal(resExact.status, 'WARNINGS');
+      assert.equal(
+        resExact.suggestedSheetRows.some(
+          (s) => s.checkId === 2 && s.actionType === 'SOLDE_INITIAL'
+        ),
+        false
+      );
+      assert.equal(
+        resExact.checks[1].issues.some(
+          (i) =>
+            i.code === 'PRU_CMP_METHOD_DIFF' &&
+            i.severity === 'warning' &&
+            i.message.includes('aucune action requise dans Google Sheets')
+        ),
+        true
+      );
+
+      // Cas 2 : quantité manquante sur Actions PEA (Travail 12 vs Journal 10 -> manque 2)
+      const missingQtySheets: ShadowCheckSheetsInput = {
+        ...sheets,
+        travailPeaRows: (sheets.travailPeaRows ?? []).map((r) =>
+          r['Ticker'] === 'EPA:AI'
+            ? { ...r, 'Nombre Actions': 12, PRU: 145, 'Cout Achat': 1740 }
+            : r
+        ),
+      };
+
+      const resMissing = runShadowCheck({
+        sheets: missingQtySheets,
+        priceSnapshot,
+        settings: {
+          dataSourceMode: 'legacy_travail',
+          quotePriority: 'gf_first',
+          peaCashPockets,
+        },
+        nowDate,
+      });
+
+      assert.equal(resMissing.checks[1].status, 'ERROR');
+      const soldeFix = resMissing.suggestedSheetRows.find(
+        (s) => s.checkId === 2 && s.actionType === 'SOLDE_INITIAL' && s.targetSheet === 'Actions PEA'
+      );
+      assert.ok(soldeFix);
+      const cols = soldeFix.lineTsv.split('\t');
+      assert.equal(cols.length, 10); // Date | Type | Ticker | Nom | Nbre | Prix | Fee | Nbre actions | Dividende | Cout Achat
+      assert.equal(cols[1], 'SOLDE_INITIAL');
+      assert.equal(cols[2], 'EPA:AI');
+      assert.equal(cols[3], 'Air Liquide');
+      assert.equal(cols[4], '2,0000');
+      assert.equal(cols[6], '0');
+      assert.equal(cols[7], '2,0000');
+      assert.equal(cols[8], '');
     });
   });
 
