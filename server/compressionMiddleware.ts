@@ -1,0 +1,143 @@
+import type { NextFunction, Request, Response } from 'express';
+import zlib from 'node:zlib';
+
+const MIN_COMPRESS_BYTES = 1024;
+const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+
+const COMPRESSIBLE_MIME_RE =
+  /^(?:text\/|application\/(?:json|javascript|x-javascript|xml|manifest\+json)|image\/svg\+xml)/i;
+
+function selectCompressionEncoding(acceptEncodingHeader: string | undefined): 'br' | 'gzip' | null {
+  if (!acceptEncodingHeader) return null;
+  const lower = acceptEncodingHeader.toLowerCase();
+  if (/\bbr\b/.test(lower)) return 'br';
+  if (/\bgzip\b/.test(lower)) return 'gzip';
+  return null;
+}
+
+function isCompressibleContentType(contentType: number | string | string[] | undefined): boolean {
+  if (!contentType) return false;
+  const value = Array.isArray(contentType) ? contentType[0] : String(contentType);
+  return COMPRESSIBLE_MIME_RE.test(value.trim());
+}
+
+/**
+ * Middleware de compression HTTP natif (`br` / `gzip` via `node:zlib`, zéro dépendance).
+ * Compresse les réponses texte/JSON/JS/CSS/SVG >= 1 Ko en préservant les flux binaires (woff2, png, pdf).
+ */
+export function compressionMiddleware(req: Request, res: Response, next: NextFunction): void {
+  if (req.method === 'HEAD') {
+    next();
+    return;
+  }
+
+  const encoding = selectCompressionEncoding(
+    typeof req.headers['accept-encoding'] === 'string' ? req.headers['accept-encoding'] : undefined
+  );
+  if (!encoding) {
+    next();
+    return;
+  }
+
+  res.vary('Accept-Encoding');
+
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let passthrough = false;
+
+  const toBuffer = (chunk: unknown, enc?: BufferEncoding): Buffer => {
+    if (Buffer.isBuffer(chunk)) return chunk;
+    if (chunk instanceof Uint8Array) return Buffer.from(chunk);
+    return Buffer.from(String(chunk), enc || 'utf8');
+  };
+
+  const flushPassthrough = () => {
+    passthrough = true;
+    for (const buf of chunks) {
+      origWrite(buf);
+    }
+    chunks.length = 0;
+  };
+
+  const canAttemptCompression = (): boolean => {
+    if (res.headersSent) return false;
+    if (res.getHeader('Content-Encoding')) return false;
+    if (res.statusCode === 204 || res.statusCode === 304) return false;
+    return isCompressibleContentType(res.getHeader('Content-Type'));
+  };
+
+  res.write = ((
+    chunk: unknown,
+    encodingOrCb?: BufferEncoding | ((error: Error | null | undefined) => void),
+    cb?: (error: Error | null | undefined) => void
+  ): boolean => {
+    if (passthrough) {
+      return origWrite(chunk as never, encodingOrCb as never, cb as never);
+    }
+
+    if (!canAttemptCompression()) {
+      flushPassthrough();
+      return origWrite(chunk as never, encodingOrCb as never, cb as never);
+    }
+
+    const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
+    const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+    const buf = toBuffer(chunk, enc);
+
+    if (totalBytes + buf.length > MAX_BUFFER_BYTES) {
+      flushPassthrough();
+      return origWrite(chunk as never, encodingOrCb as never, cb as never);
+    }
+
+    chunks.push(buf);
+    totalBytes += buf.length;
+    if (callback) callback(null);
+    return true;
+  }) as Response['write'];
+
+  res.end = ((
+    chunk?: unknown,
+    encodingOrCb?: BufferEncoding | (() => void),
+    cb?: () => void
+  ): Response => {
+    const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
+    const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+
+    if (passthrough) {
+      return origEnd(chunk as never, encodingOrCb as never, cb as never);
+    }
+
+    if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+      const buf = toBuffer(chunk, enc);
+      chunks.push(buf);
+      totalBytes += buf.length;
+    }
+
+    const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    chunks.length = 0;
+
+    if (!canAttemptCompression() || combined.length < MIN_COMPRESS_BYTES) {
+      return origEnd(combined, callback as never);
+    }
+
+    const compressed =
+      encoding === 'br'
+        ? zlib.brotliCompressSync(combined, {
+            params: {
+              [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+            },
+          })
+        : zlib.gzipSync(combined, { level: 6 });
+
+    res.removeHeader('Content-Length');
+    res.setHeader('Content-Encoding', encoding);
+    res.setHeader('Content-Length', String(compressed.length));
+
+    return origEnd(compressed, callback as never);
+  }) as Response['end'];
+
+  next();
+}

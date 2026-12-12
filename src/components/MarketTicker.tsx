@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -50,10 +50,12 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
   activeGeminiHasKey = true,
 }) => {
   const [summary, setSummary] = useState<MarketSummary | null>(() => getCachedMarketSummary());
+  const lastFetchAtRef = useRef<number>(Date.now());
   const { isPrivate, togglePrivacy, taxMode, setTaxMode } = usePrivacy();
   const { lastSyncedAt, isSyncing, forceSyncAll, syncVersion } = usePortfolioTotals();
 
   const loadMarketData = useCallback(async () => {
+    lastFetchAtRef.current = Date.now();
     const data = await fetchMarketSummary();
     if (data) {
       setSummary(data);
@@ -67,11 +69,30 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
   }, []);
 
   useEffect(() => {
-    void loadMarketData();
+    if (typeof document === 'undefined' || !document.hidden) {
+      void loadMarketData();
+    }
+
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       void loadMarketData();
     }, 60000);
-    return () => clearInterval(interval);
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        if (Date.now() - lastFetchAtRef.current >= 60000) {
+          void loadMarketData();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [syncVersion, loadMarketData]);
 
   const handleGlobalSync = useCallback(async () => {

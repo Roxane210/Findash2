@@ -21,6 +21,17 @@ interface CachedEntry<T> {
 
 const cache: Record<string, CachedEntry<any>> = {};
 const CACHE_TTL_MS = 60 * 1000; // 60 seconds cache
+const inFlightRequests = new Map<string, Promise<unknown>>();
+
+function dedupeInFlight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const existing = inFlightRequests.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = fn().finally(() => {
+    inFlightRequests.delete(key);
+  });
+  inFlightRequests.set(key, promise);
+  return promise;
+}
 
 // Helper to perform HTTPS GET requests with headers
 function fetchJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
@@ -78,70 +89,73 @@ export async function getCAC40Data(): Promise<CAC40Data> {
     return cache[cacheKey].data;
   }
 
-  try {
-    const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5EFCHI?range=5d&interval=15m';
-    const json: any = await fetchJson(url);
-    const result = json?.chart?.result?.[0];
-    const meta = result?.meta;
-    const quote = result?.indicators?.quote?.[0];
+  return dedupeInFlight('cac40_index', async () => {
+    const innerNow = Date.now();
+    if (cache[cacheKey] && innerNow - cache[cacheKey].timestamp < CACHE_TTL_MS) {
+      return cache[cacheKey].data;
+    }
+    try {
+      const url = 'https://query1.finance.yahoo.com/v8/finance/chart/%5EFCHI?range=5d&interval=15m';
+      const json: any = await fetchJson(url);
+      const result = json?.chart?.result?.[0];
+      const meta = result?.meta;
+      const quote = result?.indicators?.quote?.[0];
 
-    const currentPrice = meta?.regularMarketPrice ?? 7550.42;
-    // Prioritize actual daily previousClose over chartPreviousClose (which represents 5 days ago in a 5d chart)
-    const previousClose = meta?.previousClose ?? meta?.regularMarketPreviousClose ?? meta?.chartPreviousClose ?? currentPrice;
+      const currentPrice = meta?.regularMarketPrice ?? 7550.42;
+      const previousClose = meta?.previousClose ?? meta?.regularMarketPreviousClose ?? meta?.chartPreviousClose ?? currentPrice;
 
-    // Use Yahoo's direct change/changePercent if provided, otherwise compute from daily previousClose
-    const change = typeof meta?.fulldayChange === 'number'
-      ? meta.fulldayChange
-      : (typeof meta?.regularMarketChange === 'number' ? meta.regularMarketChange : currentPrice - previousClose);
+      const change = typeof meta?.fulldayChange === 'number'
+        ? meta.fulldayChange
+        : (typeof meta?.regularMarketChange === 'number' ? meta.regularMarketChange : currentPrice - previousClose);
 
-    const changePercent = typeof meta?.regularMarketChangePercent === 'number'
-      ? meta.regularMarketChangePercent
-      : (typeof meta?.fulldayChangePercent === 'number'
-        ? meta.fulldayChangePercent
-        : (previousClose > 0 ? ((currentPrice - previousClose) / previousClose) * 100 : 0));
-    const dayHigh = meta?.regularMarketDayHigh ?? currentPrice;
-    const dayLow = meta?.regularMarketDayLow ?? currentPrice;
+      const changePercent = typeof meta?.regularMarketChangePercent === 'number'
+        ? meta.regularMarketChangePercent
+        : (typeof meta?.fulldayChangePercent === 'number'
+          ? meta.fulldayChangePercent
+          : (previousClose > 0 ? ((currentPrice - previousClose) / previousClose) * 100 : 0));
+      const dayHigh = meta?.regularMarketDayHigh ?? currentPrice;
+      const dayLow = meta?.regularMarketDayLow ?? currentPrice;
 
-    // Filter valid closes for sparkline
-    const closes: number[] = (quote?.close || [])
-      .filter((c: any) => typeof c === 'number' && !isNaN(c))
-      .slice(-30);
+      const closes: number[] = (quote?.close || [])
+        .filter((c: any) => typeof c === 'number' && !isNaN(c))
+        .slice(-30);
 
-    const data: CAC40Data = {
-      symbol: '^FCHI',
-      name: 'CAC 40 Paris',
-      price: Math.round(currentPrice * 100) / 100,
-      change: Math.round(change * 100) / 100,
-      changePercent: Math.round(changePercent * 100) / 100,
-      dayHigh: Math.round(dayHigh * 100) / 100,
-      dayLow: Math.round(dayLow * 100) / 100,
-      previousClose: Math.round(previousClose * 100) / 100,
-      currency: 'EUR',
-      marketState: meta?.marketState || 'REGULAR',
-      timestamp: (meta?.regularMarketTime ? meta.regularMarketTime * 1000 : now),
-      sparkline: closes.length > 0 ? closes : [7480, 7510, 7530, 7550],
-    };
+      const data: CAC40Data = {
+        symbol: '^FCHI',
+        name: 'CAC 40 Paris',
+        price: Math.round(currentPrice * 100) / 100,
+        change: Math.round(change * 100) / 100,
+        changePercent: Math.round(changePercent * 100) / 100,
+        dayHigh: Math.round(dayHigh * 100) / 100,
+        dayLow: Math.round(dayLow * 100) / 100,
+        previousClose: Math.round(previousClose * 100) / 100,
+        currency: 'EUR',
+        marketState: meta?.marketState || 'REGULAR',
+        timestamp: (meta?.regularMarketTime ? meta.regularMarketTime * 1000 : innerNow),
+        sparkline: closes.length > 0 ? closes : [7480, 7510, 7530, 7550],
+      };
 
-    cache[cacheKey] = { data, timestamp: now };
-    return data;
-  } catch (err: any) {
-    console.warn('CAC40 fetch failed, returning fallback estimate:', err.message);
-    const fallback: CAC40Data = {
-      symbol: '^FCHI',
-      name: 'CAC 40 Paris',
-      price: 7578.35,
-      change: 32.45,
-      changePercent: 0.43,
-      dayHigh: 7602.10,
-      dayLow: 7545.80,
-      previousClose: 7545.90,
-      currency: 'EUR',
-      marketState: 'REGULAR',
-      timestamp: now,
-      sparkline: [7540, 7555, 7560, 7572, 7578],
-    };
-    return fallback;
-  }
+      cache[cacheKey] = { data, timestamp: innerNow };
+      return data;
+    } catch (err: any) {
+      console.warn('CAC40 fetch failed, returning fallback estimate:', err.message);
+      const fallback: CAC40Data = {
+        symbol: '^FCHI',
+        name: 'CAC 40 Paris',
+        price: 7578.35,
+        change: 32.45,
+        changePercent: 0.43,
+        dayHigh: 7602.10,
+        dayLow: 7545.80,
+        previousClose: 7545.90,
+        currency: 'EUR',
+        marketState: 'REGULAR',
+        timestamp: innerNow,
+        sparkline: [7540, 7555, 7560, 7572, 7578],
+      };
+      return fallback;
+    }
+  });
 }
 
 // 2. Crypto in EUR and USD
@@ -441,6 +455,25 @@ export async function getStockQuotes(
     (await getAppSettings()
       .then((s) => s.quotePriority)
       .catch(() => 'gf_first' as QuotePriority));
+
+  // Fast-path : si 100 % des symboles sont déjà valides en cache mémoire, éviter toute lecture disque ou Cotations_GF
+  if (!options?.skipMemoryCache) {
+    let allHits = true;
+    const fastHits: Record<string, StockQuote> = {};
+    for (const sym of validSymbols) {
+      const memCacheKey = `stock_quote_${quotePriority}_${sym}`;
+      const entry = cache[memCacheKey];
+      if (entry && nowMs - entry.timestamp < CACHE_TTL_MS) {
+        fastHits[sym] = entry.data;
+      } else {
+        allHits = false;
+        break;
+      }
+    }
+    if (allHits) {
+      return fastHits;
+    }
+  }
 
   let parsedGf: ParsedCotationsGf = { quotesByKey: {}, overridesByKey: {} };
   try {
@@ -864,54 +897,55 @@ export interface MarketSummary {
 }
 
 export async function getMarketSummary(): Promise<MarketSummary> {
-  const [cac40, crypto, extraQuotes] = await Promise.all([
-    getCAC40Data(),
-    getCryptoMarketData(),
-    getStockQuotes(['^GSPC', 'CW8.PA']).catch(() => ({} as Record<string, StockQuote>)),
-  ]);
+  return dedupeInFlight('market_summary', async () => {
+    const [cac40, crypto, extraQuotes] = await Promise.all([
+      getCAC40Data(),
+      getCryptoMarketData(),
+      getStockQuotes(['^GSPC', 'CW8.PA']).catch(() => ({} as Record<string, StockQuote>)),
+    ]);
 
-  // Euro/Dollar rate estimation or calculation from BTC EUR vs USD
-  let eurUsdRate = 1.085;
-  if (crypto.BTC && crypto.BTC.priceEur > 0 && crypto.BTC.priceUsd > 0) {
-    eurUsdRate = Math.round((crypto.BTC.priceUsd / crypto.BTC.priceEur) * 10000) / 10000;
-  }
+    let eurUsdRate = 1.085;
+    if (crypto.BTC && crypto.BTC.priceEur > 0 && crypto.BTC.priceUsd > 0) {
+      eurUsdRate = Math.round((crypto.BTC.priceUsd / crypto.BTC.priceEur) * 10000) / 10000;
+    }
 
-  const sp500Quote = extraQuotes['^GSPC'];
-  const msciWorldQuote = extraQuotes['CW8.PA'];
+    const sp500Quote = extraQuotes['^GSPC'];
+    const msciWorldQuote = extraQuotes['CW8.PA'];
 
-  return {
-    cac40,
-    crypto,
-    eurUsd: {
-      rate: eurUsdRate,
-      changePercent: 0.12,
-    },
-    benchmarksDaily: {
-      CAC40: {
-        symbol: '^FCHI',
-        shortName: 'CAC 40',
-        price: cac40.price,
-        change: cac40.change,
-        changePercent: cac40.changePercent,
+    return {
+      cac40,
+      crypto,
+      eurUsd: {
+        rate: eurUsdRate,
+        changePercent: 0.12,
       },
-      SP500: {
-        symbol: '^GSPC',
-        shortName: 'S&P 500',
-        price: sp500Quote?.price ?? 5950,
-        change: sp500Quote?.change ?? 0,
-        changePercent: sp500Quote?.changePercent ?? 0.35,
+      benchmarksDaily: {
+        CAC40: {
+          symbol: '^FCHI',
+          shortName: 'CAC 40',
+          price: cac40.price,
+          change: cac40.change,
+          changePercent: cac40.changePercent,
+        },
+        SP500: {
+          symbol: '^GSPC',
+          shortName: 'S&P 500',
+          price: sp500Quote?.price ?? 5950,
+          change: sp500Quote?.change ?? 0,
+          changePercent: sp500Quote?.changePercent ?? 0.35,
+        },
+        MSCI_WORLD: {
+          symbol: 'CW8.PA',
+          shortName: 'MSCI World',
+          price: msciWorldQuote?.price ?? 560,
+          change: msciWorldQuote?.change ?? 0,
+          changePercent: msciWorldQuote?.changePercent ?? 0.28,
+        },
       },
-      MSCI_WORLD: {
-        symbol: 'CW8.PA',
-        shortName: 'MSCI World',
-        price: msciWorldQuote?.price ?? 560,
-        change: msciWorldQuote?.change ?? 0,
-        changePercent: msciWorldQuote?.changePercent ?? 0.28,
-      },
-    },
-    upcomingDividends: getUpcomingDividends(),
-    updatedAt: new Date().toISOString(),
-  };
+      upcomingDividends: getUpcomingDividends(),
+      updatedAt: new Date().toISOString(),
+    };
+  });
 }
 
 // 6. Benchmark Indices (CAC 40, CAC 40 Gross Return, S&P 500, MSCI World, Euro Stoxx 50, Nasdaq)

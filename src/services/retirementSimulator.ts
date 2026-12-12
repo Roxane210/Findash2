@@ -741,10 +741,11 @@ function buildComparisonVerdict(deltas: ScenarioComparisonDeltas): string {
  */
 export function compareRetirementScenarios(
   baseInput: RetirementSimulationInput,
-  variantInput: RetirementSimulationInput
+  variantInput: RetirementSimulationInput,
+  precomputedBase?: RetirementSimulationResult
 ): ScenarioComparisonResult {
   const startTime = nowMs();
-  const base = simulateRetirement(baseInput);
+  const base = precomputedBase ?? simulateRetirement(baseInput);
   const alignedVariantInput: RetirementSimulationInput =
     variantInput.seed === undefined ? { ...variantInput, seed: base.seed } : variantInput;
   const variant = simulateRetirement(alignedVariantInput);

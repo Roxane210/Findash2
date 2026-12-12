@@ -124,10 +124,25 @@ function sanitizeSheetFilename(sheetName: string): string {
   return cleaned || 'sheet';
 }
 
+const VALID_NEGATIVE_NUMBER_RE = /^-\d+([.,]\d+)?(\s*[%€$])?$/;
+
+function neutralizeSpreadsheetFormula(str: string): string {
+  if (!str) return str;
+  const trimmedStart = str.replace(/^[\t\r ]+/, '');
+  if (/^[=+@\t\r]/.test(str) || /^[=+@]/.test(trimmedStart)) {
+    return `'${str}`;
+  }
+  if (str.startsWith('-') && !VALID_NEGATIVE_NUMBER_RE.test(str.trim())) {
+    return `'${str}`;
+  }
+  return str;
+}
+
 function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str =
+  const raw =
     typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const str = neutralizeSpreadsheetFormula(raw);
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -211,11 +226,11 @@ export function buildPublicSettingsBackup(
 
 async function atomicWriteFile(targetPath: string, content: string): Promise<number> {
   const dir = path.dirname(targetPath);
-  await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomUUID()}`;
   const buffer = Buffer.from(content, 'utf8');
   try {
-    await fs.writeFile(tmpPath, buffer);
+    await fs.writeFile(tmpPath, buffer, { mode: 0o600 });
     await fs.rename(tmpPath, targetPath);
     return buffer.byteLength;
   } catch (err) {

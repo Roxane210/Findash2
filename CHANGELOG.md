@@ -6,6 +6,42 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.3.1] - 2026-12-11
+
+### 🔒 Sécurité NAS, Docker & Données au repos
+
+- **Persistance & Durcissement Docker (`docker-compose.yml`, `Dockerfile`, `.dockerignore`, `.gitignore`)** :
+  - Ajout du volume persistant nommé `findash_data:/app/data` (avec documentation bind-mount Synology UID `1000:1000`) pour conserver les réglages, profils Gemini, cache cotations, briefings mensuels et sauvegardes 3-2-1 lors des mises à jour Portainer.
+  - Exposition hôte restreinte par défaut à `127.0.0.1:8085:3000`, ajout de `no-new-privileges:true` / `cap_drop: [ALL]`, et exclusion de `stack.env`, `data/`, `tests/`, `docs/` du contexte de build `.dockerignore`.
+- **Authentification fail-closed & Anti-CSRF (`server/authService.ts`, `server/apiRouter.ts`)** :
+  - Verrouillage **fail-closed (`HTTP 503`)** en `NODE_ENV=production` si `APP_PASSWORD` est vide (sauf opt-in explicite `ALLOW_OPEN_LOCAL_MODE=true`).
+  - Correction de `getClientIp()` (utilisation directe de `req.ip` sous `trust proxy` au lieu de la lecture brute de `X-Forwarded-For`), cookies `SameSite=Strict`, secret aléatoire éphémère par processus si `APP_SESSION_SECRET` est omis, et vérification anti-CSRF `Origin` / `Sec-Fetch-Site` sur toutes les routes mutantes.
+- **Chiffrement au repos, Sauvegardes, SSRF & Formules (`server/geminiConfigStore.ts`, `server/backupService.ts`, `server/notificationService.ts`, `server/googleSheetsService.ts`)** :
+  - Chiffrement **AES-256-GCM** (`enc:v1:...`) des clés API Gemini sur disque via `DATA_ENCRYPTION_KEY` (ou `APP_SESSION_SECRET`) avec migration transparente des fichiers existants.
+  - Permissions `0o600` / `0o700` sur les sauvegardes NAS et neutralisation des formules tableur (`=`, `+`, `@`, `-` non numérique) dans les CSV et `appendBackendSheetRows`.
+  - Durcissement anti-SSRF des webhooks (`dns.lookup` préalable, blocage CGNAT `100.64.0.0/10`, `redirect: 'error'`), réduction des scopes Google Drive OAuth (retrait du scope global `auth/drive`), et purge du cache `finance_sheet_cache_*` à la déconnexion (`src/services/appAuth.ts`).
+- **En-têtes HTTP & Compression (`server.ts`, `server/compressionMiddleware.ts`, `public/theme-init.js`, `index.html`)** :
+  - Compression HTTP native **`br` (Brotli) + `gzip`** via `node:zlib`, en-têtes `Content-Security-Policy`, `HSTS`, `X-Frame-Options`, `Permissions-Policy`, `Cache-Control: public, max-age=31536000, immutable` sur `/assets/*` et `no-store` sur `/api/*`.
+
+### 🐛 Corrigé
+
+- **IA compatible `journal_first` / Post-J+30 & Retards Crowdfunding (`src/services/geminiClient.ts`, `server/geminiService.ts`)** :
+  - Consolidation via `fetchMultipleSheetsData` avec reconstruction `Actions PEA` / `Actions_CTO_PEA_PME` / `PEA_France` / `peaCashPockets`, préservation des projets Crowdfunding en retard (`En retard (J+...)` au lieu de les masquer en clôturés), support `camelCase`/`snake_case` dans le fallback hors-ligne, timeout `45s` sur les appels Gemini et suppression de la mise en cache des erreurs.
+- **Fin des données 2025/2026 codées en dur (`src/pages/DividendsPEA.tsx`)** :
+  - Suppression des montants personnels et libellés figés 2025/2026 au profit de calculs dynamiques (`previousYear` / `currentYear`), sécurisation de l'export CSV et libération `URL.revokeObjectURL`.
+- **Routine du 5 du mois (`server/agentPortfolioService.ts`, `server/monthlyBriefingService.ts`)** :
+  - Calcul et priorité des dividendes **12 mois glissants** (`trailing12MonthsDividendsEur`) pour ne plus sous-estimer le budget mensuel en début d'année, et journalisation explicite des erreurs IA.
+- **Filet anti-crash & parcours UI (`src/components/ui/ErrorBoundary.tsx`, `src/App.tsx`, `src/components/Layout.tsx`, `src/pages/Overview.tsx`, `src/pages/AIAnalysis.tsx`, `src/components/AssetDetailDrawer.tsx`, `src/services/settingsClient.ts`)** :
+  - Ajout d'`ErrorBoundary` global et par route + redirection `*`, badge `Cache hors-ligne` fidèle et bouton « Réessayer » relié à `forceSyncAll()`, gestion de `?focus=<TICKER>` vers l'audit retraite, garde anti-race `auditRequestIdRef` dans `AssetDetailDrawer`, et signalement `findash:settings-sync-error` en cas d'échec de sauvegarde distante.
+
+### ⚡ Optimisé (Performance & Bundle)
+
+- **Chargement initial allégé** : chargement dynamique à la demande de **Firebase Auth** (`googleAuth.ts`), `GuideModal` (`Layout.tsx`) et `WealthGrowthProjectionModal` (`OverviewHistoryChart.tsx`, `History.tsx`) ; suppression de `motion` et `autoprefixer` de `package.json`, déplacement de `pdfkit` et des plugins Vite en `devDependencies`.
+- **Suppression des recalculs en cascade & fluide Monte-Carlo** : cache `Intl.NumberFormat` et mémoïsation des contextes (`PrivacyContext`, `GoogleAuthContext`, `AppAuthContext`), `{ emitEvents: false }` sur `FiscalPEACard`, garde `isForceSyncingRef` sur `forceSyncAll`, `useDeferredValue` + réutilisation de `baseResult` dans `TrajectoireRetraite` / `RetirementScenarioComparator`, et pause du polling `MarketTicker` lorsque l'onglet est en arrière-plan.
+- **Hot-path serveur** : singleton `JWT` Google Sheets (`googleSheetsService.ts`), caches mémoire validés par `mtimeMs` (`settingsStore.ts`, `quotesCacheStore.ts`), fast-path cache mémoire dans `getStockQuotes()` + déduplication `inFlight` (`marketService.ts`), et contrôle date avant lecture disque dans `monthlyBriefingService.ts`.
+
+---
+
 ## [4.3.0] - 2026-12-09
 
 ### ✨ Ajouté — Classeur Unique `FinDash_Master` (12 onglets), Moteur `journal-first`, Shadow Check & Sauvegarde 3-2-1

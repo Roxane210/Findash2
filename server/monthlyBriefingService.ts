@@ -129,6 +129,7 @@ export interface MonthlyBriefingDependencies {
       grossNetWorthEur?: number | null;
       netOfTaxWorthEur?: number | null;
       currentYearDividendsEur: number | null;
+      trailing12MonthsDividendsEur?: number | null;
       crowdfundingOverdueCount: number;
       envelopes: ReadonlyArray<{
         id: string;
@@ -360,9 +361,13 @@ export async function generateAndPersistMonthlyBriefing(
         : 1.08;
   const eurUsdRate = Number(rawEurUsd.toFixed(4));
 
-  const dividendsEur = toNonNegativeEurAmount(
+  const currentYearDivs = toNonNegativeEurAmount(
     agentResume?.householdSummary?.currentYearDividendsEur ?? 0
   );
+  const trailing12mDivs = toNonNegativeEurAmount(
+    agentResume?.householdSummary?.trailing12MonthsDividendsEur ?? 0
+  );
+  const dividendsEur = toNonNegativeEurAmount(Math.max(trailing12mDivs, currentYearDivs));
   const overdueCount = Math.max(0, agentResume?.householdSummary?.crowdfundingOverdueCount ?? 0);
 
   const monthlyIncomeContribution = settings.advisorPreferences.defaultMonthlyIncomeContributionEur;
@@ -399,7 +404,8 @@ export async function generateAndPersistMonthlyBriefing(
     try {
       const plan = await planFn(planRequest);
       proposals = plan.allocations.slice(0, 3);
-    } catch {
+    } catch (err) {
+      console.warn('[monthlyBriefingService] Échec génération propositions IA:', err);
       proposals = [];
     }
   }
@@ -413,7 +419,9 @@ export async function generateAndPersistMonthlyBriefing(
       ? `${overdueCount} retard${overdueCount > 1 ? 's' : ''} Crowdfunding à surveiller`
       : 'Aucun retard Crowdfunding critique';
 
-  const headline = `${Math.round(dividendsEur)} € de dividendes YTD · ${fxHint} · ${Math.round(householdCashTotalEur)} € de cash en poche · ${overdueHint}.`;
+  const divLabel =
+    trailing12mDivs > currentYearDivs ? 'dividendes 12m glissants' : 'dividendes YTD';
+  const headline = `${Math.round(dividendsEur)} € de ${divLabel} · ${fxHint} · ${Math.round(householdCashTotalEur)} € de cash en poche · ${overdueHint}.`;
 
   const preserveSteps =
     existingDoc && existingDoc.monthKey === paris.monthKey
@@ -527,6 +535,12 @@ export async function updateMonthlyBriefingSteps(
 async function checkMonthlyScheduleTick(mode: 'cron' | 'startup'): Promise<void> {
   if (isGenerating) return;
   const nowParis = getParisCalendarParts(new Date());
+  if (mode === 'cron' && !(nowParis.day === 5 && nowParis.hour >= 8)) {
+    return;
+  }
+  if (mode === 'startup' && nowParis.day < 5) {
+    return;
+  }
   const existing = await readBriefingFromDisk();
   if (!shouldAutoTriggerMonthlyBriefing(existing?.monthKey, nowParis, mode)) {
     return;

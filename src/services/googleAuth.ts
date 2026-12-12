@@ -1,27 +1,14 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import {
-  getAuth,
-  signInWithPopup,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  User,
-  signOut,
-} from 'firebase/auth';
+import type { Auth, GoogleAuthProvider, User } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
-
-// Reuse existing Firebase app instance if already initialized
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
 
 export const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const DRIVE_ARCHIVE_REQUIRES_OAUTH_MESSAGE =
   'Connectez votre compte Google (OAuth) ci-dessus pour activer la copie Drive en 1 clic';
 
-// Configure Google Auth Provider with requested Google Workspace scopes
+// Configure Google Auth Provider with minimal Google Workspace scopes
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/spreadsheets.readonly',
-  'https://www.googleapis.com/auth/drive',
   DRIVE_FILE_SCOPE,
   'https://www.googleapis.com/auth/drive.readonly',
 ];
@@ -39,36 +26,58 @@ export function hasDriveFileScope(scopes: readonly string[] = WORKSPACE_SCOPES):
   );
 }
 
-const provider = new GoogleAuthProvider();
-WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
-provider.setCustomParameters({
-  prompt: 'select_account',
-});
+interface LoadedFirebaseAuth {
+  auth: Auth;
+  provider: GoogleAuthProvider;
+  signInWithPopup: typeof import('firebase/auth').signInWithPopup;
+  GoogleAuthProviderClass: typeof import('firebase/auth').GoogleAuthProvider;
+  signOut: typeof import('firebase/auth').signOut;
+}
+
+let firebaseAuthPromise: Promise<LoadedFirebaseAuth> | null = null;
+
+async function loadFirebaseAuth(): Promise<LoadedFirebaseAuth> {
+  if (!firebaseAuthPromise) {
+    firebaseAuthPromise = Promise.all([
+      import('firebase/app'),
+      import('firebase/auth'),
+    ]).then(([firebaseApp, firebaseAuth]) => {
+      const app =
+        firebaseApp.getApps().length > 0
+          ? firebaseApp.getApp()
+          : firebaseApp.initializeApp(firebaseConfig);
+      const authInstance = firebaseAuth.getAuth(app);
+      const providerInstance = new firebaseAuth.GoogleAuthProvider();
+      WORKSPACE_SCOPES.forEach((scope) => providerInstance.addScope(scope));
+      providerInstance.setCustomParameters({
+        prompt: 'select_account',
+      });
+      return {
+        auth: authInstance,
+        provider: providerInstance,
+        signInWithPopup: firebaseAuth.signInWithPopup,
+        GoogleAuthProviderClass: firebaseAuth.GoogleAuthProvider,
+        signOut: firebaseAuth.signOut,
+      };
+    });
+  }
+  return firebaseAuthPromise;
+}
 
 // Flag to indicate if we are in the middle of a sign-in flow
 let isSigningIn = false;
 // Cache the access token in memory (never localStorage / sessionStorage)
 let cachedAccessToken: string | null = null;
 
-// Initialize auth state listener. Call this on app load.
+// Initialize auth state listener without eagerly loading Firebase SDK on boot.
 export const initAuth = (
-  onAuthSuccess?: (user: User, token: string) => void,
+  _onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
-  return onAuthStateChanged(auth, async (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        // Token must be acquired via user interaction with popup
-        cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure();
-      }
-    } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
-    }
-  });
+  if (!cachedAccessToken && onAuthFailure) {
+    onAuthFailure();
+  }
+  return () => {};
 };
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
@@ -96,8 +105,9 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 
   try {
     isSigningIn = true;
+    const { auth, provider, signInWithPopup, GoogleAuthProviderClass } = await loadFirebaseAuth();
     const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
+    const credential = GoogleAuthProviderClass.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error("Impossible d'obtenir le jeton d'accès Google Workspace.");
     }
@@ -131,8 +141,10 @@ export const getAccessToken = async (): Promise<string | null> => {
 };
 
 export const logout = async () => {
-  await signOut(auth);
   cachedAccessToken = null;
+  if (!firebaseAuthPromise) return;
+  const { auth, signOut } = await loadFirebaseAuth();
+  await signOut(auth);
 };
 
 /**

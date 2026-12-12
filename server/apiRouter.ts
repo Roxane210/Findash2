@@ -39,6 +39,7 @@ import {
 import { ensureDailyBackup, getBackupsStatus, runBackupNow } from './backupService';
 import {
   isAppAuthEnabled,
+  isProductionFailClosedAuth,
   getConfiguredUsername,
   verifyCredentials,
   createSessionToken,
@@ -50,6 +51,7 @@ import {
   checkLoginRateLimit,
   recordFailedLogin,
   clearFailedLogins,
+  verifySameOriginCsrf,
   requireAppAuth,
 } from './authService';
 import { agentRouter } from './agentRouter';
@@ -222,6 +224,8 @@ async function handleSheetsBatch(
 
 export const apiRouter = Router();
 
+apiRouter.use(verifySameOriginCsrf);
+
 // --- Public Health & Session Authentication Endpoints ---
 
 apiRouter.get('/health', (_req: Request, res: Response) => {
@@ -229,12 +233,23 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
 });
 
 apiRouter.get('/auth/status', (req: Request, res: Response) => {
+  if (isProductionFailClosedAuth()) {
+    return res.json({
+      success: true,
+      authEnabled: false,
+      authenticated: false,
+      productionBlocked: true,
+      username: null,
+    });
+  }
+
   const authEnabled = isAppAuthEnabled();
   if (!authEnabled) {
     return res.json({
       success: true,
       authEnabled: false,
       authenticated: true,
+      productionBlocked: false,
       username: 'local',
     });
   }
@@ -246,12 +261,22 @@ apiRouter.get('/auth/status', (req: Request, res: Response) => {
     success: true,
     authEnabled: true,
     authenticated: Boolean(session),
+    productionBlocked: false,
     username: session ? session.u : null,
   });
 });
 
 apiRouter.post('/auth/login', async (req: Request, res: Response) => {
   try {
+    if (isProductionFailClosedAuth()) {
+      return res.status(503).json({
+        success: false,
+        code: 'AUTH_NOT_CONFIGURED',
+        error:
+          "APP_PASSWORD n'est pas configuré en production. Définissez APP_PASSWORD (ou ALLOW_OPEN_LOCAL_MODE=true pour un usage local isolé).",
+      });
+    }
+
     if (!isAppAuthEnabled()) {
       return res.json({
         success: true,

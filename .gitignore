@@ -13,3 +13,4 @@ credentials*.json
 public/assets/aistudio/
 data/
 *.local
+stack.env.local

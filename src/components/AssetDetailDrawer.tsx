@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   X,
@@ -130,9 +130,11 @@ export default function AssetDetailDrawer({
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditResult, setAuditResult] = useState<string | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const auditRequestIdRef = useRef(0);
 
   // Reset AI state when asset changes or drawer closes
   useEffect(() => {
+    auditRequestIdRef.current += 1;
     setAuditResult(null);
     setAuditError(null);
     setAuditLoading(false);
@@ -163,10 +165,12 @@ export default function AssetDetailDrawer({
     .slice(0, 15);
 
   const handleRunGeminiAudit = async () => {
+    const reqId = ++auditRequestIdRef.current;
     setAuditLoading(true);
     setAuditError(null);
     try {
       const portfolioData = await fetchAllPortfolioData();
+      if (auditRequestIdRef.current !== reqId) return;
       const envelopesDesc =
         asset.envelopes && asset.envelopes.length > 0
           ? asset.envelopes.map((e) => `${e.envelope}: ${e.shares.toFixed(2)} titres (${e.valueEur.toFixed(0)} €)`).join(', ')
@@ -177,11 +181,15 @@ export default function AssetDetailDrawer({
         tickerOrIsin: asset.ticker,
         currentHoldingContext: holdingContext,
       });
+      if (auditRequestIdRef.current !== reqId) return;
       setAuditResult(res);
     } catch (err: any) {
+      if (auditRequestIdRef.current !== reqId) return;
       setAuditError(err?.message || "Impossible de contacter l'assistant d'analyse pour le moment.");
     } finally {
-      setAuditLoading(false);
+      if (auditRequestIdRef.current === reqId) {
+        setAuditLoading(false);
+      }
     }
   };
 

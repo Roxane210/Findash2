@@ -1,3 +1,7 @@
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import { APP_VERSION } from '../src/config/appVersion';
+
 export interface WebhookPayload {
   title: string;
   message: string;
@@ -30,8 +34,40 @@ function isPrivateLanHost(host: string): boolean {
 
   const [a, b] = octets;
   if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function isBlockedResolvedIp(rawIp: string, allowLan: boolean): boolean {
+  let ip = rawIp.trim().toLowerCase();
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  if (
+    ip === '0.0.0.0' ||
+    ip === '::' ||
+    ip === '::1' ||
+    ip === '0:0:0:0:0:0:0:1' ||
+    ip.startsWith('127.') ||
+    ip.startsWith('169.254.') ||
+    ip.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  // CGNAT 100.64.0.0/10 toujours bloquée sauf LAN explicitement autorisé
+  const parts = ip.split('.');
+  if (parts.length === 4) {
+    const a = Number(parts[0]);
+    const b = Number(parts[1]);
+    if (a === 100 && b >= 64 && b <= 127 && !allowLan) {
+      return true;
+    }
+  }
+  if (!allowLan && isPrivateLanHost(ip)) {
+    return true;
+  }
   return false;
 }
 
@@ -137,6 +173,25 @@ export async function sendWebhookNotification(
     return { sent: false, provider: null, error: validation.reason || 'URL webhook refusée' };
   }
 
+  const allowLan = String(process.env.WEBHOOK_ALLOW_LAN || '').trim().toLowerCase() === 'true';
+  try {
+    const parsedHost = new URL(rawUrl).hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(parsedHost) === 0) {
+      const addresses = await dns.lookup(parsedHost, { all: true });
+      for (const addr of addresses) {
+        if (isBlockedResolvedIp(addr.address, allowLan)) {
+          return {
+            sent: false,
+            provider: null,
+            error: `Adresse IP résolue bloquée par la protection anti-SSRF (${addr.address})`,
+          };
+        }
+      }
+    }
+  } catch {
+    return { sent: false, provider: null, error: 'Résolution DNS du webhook impossible' };
+  }
+
   const provider = detectWebhookProvider(rawUrl);
   const fieldsText = (payload.fields || [])
     .map((f) => `• ${f.name}: ${f.value}`)
@@ -186,7 +241,7 @@ export async function sendWebhookNotification(
       headers = { 'Content-Type': 'application/json' };
       body = JSON.stringify({
         source: 'FinDash',
-        version: '3.3.1',
+        version: APP_VERSION,
         title: payload.title,
         message: payload.message,
         level: payload.level || 'info',
@@ -199,6 +254,7 @@ export async function sendWebhookNotification(
       method: 'POST',
       headers,
       body,
+      redirect: 'error',
       signal: AbortSignal.timeout(WEBHOOK_FETCH_TIMEOUT_MS),
     });
 

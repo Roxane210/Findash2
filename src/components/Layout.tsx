@@ -21,10 +21,10 @@ import {
   Compass,
 } from 'lucide-react';
 import MarketTicker from './MarketTicker';
-import { GuideModal } from './GuideModal';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { CommandPalette } from './CommandPalette';
 import { DisplayPreferencesDialog } from './DisplayPreferencesDialog';
+import { ErrorBoundary } from './ui/ErrorBoundary';
 import {
   createGeminiProfile,
   deleteGeminiProfile,
@@ -37,6 +37,9 @@ import {
   type GeminiConfigPublic,
 } from '../services/geminiConfigClient';
 
+const GuideModal = lazy(() =>
+  import('./GuideModal').then((m) => ({ default: m.GuideModal }))
+);
 const GeminiConfigModal = lazy(() => import('./GeminiConfigModal'));
 import { APP_VERSION } from '../config/appVersion';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
@@ -96,6 +99,7 @@ export default function Layout() {
       : true
   );
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [hasOpenedGuide, setHasOpenedGuide] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isDisplayPrefsOpen, setIsDisplayPrefsOpen] = useState(false);
   const [isGeminiConfigOpen, setIsGeminiConfigOpen] = useState(false);
@@ -499,7 +503,10 @@ export default function Layout() {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setIsGuideOpen(true)}
+                onClick={() => {
+                  setHasOpenedGuide(true);
+                  setIsGuideOpen(true);
+                }}
                 className="flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate"
                 title={`Consulter le guide d'utilisation FinDash v${APP_VERSION} et l'architecture Google Sheets`}
               >
@@ -558,7 +565,9 @@ export default function Layout() {
 
         <main id="main-content" tabIndex={-1} className="flex-1 overflow-y-auto bg-zinc-950 focus:outline-none">
           <div className="p-4 sm:p-6 md:p-8 lg:p-10 pb-24 md:pb-12 max-w-7xl mx-auto">
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname}>
+              <Outlet />
+            </ErrorBoundary>
           </div>
         </main>
       </div>
@@ -637,8 +646,12 @@ export default function Layout() {
       {/* Command Palette (Cmd+K / Ctrl+K) */}
       <CommandPalette isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
 
-      {/* Interactive Guide Modal */}
-      <GuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+      {/* Interactive Guide Modal (lazy-loaded on first open) */}
+      {hasOpenedGuide && (
+        <Suspense fallback={null}>
+          <GuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+        </Suspense>
+      )}
 
       {/* Display Preferences (Theme & Density) */}
       <DisplayPreferencesDialog

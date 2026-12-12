@@ -352,7 +352,7 @@ export default function AIAnalysis() {
   const [chatMessages, setChatMessages] = useState<ChatMessageEntry[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
 
-  // Sync URL params (?tab= & ?focus=versement)
+  // Sync URL params (?tab= & ?focus=versement|<TICKER>)
   useEffect(() => {
     const paramTab = searchParams.get('tab');
     const focusParam = searchParams.get('focus');
@@ -361,6 +361,9 @@ export default function AIAnalysis() {
       requestAnimationFrame(() => {
         versementSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
+    } else if (focusParam && focusParam.trim()) {
+      setMainTab('stock-retirement');
+      setAuditTicker(focusParam.trim().toUpperCase());
     } else if (paramTab) {
       setMainTab(resolveTabFromParams(paramTab));
     }

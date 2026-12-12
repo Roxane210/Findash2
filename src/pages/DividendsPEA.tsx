@@ -65,7 +65,6 @@ import {
   BarChart3,
   RotateCcw,
 } from 'lucide-react';
-import { parseRevolutPortfolio } from '../services/revolutParser';
 import CompoundDividendSimulator from '../components/CompoundDividendSimulator';
 import RetirementDividendForecastCard from '../components/RetirementDividendForecastCard';
 import IndependenceMilestonesPanel from '../components/IndependenceMilestonesPanel';
@@ -645,40 +644,50 @@ export default function DividendsPEA() {
 
   // 5. Global Metrics & KPIs
   const metrics = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    const previousYear = currentYear - 1;
     const totalDividends = rawDividendTransactions.reduce((sum, tx) => sum + tx.amount, 0);
     const totalPayments = rawDividendTransactions.length;
 
-    // Full year 2025
-    const year2025 = yearlyDividends.find((y) => y.year === 2025);
-    const year2025Amount = year2025 ? year2025.amount : 0;
-    const year2025Monthly = year2025Amount / 12;
+    const prevYearEntry = yearlyDividends.find((y) => y.year === previousYear);
+    const previousYearAmount = prevYearEntry ? prevYearEntry.amount : 0;
+    const previousYearMonthly = previousYearAmount / 12;
 
-    // Current year 2026
-    const year2026 = yearlyDividends.find((y) => y.year === 2026);
-    const year2026Amount = year2026 ? year2026.amount : 0;
+    const currYearEntry = yearlyDividends.find((y) => y.year === currentYear);
+    const currentYearAmount = currYearEntry ? currYearEntry.amount : 0;
 
     // Top Stock
     const topStock = stockSummaries[0] || null;
 
-    // 5-year average (2021-2025)
-    const recent5 = yearlyDividends.filter((y) => y.year >= 2021 && y.year <= 2025);
+    // 5-year average (last 5 completed years)
+    const recent5 = yearlyDividends.filter((y) => y.year >= previousYear - 4 && y.year <= previousYear);
     const fiveYearAvg =
       recent5.length > 0 ? recent5.reduce((sum, y) => sum + y.amount, 0) / recent5.length : 0;
+
+    // Record year (completed years)
+    const completedYears = yearlyDividends.filter((y) => y.year < currentYear);
+    const recordYear = completedYears.reduce<YearlyDividend | null>(
+      (best, y) => (!best || y.amount > best.amount ? y : best),
+      null
+    );
 
     // CAGR
     const firstYear = yearlyDividends[0];
     let cagr = 0;
-    if (firstYear && year2025 && firstYear.amount > 0 && year2025.year > firstYear.year) {
-      const nYears = year2025.year - firstYear.year;
-      cagr = (Math.pow(year2025.amount / firstYear.amount, 1 / nYears) - 1) * 100;
+    if (firstYear && prevYearEntry && firstYear.amount > 0 && prevYearEntry.year > firstYear.year) {
+      const nYears = prevYearEntry.year - firstYear.year;
+      cagr = (Math.pow(prevYearEntry.amount / firstYear.amount, 1 / nYears) - 1) * 100;
     }
 
     return {
+      currentYear,
+      previousYear,
       totalDividends,
       totalPayments,
-      year2025Amount,
-      year2025Monthly,
-      year2026Amount,
+      previousYearAmount,
+      previousYearMonthly,
+      currentYearAmount,
+      recordYearNumber: recordYear?.year ?? null,
       fiveYearAvg,
       cagr,
       topStock,
@@ -857,80 +866,34 @@ export default function DividendsPEA() {
         let status: 'Confirmé' | 'Estimé' = 'Confirmé';
 
         if (!isCapitalising) {
-          if (currentYear === 2026) {
-            if (ticker.includes('TTE')) {
-              frequency = 'Trimestriel';
-              anticipatedCurrentYear = 552.50;
-              if (!months.includes(10)) months.push(10);
-              nextPayDate = '2026-10-02';
-              nextExDate = '2026-09-24';
-              status = 'Confirmé';
-            } else if (ticker.includes('ORA')) {
-              frequency = 'Semestriel';
-              anticipatedCurrentYear = 727.80;
-              if (!months.includes(12)) months.push(12);
-              nextPayDate = '2026-12-10';
-              nextExDate = '2026-12-04';
-              status = 'Confirmé';
-            } else if (ticker.includes('HO')) {
-              frequency = 'Semestriel';
-              anticipatedCurrentYear = 484.78;
-              if (!months.includes(12)) months.push(12);
-              nextPayDate = '2026-12-05';
-              nextExDate = '2026-11-28';
-              status = 'Confirmé';
-            } else if (ticker.includes('BNP')) {
-              frequency = 'Annuel';
-              anticipatedCurrentYear = 527.80;
-              if (!months.includes(11)) months.push(11);
-              nextPayDate = '2026-11-20';
-              nextExDate = '2026-11-15';
-              status = 'Estimé';
-            } else if (ticker.includes('SEL')) {
-              frequency = 'Annuel';
-              anticipatedCurrentYear = 198.00;
-              if (!months.includes(12)) months.push(12);
-              nextPayDate = '2026-12-15';
-              nextExDate = '2026-12-10';
-              status = 'Confirmé';
-            } else if (alreadyPaidCurrentYear > 0) {
-              anticipatedCurrentYear = 0;
-              frequency = 'Annuel';
-              const lastTx = paidInfo.payments[paidInfo.payments.length - 1];
-              nextPayDate = lastTx?.date || `Encaissé ${currentYear}`;
-              nextExDate = lastTx?.date || `${currentYear}`;
-              status = 'Confirmé';
-            }
+          const isQuarterly = ticker.includes('TTE') || ticker.includes('STLA');
+          const isSemi = ticker.includes('ORA') || ticker.includes('HO');
+          frequency = isQuarterly ? 'Trimestriel' : isSemi ? 'Semestriel' : 'Annuel';
+
+          let annualRate = 0;
+          if (ticker.includes('TTE')) annualRate = 3.40;
+          else if (ticker.includes('ORA')) annualRate = 0.75;
+          else if (ticker.includes('HO')) annualRate = 7.16;
+          else if (ticker.includes('BNP')) annualRate = 4.60;
+          else if (ticker.includes('SAN')) annualRate = 3.86;
+          else if (ticker.includes('AI')) annualRate = 3.30;
+          else if (ticker.includes('MC')) annualRate = 13.0;
+          else if (ticker.includes('OR')) annualRate = 6.60;
+          else annualRate = unitPrice > 0 ? unitPrice * 0.038 : 1.5;
+
+          const targetAnnualTotal = Math.round(shares * annualRate * 100) / 100;
+          anticipatedCurrentYear = Math.max(0, Math.round((targetAnnualTotal - alreadyPaidCurrentYear) * 100) / 100);
+
+          if (isQuarterly) {
+            [3, 6, 9, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
+          } else if (isSemi) {
+            [6, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
           } else {
-            const isQuarterly = ticker.includes('TTE') || ticker.includes('STLA');
-            const isSemi = ticker.includes('ORA') || ticker.includes('HO');
-            frequency = isQuarterly ? 'Trimestriel' : isSemi ? 'Semestriel' : 'Annuel';
-
-            let annualRate = 0;
-            if (ticker.includes('TTE')) annualRate = 3.40;
-            else if (ticker.includes('ORA')) annualRate = 0.75;
-            else if (ticker.includes('HO')) annualRate = 7.16;
-            else if (ticker.includes('BNP')) annualRate = 4.60;
-            else if (ticker.includes('SAN')) annualRate = 3.86;
-            else if (ticker.includes('AI')) annualRate = 3.30;
-            else if (ticker.includes('MC')) annualRate = 13.0;
-            else if (ticker.includes('OR')) annualRate = 6.60;
-            else annualRate = unitPrice > 0 ? unitPrice * 0.038 : 1.5;
-
-            const targetAnnualTotal = Math.round(shares * annualRate * 100) / 100;
-            anticipatedCurrentYear = Math.max(0, Math.round((targetAnnualTotal - alreadyPaidCurrentYear) * 100) / 100);
-
-            if (isQuarterly) {
-              [3, 6, 9, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
-            } else if (isSemi) {
-              [6, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
-            } else {
-              if (!months.includes(5)) months.push(5);
-            }
-            nextPayDate = `${currentYear}`;
-            nextExDate = `${currentYear}`;
-            status = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
+            if (!months.includes(5)) months.push(5);
           }
+          nextPayDate = `${currentYear}`;
+          nextExDate = `${currentYear}`;
+          status = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
         }
 
         const estimatedAnnualTotal = Math.round((alreadyPaidCurrentYear + anticipatedCurrentYear) * 100) / 100;
@@ -943,18 +906,12 @@ export default function DividendsPEA() {
           }
         });
         if (anticipatedCurrentYear > 0) {
-          if (currentYear === 2026) {
-            if (ticker.includes('TTE')) monthlyAccSums[9].PEA += anticipatedCurrentYear;
-            else if (ticker.includes('ORA') || ticker.includes('HO') || ticker.includes('SEL')) monthlyAccSums[11].PEA += anticipatedCurrentYear;
-            else if (ticker.includes('BNP')) monthlyAccSums[10].PEA += anticipatedCurrentYear;
-          } else {
-            const remainingMonths = months.filter((m) => !paidInfo.months.includes(m));
-            const count = remainingMonths.length > 0 ? remainingMonths.length : 1;
-            const portion = anticipatedCurrentYear / count;
-            (remainingMonths.length > 0 ? remainingMonths : months).forEach((m) => {
-              if (m >= 1 && m <= 12) monthlyAccSums[m - 1].PEA += portion;
-            });
-          }
+          const remainingMonths = months.filter((m) => !paidInfo.months.includes(m));
+          const count = remainingMonths.length > 0 ? remainingMonths.length : 1;
+          const portion = anticipatedCurrentYear / count;
+          (remainingMonths.length > 0 ? remainingMonths : months).forEach((m) => {
+            if (m >= 1 && m <= 12) monthlyAccSums[m - 1].PEA += portion;
+          });
         }
 
         const key = `PEA-${ticker || name}`;
@@ -996,81 +953,60 @@ export default function DividendsPEA() {
           const unitPrice = pos.currentPriceEur;
 
           const paidInfo = getPaidDivs(compteType, ticker, name);
-          let alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
+          const alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
           let anticipatedCurrentYear = 0;
           let annualDividendPerShare = 0;
           let frequency: 'Annuel' | 'Semestriel' | 'Trimestriel' | 'Mensuel' = 'Annuel';
           const months: number[] = [...new Set(paidInfo.months)];
-          let nextPayDate = `${currentYear}`;
-          const status: 'Confirmé' | 'Estimé' = 'Confirmé';
+          const nextPayDate = `${currentYear}`;
+          const status: 'Confirmé' | 'Estimé' = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
 
-          if (currentYear === 2026) {
-            if (isPme) {
-              if (name.includes('Thermador') || ticker.includes('THE')) {
-                alreadyPaidCurrentYear = 31.50;
-                annualDividendPerShare = 1.26;
-                months.push(4);
-                monthlyAccSums[3]['PEA PME'] += 31.50;
-                nextPayDate = '2026-04-28 (Encaissé)';
-              } else if (name.includes('Kaufman') || ticker.includes('KOF')) {
-                alreadyPaidCurrentYear = 110.00;
-                annualDividendPerShare = 2.20;
-                months.push(5);
-                monthlyAccSums[4]['PEA PME'] += 110.00;
-                nextPayDate = '2026-05-13 (Encaissé)';
-              }
-            } else {
-              if (ticker.includes('CD9') || name.includes('High Dividend')) {
-                anticipatedCurrentYear = 260.40;
-                annualDividendPerShare = 8.40;
-                months.push(12);
-                monthlyAccSums[11].CTO += 260.40;
-                nextPayDate = '2026-12-15';
-              } else if (ticker.includes('EHYD') || name.includes('High Yield')) {
-                frequency = 'Trimestriel';
-                alreadyPaidCurrentYear = 27.00;
-                anticipatedCurrentYear = 27.00;
-                annualDividendPerShare = 0.24;
-                months.push(3, 6, 9, 12);
-                monthlyAccSums[2].CTO += 13.50;
-                monthlyAccSums[5].CTO += 13.50;
-                monthlyAccSums[8].CTO += 13.50;
-                monthlyAccSums[11].CTO += 13.50;
-                nextPayDate = '2026-09-25';
-              } else if (ticker.includes('IUSA') || name.includes('S&P 500')) {
-                frequency = 'Trimestriel';
-                alreadyPaidCurrentYear = 30.36;
-                anticipatedCurrentYear = 30.36;
-                annualDividendPerShare = 0.92;
-                months.push(3, 6, 9, 12);
-                monthlyAccSums[2].CTO += 15.18;
-                monthlyAccSums[5].CTO += 15.18;
-                monthlyAccSums[8].CTO += 15.18;
-                monthlyAccSums[11].CTO += 15.18;
-                nextPayDate = '2026-09-28';
-              }
-            }
+          if (isPme) {
+            annualDividendPerShare =
+              name.includes('Thermador') || ticker.includes('THE')
+                ? 1.26
+                : name.includes('Kaufman') || ticker.includes('KOF')
+                  ? 2.20
+                  : unitPrice > 0
+                    ? unitPrice * 0.035
+                    : 0;
+            const target = shares * annualDividendPerShare;
+            anticipatedCurrentYear = Math.max(0, Math.round((target - alreadyPaidCurrentYear) * 100) / 100);
+            if (!months.includes(5)) months.push(5);
+            paidInfo.payments.forEach((p) => {
+              if (p.month >= 1 && p.month <= 12) monthlyAccSums[p.month - 1]['PEA PME'] += p.amount;
+            });
+            monthlyAccSums[4]['PEA PME'] += anticipatedCurrentYear;
           } else {
-            if (isPme) {
-              annualDividendPerShare = name.includes('Thermador') ? 1.30 : 2.25;
-              const target = shares * annualDividendPerShare;
-              anticipatedCurrentYear = Math.max(0, target - alreadyPaidCurrentYear);
-              if (!months.includes(5)) months.push(5);
-              monthlyAccSums[4]['PEA PME'] += anticipatedCurrentYear;
+            frequency = ticker.includes('CD9') || name.includes('High Dividend') ? 'Annuel' : 'Trimestriel';
+            annualDividendPerShare =
+              ticker.includes('CD9') || name.includes('High Dividend')
+                ? 8.40
+                : ticker.includes('EHYD') || name.includes('High Yield')
+                  ? 0.24
+                  : ticker.includes('IUSA') || name.includes('S&P 500')
+                    ? 0.92
+                    : unitPrice > 0
+                      ? unitPrice * 0.025
+                      : 0;
+            const target = shares * annualDividendPerShare;
+            anticipatedCurrentYear = Math.max(0, Math.round((target - alreadyPaidCurrentYear) * 100) / 100);
+            paidInfo.payments.forEach((p) => {
+              if (p.month >= 1 && p.month <= 12) monthlyAccSums[p.month - 1].CTO += p.amount;
+            });
+            if (frequency === 'Annuel') {
+              if (!months.includes(12)) months.push(12);
+              monthlyAccSums[11].CTO += anticipatedCurrentYear;
             } else {
-              frequency = ticker.includes('CD9') ? 'Annuel' : 'Trimestriel';
-              annualDividendPerShare = ticker.includes('CD9') ? 8.50 : ticker.includes('EHYD') ? 0.25 : 0.95;
-              const target = shares * annualDividendPerShare;
-              anticipatedCurrentYear = Math.max(0, target - alreadyPaidCurrentYear);
-              if (frequency === 'Annuel') {
-                if (!months.includes(12)) months.push(12);
-                monthlyAccSums[11].CTO += anticipatedCurrentYear;
-              } else {
-                [3, 6, 9, 12].forEach((m) => {
-                  if (!months.includes(m)) months.push(m);
-                  monthlyAccSums[m - 1].CTO += anticipatedCurrentYear / 4;
-                });
-              }
+              const targetMonths = [3, 6, 9, 12];
+              const remainingMonths = targetMonths.filter((m) => !paidInfo.months.includes(m));
+              const distribMonths = remainingMonths.length > 0 ? remainingMonths : targetMonths;
+              targetMonths.forEach((m) => {
+                if (!months.includes(m)) months.push(m);
+              });
+              distribMonths.forEach((m) => {
+                monthlyAccSums[m - 1].CTO += anticipatedCurrentYear / distribMonths.length;
+              });
             }
           }
 
@@ -1261,7 +1197,10 @@ export default function DividendsPEA() {
 
   // 9. Future projections based on consolidated calendar baseline
   const projectionData = useMemo(() => {
-    const base = consolidatedForecast.activeAmount > 0 ? consolidatedForecast.activeAmount : 15474.34;
+    const base =
+      consolidatedForecast.activeAmount > 0
+        ? consolidatedForecast.activeAmount
+        : Math.max(trailing12MSummary.total, metrics.previousYearAmount, 0);
     const items: { year: number; projectedAmount: number; monthly: number }[] = [];
     const baseYear = consolidatedForecast.currentYear || new Date().getFullYear();
 
@@ -1276,22 +1215,39 @@ export default function DividendsPEA() {
       });
     }
     return items;
-  }, [consolidatedForecast.activeAmount, consolidatedForecast.currentYear, projectionYears, reinvestmentGrowthRate]);
+  }, [
+    consolidatedForecast.activeAmount,
+    consolidatedForecast.currentYear,
+    metrics.previousYearAmount,
+    projectionYears,
+    reinvestmentGrowthRate,
+    trailing12MSummary.total,
+  ]);
 
   // Export full transaction ledger to CSV
   const handleExportCSV = () => {
     if (rawDividendTransactions.length === 0) return;
+    const sanitizeCsv = (raw: string): string => {
+      const str = String(raw ?? '');
+      const trimmedStart = str.replace(/^[\t\r ]+/, '');
+      const needsPrefix =
+        /^[=+@\t\r]/.test(str) ||
+        /^[=+@]/.test(trimmedStart) ||
+        (str.startsWith('-') && !/^-\d+([.,]\d+)?$/.test(str.trim()));
+      const safe = needsPrefix ? `'${str}` : str;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ['Date', 'Compte', 'Type', 'Ticker', 'Nom Entreprise', 'Montant Dividende (€)', 'Ticker Yahoo'];
     const rows = rawDividendTransactions.map((tx) => [
-      tx.date,
-      `"${tx.compte}"`,
+      sanitizeCsv(tx.date),
+      sanitizeCsv(tx.compte),
       'Div',
-      `"${tx.ticker}"`,
-      `"${tx.name}"`,
+      sanitizeCsv(tx.ticker),
+      sanitizeCsv(tx.name),
       tx.amount.toFixed(2),
-      `"${tx.tickerYahoo}"`,
+      sanitizeCsv(tx.tickerYahoo),
     ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvContent = `\uFEFF${[headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n')}`;
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1303,6 +1259,7 @@ export default function DividendsPEA() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   if (loading && actionsPeaRaw.length === 0 && actionsCtoPmeRaw.length === 0) {
@@ -1474,39 +1431,39 @@ export default function DividendsPEA() {
           </CardContent>
         </Card>
 
-        {/* Année Complète 2025 */}
+        {/* Année Complète N-1 */}
         <Card className="bg-zinc-900/60 border-zinc-800">
           <CardContent className="p-5">
             <div className="flex items-center justify-between text-zinc-400 mb-2">
-              <span className="text-xs font-medium uppercase tracking-wider">Année Complète 2025</span>
+              <span className="text-xs font-medium uppercase tracking-wider">Année Complète {metrics.previousYear}</span>
               <div className="p-2 rounded-lg bg-blue-500/10 text-blue-400">
                 <Calendar className="w-4 h-4" />
               </div>
             </div>
             <div className="text-2xl font-bold text-white tracking-tight">
-              {formatEUR(metrics.year2025Amount)}
+              {formatEUR(metrics.previousYearAmount)}
             </div>
             <div className="text-xs text-emerald-400 font-medium mt-2 flex items-center gap-1">
               <ArrowUpRight className="w-3.5 h-3.5" />
-              <span>{formatEUR(metrics.year2025Monthly)} / mois de rente</span>
+              <span>{formatEUR(metrics.previousYearMonthly)} / mois de rente</span>
             </div>
           </CardContent>
         </Card>
 
-        {/* Année Calendaire 2026 */}
+        {/* Année Calendaire en cours */}
         <Card className="bg-zinc-900/60 border-zinc-800">
           <CardContent className="p-5">
             <div className="flex items-center justify-between text-zinc-400 mb-2">
-              <span className="text-xs font-medium uppercase tracking-wider">Année Calendaire 2026</span>
+              <span className="text-xs font-medium uppercase tracking-wider">Année Calendaire {metrics.currentYear}</span>
               <div className="p-2 rounded-lg bg-amber-500/10 text-amber-400">
                 <Flame className="w-4 h-4" />
               </div>
             </div>
             <div className="text-2xl font-bold text-amber-400 tracking-tight">
-              {formatEUR(metrics.year2026Amount > 0 ? metrics.year2026Amount : 12389.01)}
+              {formatEUR(metrics.currentYearAmount)}
             </div>
             <div className="text-xs text-zinc-400 mt-2 flex items-center gap-1">
-              <span>Perçu sur l'année civile 2026</span>
+              <span>Perçu sur l&apos;année civile {metrics.currentYear}</span>
             </div>
           </CardContent>
         </Card>
@@ -1521,7 +1478,7 @@ export default function DividendsPEA() {
               </div>
             </div>
             <div className="text-xl font-bold text-purple-400 tracking-tight truncate">
-              {metrics.topStock?.name || 'TotalEnergies'}
+              {metrics.topStock?.name || '—'}
             </div>
             <div className="text-xs text-zinc-400 mt-2 flex items-center justify-between">
               <span className="font-semibold text-white">{formatEUR(metrics.topStock?.totalDividends || 0)}</span>
@@ -1911,12 +1868,12 @@ export default function DividendsPEA() {
                         <tr key={y.year} className="hover:bg-zinc-800/30 transition-colors">
                           <td className="py-2.5 px-3 font-bold text-white flex items-center gap-1.5">
                             <span>{y.year}</span>
-                            {y.year === 2026 && (
+                            {y.year === metrics.currentYear && (
                               <span className="px-1.5 py-0.2 rounded text-[10px] bg-amber-500/20 text-amber-300">
                                 En cours
                               </span>
                             )}
-                            {y.year === 2025 && (
+                            {y.year === metrics.recordYearNumber && (
                               <span className="px-1.5 py-0.2 rounded text-[10px] bg-emerald-500/20 text-emerald-300">
                                 Record
                               </span>
@@ -1997,7 +1954,7 @@ export default function DividendsPEA() {
                 <div className="space-y-1.5">
                   <div className="flex justify-between text-xs">
                     <span className="text-zinc-300 font-medium">Horizon temporel</span>
-                    <span className="text-emerald-400 font-bold">{projectionYears} ans (horizon {2025 + projectionYears})</span>
+                    <span className="text-emerald-400 font-bold">{projectionYears} ans (horizon {metrics.currentYear + projectionYears})</span>
                   </div>
                   <input
                     type="range"
@@ -2011,7 +1968,7 @@ export default function DividendsPEA() {
                 </div>
 
                 <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-2.5">
-                  <div className="text-xs text-zinc-400">Rente annuelle projetée en {2026 + projectionYears} :</div>
+                  <div className="text-xs text-zinc-400">Rente annuelle projetée en {metrics.currentYear + projectionYears} :</div>
                   <div className="text-2xl font-bold text-emerald-400">
                     {formatEUR(projectionData[projectionData.length - 1]?.projectedAmount || 0)} / an
                   </div>
@@ -2024,7 +1981,7 @@ export default function DividendsPEA() {
                 </div>
 
                 <p className="text-[11px] text-zinc-500 leading-relaxed">
-                  Socle calculé sur 2025 ({formatEUR(metrics.year2025Amount)}) issu des versements de dividendes réels.
+                  Socle calculé sur {metrics.previousYear} ({formatEUR(metrics.previousYearAmount)}) issu des versements de dividendes réels.
                 </p>
               </CardContent>
             </Card>
@@ -2037,7 +1994,11 @@ export default function DividendsPEA() {
         <div className="space-y-6">
           <CompoundDividendSimulator
             initialCapital={150000}
-            initialAnnualDividends={metrics.year2025Amount > 0 ? metrics.year2025Amount : 14717.68}
+            initialAnnualDividends={
+              metrics.previousYearAmount > 0
+                ? metrics.previousYearAmount
+                : Math.max(trailing12MSummary.total, 0)
+            }
             accountType="PEA"
           />
         </div>
@@ -2857,7 +2818,7 @@ export default function DividendsPEA() {
                 >
                   <option value="all">Toutes les dates</option>
                   <option value="12m">12 derniers mois glissants</option>
-                  <option value="ytd">Année en cours (2026)</option>
+                  <option value="ytd">Année en cours ({metrics.currentYear})</option>
                   <option value="custom">Période personnalisée...</option>
                 </select>
 

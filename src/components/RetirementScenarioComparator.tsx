@@ -15,6 +15,7 @@ import {
   compareRetirementScenarios,
   formatAgeYearsMonths,
   type RetirementSimulationInput,
+  type RetirementSimulationResult,
   type ReturnProfile,
   type ScenarioComparisonResult,
   type StressTestKind,
@@ -24,6 +25,7 @@ export type VariantPresetId = 'earlier3y' | 'contributionPlus300' | 'crash30' | 
 
 export interface RetirementScenarioComparatorProps {
   readonly currentInput: RetirementSimulationInput;
+  readonly baseResult?: RetirementSimulationResult;
   readonly isPrivate: boolean;
   readonly formatMoney: (
     val: number,
@@ -166,6 +168,7 @@ function getDeltaToneClass(delta: number): string {
 
 const RetirementScenarioComparatorBase: React.FC<RetirementScenarioComparatorProps> = ({
   currentInput,
+  baseResult,
   isPrivate,
   formatMoney,
 }) => {
@@ -210,8 +213,8 @@ const RetirementScenarioComparatorBase: React.FC<RetirementScenarioComparatorPro
   );
 
   const comparison: ScenarioComparisonResult = useMemo(
-    () => compareRetirementScenarios(currentInput, resolvedVariant.input),
-    [currentInput, resolvedVariant.input]
+    () => compareRetirementScenarios(currentInput, resolvedVariant.input, baseResult),
+    [currentInput, resolvedVariant.input, baseResult]
   );
 
   const baseTone = getConfidenceTone(comparison.base.confidenceScorePct);

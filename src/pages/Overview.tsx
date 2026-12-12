@@ -309,6 +309,7 @@ export default function Overview() {
     childrenCombinedTotal,
     advisorPreferences,
     searchIndex,
+    forceSyncAll,
   } = usePortfolioTotals();
 
   const [heroHorizon, setHeroHorizon] = useState<HeroVariationHorizon>('LAST');
@@ -909,10 +910,17 @@ export default function Overview() {
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
               Patrimoine Global
             </h1>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-400" aria-hidden="true" />
-              Synchronisé en direct
-            </span>
+            {isUsingCachedFallback ? (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                <AlertCircle className="w-3 h-3 mr-1 text-amber-400" aria-hidden="true" />
+                Cache hors-ligne
+              </span>
+            ) : (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-400" aria-hidden="true" />
+                Synchronisé en direct
+              </span>
+            )}
           </div>
           <p className="text-sm text-zinc-400 mt-1 pretty-text">
             Lecture en 3 secondes : valorisation consolidée, signaux du mois et bilan vivant par poche.
@@ -955,7 +963,7 @@ export default function Overview() {
           </div>
           <button
             type="button"
-            onClick={() => void loadData()}
+            onClick={() => void forceSyncAll().then(() => loadData())}
             className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold transition-colors cursor-pointer"
           >
             Réessayer

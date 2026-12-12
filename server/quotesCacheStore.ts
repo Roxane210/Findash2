@@ -170,14 +170,37 @@ export function getQuoteKeyVariants(rawTicker: string): string[] {
 /**
  * Lit de façon résiliente le cache disque des cotations (repli vide si absent ou corrompu).
  */
+let quotesDiskMemoryCache: { filePath: string; mtimeMs: number; data: QuotesDiskCacheFile } | null = null;
+
 export async function readQuotesDiskCache(filePathOverride?: string): Promise<QuotesDiskCacheFile> {
   const targetPath = resolveQuotesCacheFilePath(filePathOverride);
+  let mtimeMs = -1;
+  try {
+    const st = await fs.stat(targetPath);
+    mtimeMs = st.mtimeMs;
+    if (
+      quotesDiskMemoryCache &&
+      quotesDiskMemoryCache.filePath === targetPath &&
+      quotesDiskMemoryCache.mtimeMs === mtimeMs
+    ) {
+      return structuredClone(quotesDiskMemoryCache.data);
+    }
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') {
+      quotesDiskMemoryCache = null;
+      return createEmptyQuotesDiskCache();
+    }
+    throw err;
+  }
+
   let rawText: string;
   try {
     rawText = await fs.readFile(targetPath, 'utf8');
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT') {
+      quotesDiskMemoryCache = null;
       return createEmptyQuotesDiskCache();
     }
     throw err;
@@ -192,6 +215,13 @@ export async function readQuotesDiskCache(filePathOverride?: string): Promise<Qu
     const validated = quotesDiskCacheFileSchema.safeParse(parsedJson);
     if (!validated.success) {
       return createEmptyQuotesDiskCache();
+    }
+    if (mtimeMs >= 0) {
+      quotesDiskMemoryCache = {
+        filePath: targetPath,
+        mtimeMs,
+        data: structuredClone(validated.data),
+      };
     }
     return validated.data;
   } catch {
@@ -218,7 +248,12 @@ export async function writeQuotesDiskCache(
     try {
       await fs.writeFile(tempPath, payload, { encoding: 'utf8', mode: 0o600 });
       await fs.rename(tempPath, targetPath);
+      const st = await fs.stat(targetPath).catch(() => null);
+      quotesDiskMemoryCache = st
+        ? { filePath: targetPath, mtimeMs: st.mtimeMs, data: structuredClone(validated) }
+        : null;
     } catch (err) {
+      quotesDiskMemoryCache = null;
       await fs.unlink(tempPath).catch(() => undefined);
       throw err;
     }
@@ -289,7 +324,12 @@ export async function mergeAndPersistQuotesDiskCache(
     try {
       await fs.writeFile(tempPath, payload, { encoding: 'utf8', mode: 0o600 });
       await fs.rename(tempPath, targetPath);
+      const st = await fs.stat(targetPath).catch(() => null);
+      quotesDiskMemoryCache = st
+        ? { filePath: targetPath, mtimeMs: st.mtimeMs, data: structuredClone(validated) }
+        : null;
     } catch (err) {
+      quotesDiskMemoryCache = null;
       await fs.unlink(tempPath).catch(() => undefined);
       throw err;
     }

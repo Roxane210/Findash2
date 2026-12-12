@@ -13,19 +13,7 @@
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8fafc" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#09090b" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      try {
-        var cs = localStorage.getItem('color-scheme');
-        if (cs === 'light' || cs === 'dark') {
-          var m = document.querySelector('meta[name="color-scheme"]');
-          if (m) m.setAttribute('content', cs);
-        }
-        var dn = localStorage.getItem('findash_ui_density');
-        if (dn === 'compact' || dn === 'comfort') {
-          document.documentElement.dataset.density = dn;
-        }
-      } catch (e) {}
-    </script>
+    <script src="/theme-init.js"></script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
