@@ -73,7 +73,7 @@ export default function FiscalPEACard({
   // Hydrate fiscal overrides from server once on mount (silent localStorage fallback if offline/Demo)
   useEffect(() => {
     let cancelled = false;
-    fetchServerSettings()
+    fetchServerSettings({ emitEvents: false })
       .then((settings) => {
         if (cancelled) return;
         const currentJson = JSON.stringify(loadEnvelopeFiscalOverrides());

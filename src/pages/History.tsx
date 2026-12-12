@@ -45,7 +45,9 @@ import {
   PiggyBank,
 } from 'lucide-react';
 import BenchmarkComparisonCard from '../components/BenchmarkComparisonCard';
-import WealthGrowthProjectionModal from '../components/WealthGrowthProjectionModal';
+const WealthGrowthProjectionModal = React.lazy(
+  () => import('../components/WealthGrowthProjectionModal')
+);
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
@@ -1559,13 +1561,17 @@ export default function History() {
         </Card>
       </motion.div>
 
-      {/* 12-Month Gemini Wealth Growth Projection Modal */}
-      <WealthGrowthProjectionModal
-        isOpen={isForecastOpen}
-        onClose={() => setIsForecastOpen(false)}
-        historyRaw={rawData}
-        currentNetWorth={stats.latest.value}
-      />
+      {/* 12-Month Gemini Wealth Growth Projection Modal (lazy-loaded when opened) */}
+      {isForecastOpen && (
+        <React.Suspense fallback={null}>
+          <WealthGrowthProjectionModal
+            isOpen={isForecastOpen}
+            onClose={() => setIsForecastOpen(false)}
+            historyRaw={rawData}
+            currentNetWorth={stats.latest.value}
+          />
+        </React.Suspense>
+      )}
 
       {/* 1-Click Confirmed Google Sheets Snapshot Modal */}
       <SnapshotPatrimoineModal

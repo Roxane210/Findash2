@@ -8,6 +8,11 @@ coverage
 .env
 .env.*
 !.env.example
+stack.env
+stack.env.*
+data/
+tests/
+docs/
 *.log
 .DS_Store
 service-account*.json

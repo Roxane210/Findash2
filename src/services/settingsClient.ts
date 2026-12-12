@@ -68,6 +68,7 @@ export const quotePrioritySchema = z.enum(['gf_first', 'yahoo_first']);
 export const FISCAL_CONFIG_UPDATED_EVENT = 'findash:fiscal-config-updated';
 export const PEA_CASH_UPDATED_EVENT = 'findash:pea-cash-updated';
 export const SETTINGS_UPDATED_EVENT = 'findash:settings-updated';
+export const SETTINGS_SYNC_ERROR_EVENT = 'findash:settings-sync-error';
 
 const ENVELOPE_FISCAL_KEYS: ReadonlyArray<EnvelopeFiscalKey> = [
   'PEA',
@@ -825,12 +826,21 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     }
 
     if (!response.ok) {
+      const errorMsg = `Échec de synchronisation serveur (HTTP ${response.status}). Modifications conservées localement.`;
+      console.warn('[settingsClient]', errorMsg);
+      dispatchWindowEvent<{ message: string; status: number }>(SETTINGS_SYNC_ERROR_EVENT, {
+        message: errorMsg,
+        status: response.status,
+      });
       return optimisticSnapshot;
     }
 
     const rawJson: unknown = await response.json().catch(() => null);
     const serverSettings = extractSettingsPayload(rawJson);
     if (!serverSettings) {
+      const errorMsg = 'Réponse serveur invalide lors de la sauvegarde des réglages.';
+      console.warn('[settingsClient]', errorMsg);
+      dispatchWindowEvent<{ message: string }>(SETTINGS_SYNC_ERROR_EVENT, { message: errorMsg });
       return optimisticSnapshot;
     }
 
@@ -840,6 +850,12 @@ export async function saveServerSettings(payload: SaveAppSettingsPayload): Promi
     if (err instanceof SettingsValidationError) {
       throw err;
     }
+    const errorMsg =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Serveur inaccessible lors de la sauvegarde des réglages.';
+    console.warn('[settingsClient] Sauvegarde distante indisponible:', errorMsg);
+    dispatchWindowEvent<{ message: string }>(SETTINGS_SYNC_ERROR_EVENT, { message: errorMsg });
     return optimisticSnapshot;
   }
 }

@@ -6,6 +6,7 @@ const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const DEFAULT_REMEMBER_TTL_HOURS = 168; // 7 days
 const DEFAULT_SHORT_TTL_HOURS = 12; // 12 hours
+const PROCESS_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 
 interface RateLimitEntry {
   count: number;
@@ -40,16 +41,22 @@ export function isAppAuthEnabled(): boolean {
   return getConfiguredPassword().length > 0;
 }
 
+export function isProductionFailClosedAuth(): boolean {
+  if (process.env.NODE_ENV !== 'production' || isAppAuthEnabled()) {
+    return false;
+  }
+  return String(process.env.ALLOW_OPEN_LOCAL_MODE || '').trim().toLowerCase() !== 'true';
+}
+
 function getSigningSecret(): string {
   const explicitSecret = cleanEnvSecret(process.env.APP_SESSION_SECRET);
   if (explicitSecret.length >= 16) {
     return explicitSecret;
   }
   const pwd = getConfiguredPassword();
-  const sheetSalt = cleanEnvSecret(process.env.GOOGLE_SHEET_ID) || 'findash-nas';
   return crypto
     .createHash('sha256')
-    .update(`findash-session-v1:${pwd}:${sheetSalt}`)
+    .update(`findash-session-v1:${pwd}:${PROCESS_EPHEMERAL_SECRET}`)
     .digest('hex');
 }
 
@@ -199,7 +206,7 @@ export function buildSessionCookie(req: Request, token: string, maxAgeSeconds: n
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    'SameSite=Strict',
     `Max-Age=${maxAgeSeconds}`,
   ];
   if (isHttpsRequest(req)) {
@@ -213,7 +220,7 @@ export function buildClearSessionCookie(req: Request): string {
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    'SameSite=Strict',
     'Max-Age=0',
   ];
   if (isHttpsRequest(req)) {
@@ -223,10 +230,7 @@ export function buildClearSessionCookie(req: Request): string {
 }
 
 export function getClientIp(req: Request): string {
-  const forwarded = String(req.headers['x-forwarded-for'] || '')
-    .split(',')[0]
-    .trim();
-  return forwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+  return req.ip || req.socket?.remoteAddress || 'unknown';
 }
 
 function cleanupExpiredRateLimits(now: number): void {
@@ -315,7 +319,63 @@ export function clearFailedLogins(ip: string): void {
   loginAttemptsByIp.delete(ip);
 }
 
+export function verifySameOriginCsrf(req: Request, res: Response, next: NextFunction): void {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    next();
+    return;
+  }
+
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    res.status(403).json({
+      success: false,
+      code: 'CSRF_BLOCKED',
+      error: 'Requête cross-site refusée.',
+    });
+    return;
+  }
+
+  const originHeader = String(req.headers.origin || '').trim();
+  if (originHeader) {
+    try {
+      const originHost = new URL(originHeader).host.toLowerCase();
+      const rawHostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      if (rawHostHeader && originHost !== rawHostHeader) {
+        res.status(403).json({
+          success: false,
+          code: 'CSRF_BLOCKED',
+          error: 'Origine cross-site refusée.',
+        });
+        return;
+      }
+    } catch {
+      res.status(403).json({
+        success: false,
+        code: 'CSRF_BLOCKED',
+        error: 'En-tête Origin invalide.',
+      });
+      return;
+    }
+  }
+
+  next();
+}
+
 export function requireAppAuth(req: Request, res: Response, next: NextFunction): void {
+  if (isProductionFailClosedAuth()) {
+    res.status(503).json({
+      success: false,
+      code: 'AUTH_NOT_CONFIGURED',
+      error:
+        "APP_PASSWORD n'est pas configuré en production. Définissez APP_PASSWORD (ou ALLOW_OPEN_LOCAL_MODE=true pour un usage local isolé).",
+    });
+    return;
+  }
+
   if (!isAppAuthEnabled()) {
     next();
     return;

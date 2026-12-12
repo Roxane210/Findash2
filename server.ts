@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'path';
 import dotenv from 'dotenv';
 import { apiRouter } from './server/apiRouter';
+import { compressionMiddleware } from './server/compressionMiddleware';
 import { getServiceAccountStatus } from './server/googleSheetsService';
 import { isAppAuthEnabled } from './server/authService';
 import { isAgentApiEnabled } from './server/agentAuthMiddleware';
@@ -15,26 +16,64 @@ import { APP_VERSION } from './src/config/appVersion';
 dotenv.config({ quiet: true });
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
 // Trust reverse proxy headers (X-Forwarded-For, X-Forwarded-Proto) on NAS / Cloud Run
 app.set('trust proxy', 1);
 
-app.use((_req, res, next) => {
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://apis.google.com https://accounts.google.com",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https://*.googleusercontent.com",
+  "font-src 'self' data:",
+  "connect-src 'self' https://*.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://api.coingecko.com",
+  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
+
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (req.secure || forwardedProto === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
+app.use(compressionMiddleware);
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 app.use('/api', apiRouter);
 
 // Serve static assets in production
 const distPath = path.resolve(process.cwd(), 'dist');
+const assetsPath = path.join(distPath, 'assets');
 app.use(
   express.static(distPath, {
     setHeaders: (res, filePath) => {
+      const normalizedPath = path.resolve(filePath);
+      if (normalizedPath.startsWith(assetsPath + path.sep)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (path.basename(normalizedPath) === 'index.html') {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+
       if (filePath.endsWith('.txt')) {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       } else if (filePath.endsWith('.md')) {
@@ -45,6 +84,7 @@ app.use(
 );
 
 app.get('*', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
   res.sendFile(path.join(distPath, 'index.html'));
 });
 

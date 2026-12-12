@@ -239,6 +239,7 @@ function getCacheKey(
 function compactPortfolioData(portfolioData: GeminiPortfolioInput) {
   const patrimoineRows = toRowArray(portfolioData.patrimoine);
   const peaRows = toRowArray(portfolioData.pea);
+  const peaFranceRows = toRowArray(portfolioData.peaFrance ?? portfolioData.pea_france);
   const ctoRows = toRowArray(portfolioData.cto);
   const peaPmeRows = toRowArray(portfolioData.peaPme);
   const peaPmeSnakeRows = toRowArray(portfolioData.pea_pme);
@@ -409,11 +410,11 @@ function mapTravailCtoPeaPmeRows(rows: PortfolioRow[], compte: string) {
       perf_pct: Number(row['perf_pct'] ?? row['Performance %'] ?? row['PV/MV %'] ?? 0),
     }));
 
-  // 7. Crowdfunding (prioritize active investments with capital still invested)
+  // 7. Crowdfunding (prioritize active investments and overdue projects)
   const rawCf = crowdfundingRows;
   const activeCf = rawCf.filter((r) => {
     const stillInvested = Number(r['valeurEncoreInvestie'] ?? r['Valeur encore investie'] ?? 0);
-    return stillInvested > 0 || r['statut'] === 'En cours';
+    return stillInvested > 0 || r['statut'] === 'En cours' || Boolean(r['isOverdue']);
   });
 
   const sourceCf = activeCf.length > 0 ? activeCf : rawCf.slice(0, 40);
@@ -425,6 +426,7 @@ function mapTravailCtoPeaPmeRows(rows: PortfolioRow[], compte: string) {
     const valeurEncoreInvestie = Number(row['valeurEncoreInvestie'] ?? row['Valeur encore investie'] ?? montantInvesti);
     const tauxPct = Number(row['tauxPct'] ?? row['Pourcentage annuel'] ?? row['Taux Intérêt %'] ?? row['Taux %'] ?? 0);
     const dateFin = String(row['dateFin'] || row['DAte de fin'] || row['Date de Remboursement'] || '').trim();
+    const daysOverdue = Number(row['daysOverdue'] ?? 0);
     const statut = String(row['statut'] || (valeurEncoreInvestie > 0 ? 'En cours' : 'Remboursé'));
 
     return {
@@ -434,19 +436,31 @@ function mapTravailCtoPeaPmeRows(rows: PortfolioRow[], compte: string) {
       valeur_encore_investie: Math.round(valeurEncoreInvestie * 100) / 100,
       taux_pct: Math.round(tauxPct * 10) / 10,
       date_remboursement: dateFin,
+      jours_retard: daysOverdue > 0 ? daysOverdue : 0,
       statut,
     };
   });
+
+  const cleanPeaFrance = mapTravailCtoPeaPmeRows(peaFranceRows, 'PEA France');
+  const peaCashPockets =
+    portfolioData.peaCashPockets && typeof portfolioData.peaCashPockets === 'object'
+      ? portfolioData.peaCashPockets
+      : undefined;
+  const dataSourceMode =
+    typeof portfolioData.dataSourceMode === 'string' ? portfolioData.dataSourceMode : undefined;
 
   return {
     patrimoine: cleanPatrimoine,
     patrimoine_liquidite: patrimoineLiquidite,
     pea: cleanPEA,
+    ...(cleanPeaFrance.length > 0 ? { pea_france: cleanPeaFrance } : {}),
     cto: cleanCTO,
     pea_pme: cleanPEAPME,
     revolut_actions: cleanRevolut,
     crypto: cleanCrypto,
     crowdfunding: cleanCrowdfunding,
+    ...(peaCashPockets ? { pea_cash_pockets: peaCashPockets } : {}),
+    ...(dataSourceMode ? { data_source_mode: dataSourceMode } : {}),
   };
 }
 
@@ -531,6 +545,26 @@ export function formatGeminiRuntimeError(
  * Exécute un appel sur l'unique modèle et la clé du profil actif, sans jamais
  * basculer silencieusement vers un autre profil ou un autre modèle.
  */
+const GEMINI_CALL_TIMEOUT_MS = 45_000;
+
+async function withTimeoutGuard<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+          reject(new Error(`Délai d'attente Gemini dépassé (${GEMINI_CALL_TIMEOUT_MS / 1000}s) pour ${label}.`));
+        }, GEMINI_CALL_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
 async function executeWithSingleModel<T>(
   modelName: string,
   profileName: string,
@@ -541,7 +575,7 @@ async function executeWithSingleModel<T>(
 
   for (let attempt = 0; attempt <= maxRetriesPerModel; attempt++) {
     try {
-      return await fn(modelName);
+      return await withTimeoutGuard(fn(modelName), `${profileName}/${modelName}`);
     } catch (error: unknown) {
       lastError = error;
       const errorMessage = getSafeErrorMessage(error);
@@ -1052,12 +1086,7 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
     console.error(
       `[Gemini] ${formatted.message} Repli déterministe sur le moteur heuristique local.`
     );
-    const fallbackResult = generateHeuristicAnalysis(resolvedPayload);
-    analysisCache = {
-      key: cacheKey,
-      entry: { data: fallbackResult, timestamp: now },
-    };
-    return fallbackResult;
+    return generateHeuristicAnalysis(resolvedPayload);
   }
 }
 

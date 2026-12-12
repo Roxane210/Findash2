@@ -1,6 +1,18 @@
-import { fetchSheetData } from './googleSheets';
+import { fetchMultipleSheetsData, parseNumericString } from './googleSheets';
 import { parseRevolutPortfolio } from './revolutParser';
 import { summarizePatrimoineRows } from './patrimoineParser';
+import {
+  readLegacyTravailRowMetrics,
+  reconstructActionsCtoPeaPmeJournal,
+  reconstructActionsPeaJournal,
+} from './equitiesJournalEngine';
+import { reconstructPeaFranceFromRows } from './peaJournalCore';
+import {
+  loadLocalDataSourceMode,
+  loadLocalPeaCashPockets,
+  type DataSourceMode,
+} from './settingsClient';
+import type { PeaCashPocketsMap } from './peaCashDomain';
 import { apiFetch } from './appAuth';
 
 export interface AIAnalysisResult {
@@ -62,136 +74,240 @@ export interface AIAnalysisResult {
 export interface AllPortfolioData {
   patrimoine: any[];
   pea: any[];
+  peaFrance?: any[];
   cto: any[];
   peaPme: any[];
   revolut: any[];
   crypto: any[];
   crowdfunding: any[];
+  peaCashPockets?: PeaCashPocketsMap;
+  dataSourceMode?: DataSourceMode;
   lastFetchedAt: string;
 }
 
+function buildCotationsGfPriceMap(rows: any[]): Map<string, { price: number; chgtDay: number; chgtPct: number }> {
+  const map = new Map<string, { price: number; chgtDay: number; chgtPct: number }>();
+  for (const row of rows || []) {
+    if (!row || typeof row !== 'object') continue;
+    const tickerA = String(row['Ticker'] ?? row['ticker'] ?? '').trim().toUpperCase();
+    const rawCours = parseNumericString(row['Cours'] ?? row['cours']);
+    const chgtDay = Number(parseNumericString(row['Chgt_day'] ?? row['chgt_day']) ?? 0) || 0;
+    const chgtPct = Number(parseNumericString(row['Chgt_pct'] ?? row['chgt_pct']) ?? 0) || 0;
+    if (tickerA && typeof rawCours === 'number' && Number.isFinite(rawCours) && rawCours > 0) {
+      map.set(tickerA, { price: rawCours, chgtDay, chgtPct });
+      const stripped = tickerA.replace(/^(EPA:|AMS:|BIT:|ETR:|NASDAQ:|NYSE:)/i, '');
+      if (stripped && !map.has(stripped)) {
+        map.set(stripped, { price: rawCours, chgtDay, chgtPct });
+      }
+    }
+    const tickerCle = String(row['Ticker_Cle'] ?? '').trim().toUpperCase();
+    const coursSecours = parseNumericString(row['Cours_Secours']);
+    if (tickerCle && typeof coursSecours === 'number' && Number.isFinite(coursSecours) && coursSecours > 0 && !map.has(tickerCle)) {
+      map.set(tickerCle, { price: coursSecours, chgtDay: 0, chgtPct: 0 });
+    }
+  }
+  return map;
+}
+
 export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
-  const [patrimoine, peaRaw, ctoPmeRaw, revolutRaw, crypto, crowdfundingRaw] = await Promise.all([
-    fetchSheetData('Patrimoine').catch(() => []),
-    fetchSheetData('Travail_PEA').catch(() => []),
-    fetchSheetData('Travail_CTO_PEAPME').catch(() => []),
-    fetchSheetData('Revolut_action_data').catch(() => []),
-    fetchSheetData('Crypto').catch(() => []),
-    fetchSheetData('Crowdfunding').catch(() => []),
-  ]);
+  const sheets = await fetchMultipleSheetsData([
+    'Patrimoine',
+    'Actions PEA',
+    'Actions_CTO_PEA_PME',
+    'PEA_France',
+    'Revolut_action_data',
+    'Crypto',
+    'Crowdfunding',
+    'Cotations_GF',
+    'Travail_PEA',
+    'Travail_CTO_PEAPME',
+  ]).catch(() => ({} as Record<string, any[]>));
 
-  // 1. Clean PEA: filter active shares > 0 and extract clean metrics
-  const cleanedPea = peaRaw
-    .filter((row: any) => {
-      const shares = typeof row['Nombre Actions'] === 'number' ? row['Nombre Actions'] : Number(row['Nombre Actions']) || 0;
-      return shares > 0;
-    })
-    .map((row: any) => {
-      const nom = String(row['Nom'] || row['Société'] || row['Entreprise'] || '').trim();
-      const ticker = String(row['Ticker'] || '').trim();
-      const actions = typeof row['Nombre Actions'] === 'number' ? row['Nombre Actions'] : Number(row['Nombre Actions']) || 0;
-      const cours = typeof row['Prx Individuel'] === 'number' ? row['Prx Individuel'] : Number(row['Prx Individuel']) || 0;
-      const valeur = typeof row['Valeur Totale'] === 'number' ? row['Valeur Totale'] : Number(row['Valeur Totale']) || (actions * cours);
-      const coutAchat = typeof row['Prix Achat'] === 'number' ? row['Prix Achat'] : Number(row['Prix Achat']) || 0;
-      const pru = actions > 0 && coutAchat > 0 ? coutAchat / actions : cours;
+  const patrimoine = sheets['Patrimoine'] || [];
+  const actionsPeaRaw = sheets['Actions PEA'] || [];
+  const actionsCtoPmeRaw = sheets['Actions_CTO_PEA_PME'] || [];
+  const peaFranceRaw = sheets['PEA_France'] || [];
+  const revolutRaw = sheets['Revolut_action_data'] || [];
+  const crypto = sheets['Crypto'] || [];
+  const crowdfundingRaw = sheets['Crowdfunding'] || [];
+  const cotationsGfRaw = sheets['Cotations_GF'] || [];
+  const peaRaw = sheets['Travail_PEA'] || [];
+  const ctoPmeRaw = sheets['Travail_CTO_PEAPME'] || [];
+
+  const dataSourceMode = loadLocalDataSourceMode();
+  const peaCashPockets = loadLocalPeaCashPockets();
+  const gfPrices = buildCotationsGfPriceMap(cotationsGfRaw);
+
+  const resolveGfPrice = (ticker: string, tickerYahoo: string, fallback: number) => {
+    const keys = [ticker, tickerYahoo, ticker.replace(/^(EPA:|AMS:|BIT:|ETR:)/i, '')]
+      .map((k) => k.trim().toUpperCase())
+      .filter(Boolean);
+    for (const k of keys) {
+      const hit = gfPrices.get(k);
+      if (hit && hit.price > 0) return hit;
+    }
+    return { price: fallback, chgtDay: 0, chgtPct: 0 };
+  };
+
+  // 1. Clean PEA (journal_first ou repli journal si Travail_PEA absent post-J+30)
+  const useJournalPea = dataSourceMode === 'journal_first' || peaRaw.length === 0;
+  const cleanedPea = useJournalPea
+    ? reconstructActionsPeaJournal(actionsPeaRaw).positions.map((p) => {
+        const quote = resolveGfPrice(p.ticker, p.tickerYahoo, p.lastKnownPriceEur || p.pruEur);
+        const cours = quote.price > 0 ? quote.price : p.pruEur;
+        const valeur = p.shares * cours;
+        const coutAchat = p.totalCostEur;
+        const pvMv = valeur - coutAchat;
+        const perfPct = coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0;
+        return {
+          nom: p.name,
+          ticker: p.ticker,
+          compte: 'PEA',
+          actions: Math.round(p.shares * 1000) / 1000,
+          cours: Math.round(cours * 100) / 100,
+          pru: Math.round(p.pruEur * 100) / 100,
+          valeur: Math.round(valeur * 100) / 100,
+          coutAchat: Math.round(coutAchat * 100) / 100,
+          pvMv: Math.round(pvMv * 100) / 100,
+          perfPct: Math.round(perfPct * 10) / 10,
+          dividendes: Math.round(p.dividendsEur * 100) / 100,
+          chgtJourEur: Math.round(quote.chgtDay * p.shares * 100) / 100,
+          chgtJourPct: Math.round(quote.chgtPct * 100) / 100,
+        };
+      })
+    : peaRaw
+        .filter((row: any) => {
+          const shares = typeof row['Nombre Actions'] === 'number' ? row['Nombre Actions'] : Number(row['Nombre Actions']) || 0;
+          return shares > 0;
+        })
+        .map((row: any) => {
+          const nom = String(row['Nom'] || row['Société'] || row['Entreprise'] || '').trim();
+          const ticker = String(row['Ticker'] || '').trim();
+          const actions = typeof row['Nombre Actions'] === 'number' ? row['Nombre Actions'] : Number(row['Nombre Actions']) || 0;
+          const cours = typeof row['Prx Individuel'] === 'number' ? row['Prx Individuel'] : Number(row['Prx Individuel']) || 0;
+          const valeur = typeof row['Valeur Totale'] === 'number' ? row['Valeur Totale'] : Number(row['Valeur Totale']) || (actions * cours);
+          const coutAchat = typeof row['Prix Achat'] === 'number' ? row['Prix Achat'] : Number(row['Prix Achat']) || 0;
+          const pru = actions > 0 && coutAchat > 0 ? coutAchat / actions : cours;
+          const pvMv = valeur - coutAchat;
+          const perfPct = coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0;
+          const dividendes = typeof row['Somme de Dividendes'] === 'number' ? row['Somme de Dividendes'] : Number(row['Somme de Dividendes']) || 0;
+          const chgtJourEur = typeof row['Chgt_day'] === 'number' ? row['Chgt_day'] : Number(row['Chgt_day']) || 0;
+          const chgtJourPct = typeof row['Chgt_pct'] === 'number' ? row['Chgt_pct'] : Number(row['Chgt_pct']) || 0;
+
+          return {
+            nom,
+            ticker,
+            compte: 'PEA',
+            actions: Math.round(actions * 1000) / 1000,
+            cours: Math.round(cours * 100) / 100,
+            pru: Math.round(pru * 100) / 100,
+            valeur: Math.round(valeur * 100) / 100,
+            coutAchat: Math.round(coutAchat * 100) / 100,
+            pvMv: Math.round(pvMv * 100) / 100,
+            perfPct: Math.round(perfPct * 10) / 10,
+            dividendes: Math.round(dividendes * 100) / 100,
+            chgtJourEur: Math.round(chgtJourEur * 100) / 100,
+            chgtJourPct: Math.round(chgtJourPct * 100) / 100,
+          };
+        });
+
+  // 2 & 3. Clean CTO & PEA PME (journal_first ou repli journal si Travail_CTO_PEAPME absent)
+  const useJournalCtoPme = dataSourceMode === 'journal_first' || ctoPmeRaw.length === 0;
+  let cleanedCto: any[] = [];
+  let cleanedPeaPme: any[] = [];
+
+  if (useJournalCtoPme) {
+    const reconstructed = reconstructActionsCtoPeaPmeJournal(actionsCtoPmeRaw);
+    for (const p of reconstructed.positions) {
+      const quote = resolveGfPrice(p.ticker, p.tickerYahoo, p.lastKnownPriceEur || p.pruEur);
+      const cours = quote.price > 0 ? quote.price : p.pruEur;
+      const valeur = p.shares * cours;
+      const coutAchat = p.totalCostEur;
       const pvMv = valeur - coutAchat;
       const perfPct = coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0;
-      const dividendes = typeof row['Somme de Dividendes'] === 'number' ? row['Somme de Dividendes'] : Number(row['Somme de Dividendes']) || 0;
-      const chgtJourEur = typeof row['Chgt_day'] === 'number' ? row['Chgt_day'] : Number(row['Chgt_day']) || 0;
-      const chgtJourPct = typeof row['Chgt_pct'] === 'number' ? row['Chgt_pct'] : Number(row['Chgt_pct']) || 0;
-
-      return {
-        nom,
-        ticker,
-        compte: 'PEA',
-        actions: Math.round(actions * 1000) / 1000,
+      const item = {
+        nom: p.name,
+        ticker: p.ticker,
+        compte: p.envelope === 'PEA_PME' ? 'PEA PME' : 'CTO (Compte-Titres)',
+        actions: Math.round(p.shares * 1000) / 1000,
         cours: Math.round(cours * 100) / 100,
-        pru: Math.round(pru * 100) / 100,
+        pru: Math.round(p.pruEur * 100) / 100,
         valeur: Math.round(valeur * 100) / 100,
         coutAchat: Math.round(coutAchat * 100) / 100,
         pvMv: Math.round(pvMv * 100) / 100,
         perfPct: Math.round(perfPct * 10) / 10,
-        dividendes: Math.round(dividendes * 100) / 100,
-        chgtJourEur: Math.round(chgtJourEur * 100) / 100,
-        chgtJourPct: Math.round(chgtJourPct * 100) / 100,
+        dividendes: Math.round(p.dividendsEur * 100) / 100,
+        chgtJourEur: Math.round(quote.chgtDay * p.shares * 100) / 100,
+        chgtJourPct: Math.round(quote.chgtPct * 100) / 100,
       };
-    });
-
-  // 2. Clean CTO: from Travail_CTO_PEAPME where Compte is 'Ordinaire'
-  const cleanedCto = ctoPmeRaw
-    .filter((row: any) => {
-      const c = String(row['Compte'] || '').toLowerCase();
-      const shares = typeof row['Nombre d\'actions'] === 'number' ? row['Nombre d\'actions'] : Number(row['Nombre d\'actions']) || 0;
-      return (c === 'ordinaire' || c.includes('cto')) && shares > 0;
-    })
-    .map((row: any) => {
-      const nom = String(row['Nom'] || '').trim();
-      const ticker = String(row['Ticker'] || '').trim();
-      const actions = Number(row['Nombre d\'actions']) || 0;
-      const cours = Number(row['Cours action jour']) || 0;
-      const valeur = Number(row['Valeur Totale du jour']) || (actions * cours);
-      const coutAchat = Number(row['SUM de Total cost of Transaction']) || 0;
-      const pru = actions > 0 && coutAchat > 0 ? coutAchat / actions : cours;
-      const pvMv = valeur - coutAchat;
-      const perfPct = coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0;
-      const dividendes = Number(row['Dividendes Totaux']) || 0;
-      const chgtJourEur = Number(row['Changement total jour']) || 0;
-      const chgtJourPct = Number(row['pourcentage Changement Day']) || 0;
-
-      return {
-        nom,
-        ticker,
-        compte: 'CTO (Compte-Titres)',
-        actions: Math.round(actions * 1000) / 1000,
-        cours: Math.round(cours * 100) / 100,
+      if (p.envelope === 'PEA_PME') {
+        cleanedPeaPme.push(item);
+      } else {
+        cleanedCto.push(item);
+      }
+    }
+  } else {
+    for (const row of ctoPmeRaw) {
+      const m = readLegacyTravailRowMetrics(row);
+      if (m.shares <= 0 || !m.account) continue;
+      const pru = m.shares > 0 && m.totalCost > 0 ? m.totalCost / m.shares : m.unitPrice;
+      const pvMv = m.totalValue - m.totalCost;
+      const perfPct = m.totalCost > 0 ? (pvMv / m.totalCost) * 100 : 0;
+      const item = {
+        nom: m.name,
+        ticker: m.ticker,
+        compte: m.account === 'PEA_PME' ? 'PEA PME' : 'CTO (Compte-Titres)',
+        actions: Math.round(m.shares * 1000) / 1000,
+        cours: Math.round(m.unitPrice * 100) / 100,
         pru: Math.round(pru * 100) / 100,
-        valeur: Math.round(valeur * 100) / 100,
-        coutAchat: Math.round(coutAchat * 100) / 100,
+        valeur: Math.round(m.totalValue * 100) / 100,
+        coutAchat: Math.round(m.totalCost * 100) / 100,
         pvMv: Math.round(pvMv * 100) / 100,
         perfPct: Math.round(perfPct * 10) / 10,
-        dividendes: Math.round(dividendes * 100) / 100,
-        chgtJourEur: Math.round(chgtJourEur * 100) / 100,
-        chgtJourPct: Math.round(chgtJourPct * 100) / 100,
+        dividendes: Math.round(m.dividends * 100) / 100,
+        chgtJourEur: Math.round(m.dayChange * 100) / 100,
+        chgtJourPct: Math.round(m.dayChangePercent * 100) / 100,
       };
-    });
+      if (m.account === 'PEA_PME') {
+        cleanedPeaPme.push(item);
+      } else {
+        cleanedCto.push(item);
+      }
+    }
+  }
 
-  // 3. Clean PEA PME: from Travail_CTO_PEAPME where Compte is 'PEA_PME'
-  const cleanedPeaPme = ctoPmeRaw
-    .filter((row: any) => {
-      const c = String(row['Compte'] || '').toLowerCase();
-      const shares = typeof row['Nombre d\'actions'] === 'number' ? row['Nombre d\'actions'] : Number(row['Nombre d\'actions']) || 0;
-      return (c === 'pea_pme' || c.includes('pme')) && shares > 0;
-    })
-    .map((row: any) => {
-      const nom = String(row['Nom'] || '').trim();
-      const ticker = String(row['Ticker'] || '').trim();
-      const actions = Number(row['Nombre d\'actions']) || 0;
-      const cours = Number(row['Cours action jour']) || 0;
-      const valeur = Number(row['Valeur Totale du jour']) || (actions * cours);
-      const coutAchat = Number(row['SUM de Total cost of Transaction']) || 0;
-      const pru = actions > 0 && coutAchat > 0 ? coutAchat / actions : cours;
-      const pvMv = valeur - coutAchat;
-      const perfPct = coutAchat > 0 ? (pvMv / coutAchat) * 100 : 0;
-      const dividendes = Number(row['Dividendes Totaux']) || 0;
-      const chgtJourEur = Number(row['Changement total jour']) || 0;
-      const chgtJourPct = Number(row['pourcentage Changement Day']) || 0;
-
-      return {
-        nom,
-        ticker,
-        compte: 'PEA PME',
-        actions: Math.round(actions * 1000) / 1000,
-        cours: Math.round(cours * 100) / 100,
-        pru: Math.round(pru * 100) / 100,
-        valeur: Math.round(valeur * 100) / 100,
-        coutAchat: Math.round(coutAchat * 100) / 100,
-        pvMv: Math.round(pvMv * 100) / 100,
-        perfPct: Math.round(perfPct * 10) / 10,
-        dividendes: Math.round(dividendes * 100) / 100,
-        chgtJourEur: Math.round(chgtJourEur * 100) / 100,
-        chgtJourPct: Math.round(chgtJourPct * 100) / 100,
-      };
-    });
+  // 3b. Clean PEA France (Conjoint)
+  const peaFrancePatRow = patrimoine.find(
+    (r: any) => String(r['Nom'] || '').trim().toLowerCase() === 'pea france'
+  );
+  const peaFranceReported = peaFrancePatRow
+    ? Number(parseNumericString(peaFrancePatRow['Valeur actuelle €'] ?? peaFrancePatRow['Valeur €'] ?? 0) ?? 0)
+    : 0;
+  const peaFranceQuotes: Record<string, any> = {};
+  for (const [k, v] of gfPrices.entries()) {
+    peaFranceQuotes[k] = {
+      symbol: k,
+      price: v.price,
+      change: v.chgtDay,
+      changePercent: v.chgtPct,
+      currency: 'EUR',
+      name: k,
+    };
+  }
+  const reconstructedPeaFrance = reconstructPeaFranceFromRows(peaFranceRaw, peaFranceReported, peaFranceQuotes);
+  const cleanedPeaFrance = reconstructedPeaFrance.positions.map((p) => ({
+    nom: p.name,
+    ticker: p.ticker,
+    compte: 'PEA France',
+    actions: Math.round(p.shares * 1000) / 1000,
+    cours: Math.round(p.currentPrice * 100) / 100,
+    pru: Math.round(p.pru * 100) / 100,
+    valeur: Math.round(p.totalValue * 100) / 100,
+    coutAchat: Math.round(p.totalInvested * 100) / 100,
+    pvMv: Math.round(p.latentGain * 100) / 100,
+    perfPct: Math.round(p.latentGainPercent * 10) / 10,
+    dividendes: Math.round(p.dividendsReceived * 100) / 100,
+  }));
 
   // 4. Clean Revolut (Actions & ETFs): aggregate transaction history via unified CMP fiscal engine
   const parsedRevolut = parseRevolutPortfolio(revolutRaw);
@@ -233,7 +349,7 @@ export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
   const todayDate = new Date();
   todayDate.setHours(0, 0, 0, 0);
 
-  // 5. Clean Crowdfunding: distinguish active vs finalized/expired investments
+  // 5. Clean Crowdfunding: preserve overdue projects instead of hiding delays
   const cleanedCrowdfunding = (crowdfundingRaw || [])
     .filter((row: any) => {
       const nom = row['Nom opération crowdfunding immobilier'] || row['Nom Projet'] || row['Projet'];
@@ -249,13 +365,33 @@ export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
       const dateFin = String(row['DAte de fin'] || row['Date de Remboursement'] || row['Date Fin'] || '').trim();
       const interetsRealises = Number(row['Intérets réalisés'] || 0);
       const interetsPrevus = Number(row['Intérêt prévus'] || 0);
+      const rawStatus = String(row['Statut'] || row['statut'] || '').trim().toLowerCase();
+
+      const statusClosed =
+        rawStatus.includes('rembours') ||
+        rawStatus.includes('clôtur') ||
+        rawStatus.includes('clotur') ||
+        rawStatus.includes('termin') ||
+        rawStatus.includes('finalis');
 
       const dFin = parseDateFr(dateFin);
       const isPast = dFin ? dFin.getTime() < todayDate.getTime() : false;
-      const isCompleted = isPast || valeurEncoreInvestie <= 0;
-      if (isCompleted) valeurEncoreInvestie = 0;
+      const isCompleted = statusClosed || valeurEncoreInvestie <= 0;
+      if (isCompleted) {
+        valeurEncoreInvestie = 0;
+      }
 
-      const statut = isCompleted ? 'Finalisé / Clôturé (Remboursé)' : 'En cours';
+      const isOverdue = !isCompleted && isPast && valeurEncoreInvestie > 0;
+      const daysOverdue =
+        isOverdue && dFin
+          ? Math.max(1, Math.floor((todayDate.getTime() - dFin.getTime()) / (24 * 3600 * 1000)))
+          : 0;
+
+      const statut = isCompleted
+        ? 'Finalisé / Clôturé (Remboursé)'
+        : isOverdue
+          ? `En retard (J+${daysOverdue})`
+          : 'En cours';
 
       return {
         projet: nom,
@@ -267,6 +403,8 @@ export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
         dateFin,
         interetsRealises,
         interetsPrevus,
+        isOverdue,
+        daysOverdue,
         statut,
       };
     });
@@ -274,11 +412,14 @@ export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
   return {
     patrimoine,
     pea: cleanedPea,
+    peaFrance: cleanedPeaFrance,
     cto: cleanedCto,
     peaPme: cleanedPeaPme,
     revolut: cleanedRevolut,
     crypto,
     crowdfunding: cleanedCrowdfunding,
+    peaCashPockets,
+    dataSourceMode,
     lastFetchedAt: new Date().toISOString(),
   };
 }
@@ -291,35 +432,45 @@ export function generateClientSideAnalysis(portfolioData: AllPortfolioData): AIA
   const crypto = portfolioData?.crypto || [];
   const crowdfunding = portfolioData?.crowdfunding || [];
 
+  const num = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const readPerf = (r: any) => num(r.perfPct ?? r.perf_pct);
+  const readPv = (r: any) => num(r.pvMv ?? r.pv_mv_latente);
+  const readVal = (r: any) => num(r.valeur ?? r.coutAchatEur ?? r.valeur_eur);
+  const readRevVal = (r: any) => num(r.valeurEur ?? r.valeur_eur ?? r.coutAchatEur ?? r.valeur);
+  const readRevDiv = (r: any) => num(r.dividendesEur ?? r.dividendes_eur);
+
   // PEA Calculations
-  const peaSorted = pea.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
-  const peaTop = peaSorted.slice(0, 3).map((p) => `${p.nom} (+${Number(p.perf_pct || 0).toFixed(1)}% | ${Number(p.pv_mv_latente || 0).toFixed(0)} €)`);
-  const peaUnder = peaSorted.filter((p) => Number(p.perf_pct || 0) < 0).map((p) => `${p.nom} (${Number(p.perf_pct || 0).toFixed(1)}% | ${Number(p.pv_mv_latente || 0).toFixed(0)} €)`);
-  const totalPeaVal = pea.reduce((acc, p) => acc + Number(p.valeur || 0), 0);
-  const totalPeaDiv = pea.reduce((acc, p) => acc + Number(p.dividendes || 0), 0);
+  const peaSorted = pea.toSorted((a, b) => readPerf(b) - readPerf(a));
+  const peaTop = peaSorted.slice(0, 3).map((p) => `${p.nom} (+${readPerf(p).toFixed(1)}% | ${readPv(p).toFixed(0)} €)`);
+  const peaUnder = peaSorted.filter((p) => readPerf(p) < 0).map((p) => `${p.nom} (${readPerf(p).toFixed(1)}% | ${readPv(p).toFixed(0)} €)`);
+  const totalPeaVal = pea.reduce((acc, p) => acc + readVal(p), 0);
+  const totalPeaDiv = pea.reduce((acc, p) => acc + num(p.dividendes), 0);
 
   // CTO Calculations
-  const ctoSorted = cto.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
-  const ctoTop = ctoSorted.slice(0, 3).map((c) => `${c.nom} (+${Number(c.perf_pct || 0).toFixed(1)}% | ${Number(c.valeur || 0).toFixed(0)} €)`);
-  const ctoUnder = ctoSorted.filter((c) => Number(c.perf_pct || 0) < 0).map((c) => `${c.nom} (${Number(c.perf_pct || 0).toFixed(1)}%)`);
-  const totalCtoVal = cto.reduce((acc, c) => acc + Number(c.valeur || 0), 0);
+  const ctoSorted = cto.toSorted((a, b) => readPerf(b) - readPerf(a));
+  const ctoTop = ctoSorted.slice(0, 3).map((c) => `${c.nom} (+${readPerf(c).toFixed(1)}% | ${readVal(c).toFixed(0)} €)`);
+  const ctoUnder = ctoSorted.filter((c) => readPerf(c) < 0).map((c) => `${c.nom} (${readPerf(c).toFixed(1)}%)`);
+  const totalCtoVal = cto.reduce((acc, c) => acc + readVal(c), 0);
 
   // PEA PME Calculations
-  const pmeSorted = peaPme.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
-  const pmeTop = pmeSorted.slice(0, 3).map((m) => `${m.nom} (${Number(m.valeur || 0).toFixed(0)} €)`);
-  const totalPmeVal = peaPme.reduce((acc, m) => acc + Number(m.valeur || 0), 0);
+  const pmeSorted = peaPme.toSorted((a, b) => readPerf(b) - readPerf(a));
+  const pmeTop = pmeSorted.slice(0, 3).map((m) => `${m.nom} (${readVal(m).toFixed(0)} €)`);
+  const totalPmeVal = peaPme.reduce((acc, m) => acc + readVal(m), 0);
 
   // Revolut Calculations
-  const revSorted = revolut.toSorted((a, b) => Number(b.perf_pct || 0) - Number(a.perf_pct || 0));
-  const revTop = revSorted.slice(0, 3).map((r) => `${r.nom} (${r.ticker}) (+${Number(r.perf_pct || 0).toFixed(1)}% | ${Number(r.valeur_eur || 0).toFixed(0)} €)`);
-  const totalRevVal = revolut.reduce((acc, r) => acc + Number(r.valeur_eur || 0), 0);
-  const totalRevDiv = revolut.reduce((acc, r) => acc + Number(r.dividendes_eur || 0), 0);
+  const revSorted = revolut.toSorted((a, b) => readPerf(b) - readPerf(a));
+  const revTop = revSorted.slice(0, 3).map((r) => `${r.nom} (${r.ticker}) (+${readPerf(r).toFixed(1)}% | ${readRevVal(r).toFixed(0)} €)`);
+  const totalRevVal = revolut.reduce((acc, r) => acc + readRevVal(r), 0);
+  const totalRevDiv = revolut.reduce((acc, r) => acc + readRevDiv(r), 0);
 
   // Crypto & CF
-  const cryptoTotal = crypto.reduce((acc, c) => acc + Number(c.valeur || 0), 0);
-  const cfActive = crowdfunding.filter((cf: any) => cf.statut === 'En cours' || (cf.valeurEncoreInvestie > 0));
-  const cfTotal = cfActive.reduce((acc, cf) => acc + Number(cf.valeurEncoreInvestie || cf.montantInvesti || 0), 0);
-  const cfInteretsRealises = crowdfunding.reduce((acc, cf) => acc + Number(cf.interetsRealises || 0), 0);
+  const cryptoTotal = crypto.reduce((acc, c) => acc + num(c.valeur ?? c['Valeur Actuelle €'] ?? c['Montant €']), 0);
+  const cfActive = crowdfunding.filter((cf: any) => cf.statut === 'En cours' || cf.isOverdue || num(cf.valeurEncoreInvestie) > 0);
+  const cfTotal = cfActive.reduce((acc, cf) => acc + num(cf.valeurEncoreInvestie || cf.montantInvesti), 0);
+  const cfInteretsRealises = crowdfunding.reduce((acc, cf) => acc + num(cf.interetsRealises), 0);
 
   const totalActions = totalPeaVal + totalCtoVal + totalPmeVal + totalRevVal;
   const grandTotal = totalActions + cryptoTotal + cfTotal;
@@ -428,11 +579,27 @@ export function generateClientSideAnswer(portfolioData: AllPortfolioData, questi
   const crowdfunding = portfolioData?.crowdfunding || [];
 
   const totalPeaVal = pea.reduce((acc, p) => acc + Number(p.valeur || 0), 0);
-  const totalCtoVal = cto.reduce((acc, c) => acc + Number(c.valeur || 0), 0);
-  const totalRevVal = revolut.reduce((acc, r) => acc + Number(r.valeur_eur || 0), 0);
-  const totalCryptoVal = crypto.reduce((acc, c) => acc + Number(c.valeur || 0), 0);
-  const cfActive = crowdfunding.filter((cf: any) => cf.statut === 'En cours' || cf.valeurEncoreInvestie > 0);
-  const totalCfVal = cfActive.reduce((acc, cf) => acc + Number(cf.valeurEncoreInvestie || cf.montantInvesti || 0), 0);
+  const totalCtoVal = cto.reduce((acc, c) => acc + Number(pOrZero(c.valeur)), 0);
+  const totalRevVal = revolut.reduce(
+    (acc, r) => acc + Number(r.valeurEur ?? r.valeur_eur ?? r.coutAchatEur ?? r.valeur ?? 0),
+    0
+  );
+  const totalCryptoVal = crypto.reduce(
+    (acc, c) => acc + Number(c.valeur ?? c['Valeur Actuelle €'] ?? c['Montant €'] ?? 0),
+    0
+  );
+  const cfActive = crowdfunding.filter(
+    (cf: any) => cf.statut === 'En cours' || cf.isOverdue || Number(cf.valeurEncoreInvestie ?? 0) > 0
+  );
+  const totalCfVal = cfActive.reduce(
+    (acc, cf) => acc + Number(cf.valeurEncoreInvestie || cf.montantInvesti || 0),
+    0
+  );
+
+  function pOrZero(v: unknown): number {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
 
   if (q.includes('crowd') || q.includes('immob') || q.includes('projet')) {
     return `Votre poche Crowdfunding compte **${cfActive.length} projets actifs** pour un encours total investi de **${totalCfVal.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €**.\n\nLes 5 projets échus ont été correctement exclus de l'encours actif. Les rendements moyens se situent autour de 9,5% à 11% par an, procurant un flux d'intérêts régulier et prévisible.`;
@@ -444,7 +611,10 @@ export function generateClientSideAnswer(portfolioData: AllPortfolioData, questi
 
   if (q.includes('dividende') || q.includes('rente') || q.includes('revenu')) {
     const peaDiv = pea.reduce((acc, p) => acc + Number(p.dividendes || 0), 0);
-    const revDiv = revolut.reduce((acc, r) => acc + Number(r.dividendes_eur || 0), 0);
+    const revDiv = revolut.reduce(
+      (acc, r) => acc + Number(r.dividendesEur ?? r.dividendes_eur ?? 0),
+      0
+    );
     return `Vos dividendes cumulés s'élèvent à **${(peaDiv + revDiv).toLocaleString('fr-FR', { maximumFractionDigits: 0 })} €** :\n- **PEA** : ${peaDiv.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € perçus en franchise d'impôt.\n- **Revolut** : ${revDiv.toLocaleString('fr-FR', { maximumFractionDigits: 0 })} € perçus sur des valeurs internationales.\n\nCe flux de trésorerie passif constitue un excellent levier pour réinvestir régulièrement sans apport de capital externe.`;
   }
 

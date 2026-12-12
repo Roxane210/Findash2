@@ -4,7 +4,7 @@
  */
 
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
 import { PrivacyProvider } from './context/PrivacyContext';
 import { UiPreferencesProvider } from './context/UiPreferencesContext';
 import { PortfolioTotalsProvider } from './context/PortfolioTotalsContext';
@@ -14,6 +14,7 @@ import Layout from './components/Layout';
 import LoginPage from './pages/LoginPage';
 import Overview from './pages/Overview';
 import { DashboardPageSkeleton } from './components/ui/Skeleton';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
 const PEA = lazy(() => import('./pages/PEA'));
 const DividendsPEA = lazy(() => import('./pages/DividendsPEA'));
@@ -78,6 +79,7 @@ function AuthenticatedWorkspace() {
                   <Route path="ai-analysis" element={<AIAnalysis />} />
                   <Route path="sheets" element={<GoogleSheetsWorkspace />} />
                   <Route path="google-sheets" element={<GoogleSheetsWorkspace />} />
+                  <Route path="*" element={<Navigate to="/" replace />} />
                 </Route>
               </Routes>
             </Suspense>
@@ -90,10 +92,12 @@ function AuthenticatedWorkspace() {
 
 export default function App() {
   return (
-    <UiPreferencesProvider>
-      <AppAuthProvider>
-        <AuthenticatedWorkspace />
-      </AppAuthProvider>
-    </UiPreferencesProvider>
+    <ErrorBoundary fallbackTitle="Erreur inattendue de l'application">
+      <UiPreferencesProvider>
+        <AppAuthProvider>
+          <AuthenticatedWorkspace />
+        </AppAuthProvider>
+      </UiPreferencesProvider>
+    </ErrorBoundary>
   );
 }

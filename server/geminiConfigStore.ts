@@ -24,7 +24,7 @@ export const geminiProfileStoredSchema = z.object({
     .string()
     .trim()
     .min(1, 'La clé API Gemini est requise.')
-    .max(512, 'La clé API Gemini est trop longue.'),
+    .max(1024, 'La clé API Gemini est trop longue.'),
   model: z
     .string()
     .trim()
@@ -106,8 +106,73 @@ export class GeminiConfigStoreError extends Error {
 }
 
 const DEFAULT_EPOCH_ISO = '1970-01-01T00:00:00.000Z';
+const ENCRYPTED_KEY_PREFIX = 'enc:v1:';
 
 let writeQueue: Promise<void> = Promise.resolve();
+
+function resolveAtRestEncryptionKey(): Buffer | null {
+  const dataKey = process.env.DATA_ENCRYPTION_KEY?.trim();
+  if (dataKey && dataKey.length >= 1) {
+    return crypto
+      .createHash('sha256')
+      .update(`findash-gemini-at-rest-v1:${dataKey}`)
+      .digest();
+  }
+  const sessionSecret = process.env.APP_SESSION_SECRET?.trim();
+  if (sessionSecret && sessionSecret.length >= 16) {
+    return crypto
+      .createHash('sha256')
+      .update(`findash-gemini-at-rest-v1:${sessionSecret}`)
+      .digest();
+  }
+  return null;
+}
+
+function encryptApiKeyForDisk(plainKey: string): string {
+  const trimmed = plainKey.trim();
+  if (!trimmed || trimmed.startsWith(ENCRYPTED_KEY_PREFIX)) {
+    return trimmed;
+  }
+  const key = resolveAtRestEncryptionKey();
+  if (!key) {
+    return trimmed;
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(trimmed, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENCRYPTED_KEY_PREFIX}${iv.toString('base64url')}:${tag.toString('base64url')}:${ciphertext.toString('base64url')}`;
+}
+
+function decryptApiKeyFromDisk(storedKey: string): string {
+  const trimmed = storedKey.trim();
+  if (!trimmed.startsWith(ENCRYPTED_KEY_PREFIX)) {
+    return trimmed;
+  }
+  const key = resolveAtRestEncryptionKey();
+  if (!key) {
+    console.warn(
+      '[geminiConfigStore] Clé chiffrée détectée mais DATA_ENCRYPTION_KEY/APP_SESSION_SECRET est absente.'
+    );
+    return '';
+  }
+  const parts = trimmed.slice(ENCRYPTED_KEY_PREFIX.length).split(':');
+  if (parts.length !== 3) {
+    console.warn('[geminiConfigStore] Format de clé chiffrée invalide sur disque.');
+    return '';
+  }
+  try {
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8').trim();
+  } catch {
+    console.warn('[geminiConfigStore] Impossible de déchiffrer une clé API Gemini (clé maître modifiée ?).');
+    return '';
+  }
+}
 
 function resolveGeminiConfigFilePath(): string {
   const configured = process.env.GEMINI_CONFIG_FILE_PATH?.trim();
@@ -216,27 +281,38 @@ async function readGeminiConfigFromDisk(): Promise<GeminiConfigStored> {
   }
 
   const { activeProfileId, defaultModel, profiles } = validation.data;
+  const decryptedProfiles = profiles.map((profile) => ({
+    ...profile,
+    apiKey: decryptApiKeyFromDisk(profile.apiKey),
+  }));
   const hasActive =
     activeProfileId === DEFAULT_PROFILE_ID ||
-    profiles.some((profile) => profile.id === activeProfileId);
+    decryptedProfiles.some((profile) => profile.id === activeProfileId);
 
   return {
     activeProfileId: hasActive ? activeProfileId : DEFAULT_PROFILE_ID,
     defaultModel: defaultModel || DEFAULT_GEMINI_MODEL,
-    profiles,
+    profiles: decryptedProfiles,
   };
 }
 
 async function writeGeminiConfigAtomically(data: GeminiConfigStored): Promise<void> {
   const filePath = resolveGeminiConfigFilePath();
   const dirPath = path.dirname(filePath);
-  await fs.mkdir(dirPath, { recursive: true });
+  await fs.mkdir(dirPath, { recursive: true, mode: 0o700 });
 
   const tempPath = path.join(
     dirPath,
     `.${path.basename(filePath)}.${process.pid}.${crypto.randomUUID()}.tmp`
   );
-  const payload = `${JSON.stringify(data, null, 2)}\n`;
+  const diskData: GeminiConfigStored = {
+    ...data,
+    profiles: data.profiles.map((profile) => ({
+      ...profile,
+      apiKey: encryptApiKeyForDisk(profile.apiKey),
+    })),
+  };
+  const payload = `${JSON.stringify(diskData, null, 2)}\n`;
 
   try {
     await fs.writeFile(tempPath, payload, { encoding: 'utf8', mode: 0o600 });

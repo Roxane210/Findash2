@@ -61,6 +61,49 @@ const EXTERNAL_FETCH_TIMEOUT_MS = 10_000; // 10 seconds timeout for outbound Goo
 let lastBackendSyncIso = new Date().toISOString();
 let csvPublishBlockedUntil = 0;
 
+let cachedCredsEnvSig: string | null = null;
+let cachedCredentials: ServiceAccountCredentials | null = null;
+const jwtClientCache = new Map<string, JWT>();
+
+function getCredentialsEnvSignature(): string {
+  return [
+    process.env.GOOGLE_SERVICE_ACCOUNT_KEY ?? '',
+    process.env.SERVICE_ACCOUNT_KEY ?? '',
+    process.env.GOOGLE_APPLICATION_CREDENTIALS ?? '',
+    process.env.GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL ?? '',
+    process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY ?? '',
+    process.env.GOOGLE_PROJECT_ID ?? '',
+  ].join('|');
+}
+
+function getSharedJwtClient(credentials: ServiceAccountCredentials, scope: string): JWT {
+  const cacheKey = `${credentials.client_email || ''}|${scope}|${credentials.private_key?.slice(-32) || ''}`;
+  let client = jwtClientCache.get(cacheKey);
+  if (!client) {
+    client = new JWT({
+      email: credentials.client_email,
+      key: credentials.private_key,
+      scopes: [scope],
+    });
+    jwtClientCache.set(cacheKey, client);
+  }
+  return client;
+}
+
+const VALID_NEGATIVE_CELL_NUMBER_RE = /^-\d+([.,]\d+)?(\s*[%€$])?$/;
+
+function sanitizeSheetInputCell(cell: string | number | boolean): string | number | boolean {
+  if (typeof cell !== 'string') return cell;
+  const trimmedStart = cell.replace(/^[\t\r ]+/, '');
+  if (/^[=+@\t\r]/.test(cell) || /^[=+@]/.test(trimmedStart)) {
+    return `'${cell}`;
+  }
+  if (cell.startsWith('-') && !VALID_NEGATIVE_CELL_NUMBER_RE.test(cell.trim())) {
+    return `'${cell}`;
+  }
+  return cell;
+}
+
 function cleanCopiedJsonValue(val?: string): string | undefined {
   if (!val) return undefined;
   let s = val.trim();
@@ -103,6 +146,17 @@ export function clearSheetsCache(): number {
  * Loads service account credentials from available environment variables or JSON file.
  */
 export function getServiceAccountCredentials(): ServiceAccountCredentials | null {
+  const sig = getCredentialsEnvSignature();
+  if (cachedCredsEnvSig === sig && cachedCredentials !== undefined) {
+    return cachedCredentials;
+  }
+  const resolved = loadServiceAccountCredentialsUncached();
+  cachedCredsEnvSig = sig;
+  cachedCredentials = resolved;
+  return resolved;
+}
+
+function loadServiceAccountCredentialsUncached(): ServiceAccountCredentials | null {
   // 1. Direct environment variable with raw JSON, quoted JSON (Portainer UI), or Base64 JSON
   const rawKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY || process.env.SERVICE_ACCOUNT_KEY;
   if (rawKey && rawKey.trim()) {
@@ -239,11 +293,7 @@ function convertValuesToObjects(values: any[][]): any[] {
  * Fetch sheet data directly from Google Sheets API v4 using Service Account JWT.
  */
 async function fetchViaServiceAccount(sheetName: string, credentials: ServiceAccountCredentials, spreadsheetId: string): Promise<any[]> {
-  const jwt = new JWT({
-    email: credentials.client_email,
-    key: credentials.private_key,
-    scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
-  });
+  const jwt = getSharedJwtClient(credentials, 'https://www.googleapis.com/auth/spreadsheets.readonly');
 
   const tokenResponse = await jwt.getAccessToken();
   const accessToken = tokenResponse?.token;
@@ -488,11 +538,7 @@ export async function getBackendBatchSheetsData(
 
   if (creds?.client_email && creds?.private_key && spreadsheetId && !spreadsheetId.startsWith('2PACX-')) {
     try {
-      const jwt = new JWT({
-        email: creds.client_email,
-        key: creds.private_key,
-        scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
-      });
+      const jwt = getSharedJwtClient(creds, 'https://www.googleapis.com/auth/spreadsheets.readonly');
       const tokenResponse = await jwt.getAccessToken();
       if (tokenResponse?.token) {
         accessToken = tokenResponse.token;
@@ -586,11 +632,7 @@ export async function appendBackendSheetRows(
     throw new Error("Identifiant de classeur Google Sheets privé invalide pour l'écriture API v4.");
   }
 
-  const jwt = new JWT({
-    email: creds.client_email,
-    key: creds.private_key,
-    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
-  });
+  const jwt = getSharedJwtClient(creds, 'https://www.googleapis.com/auth/spreadsheets');
 
   const tokenResponse = await jwt.getAccessToken();
   const accessToken = tokenResponse?.token;
@@ -598,6 +640,7 @@ export async function appendBackendSheetRows(
     throw new Error("Impossible d'obtenir un jeton d'écriture Google Sheets via le Compte de Service.");
   }
 
+  const sanitizedRows = rows.map((row) => row.map((cell) => sanitizeSheetInputCell(cell)));
   const range = `'${sheetName.replace(/'/g, "''")}'!A1`;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
     range
@@ -612,7 +655,7 @@ export async function appendBackendSheetRows(
     },
     body: JSON.stringify({
       majorDimension: 'ROWS',
-      values: rows,
+      values: sanitizedRows,
     }),
     signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
   });

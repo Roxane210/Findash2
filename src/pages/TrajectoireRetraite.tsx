@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useId, useMemo, useState } from 'react';
+import React, { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -11,6 +11,7 @@ import {
 } from 'recharts';
 import {
   AlertTriangle,
+  Check,
   Compass,
   Info,
   RotateCcw,
@@ -393,6 +394,29 @@ export default function TrajectoireRetraite() {
   const [monthlyOtherRetirementIncomeEur, setMonthlyOtherRetirementIncomeEur] = useState<number>(() =>
     sumMonthlyOtherIncomes(totals.otherIncomes, 'at_retirement')
   );
+  const [resetFeedback, setResetFeedback] = useState<'idle' | 'reset' | 'already_default'>('idle');
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const hasModifiedSimulationParams =
+    (!birthDate.trim() &&
+      (manualCurrentAgeYears !== DEFAULT_CURRENT_AGE || manualCurrentAgeMonths !== 0)) ||
+    retirementTotalMonths !== DEFAULT_RETIREMENT_TOTAL_MONTHS ||
+    monthlyContributionOverride !== null ||
+    reinvestDividends !== true ||
+    targetMonthlyIncomeEur !== DEFAULT_TARGET_MONTHLY_INCOME_EUR ||
+    returnProfile !== 'equilibre' ||
+    stressTest !== 'none' ||
+    stressTestAmountEur !== DEFAULT_MAJOR_PURCHASE_EUR ||
+    stressTestYearOffset !== DEFAULT_STRESS_TEST_YEAR_OFFSET ||
+    customInitialCapitalEur !== null;
 
   const parsedBirthAge = useMemo(
     () => (birthDate.trim().length > 0 ? parseBirthDateToAge(birthDate) : null),
@@ -509,6 +533,7 @@ export default function TrajectoireRetraite() {
   );
 
   const handleResetDefaults = useCallback(() => {
+    const hadModifications = hasModifiedSimulationParams;
     setManualCurrentAgeYears(DEFAULT_CURRENT_AGE);
     setManualCurrentAgeMonths(0);
     setRetirementTotalMonths(DEFAULT_RETIREMENT_TOTAL_MONTHS);
@@ -520,7 +545,17 @@ export default function TrajectoireRetraite() {
     setStressTestAmountEur(DEFAULT_MAJOR_PURCHASE_EUR);
     setStressTestYearOffset(DEFAULT_STRESS_TEST_YEAR_OFFSET);
     setCustomInitialCapitalEur(null);
-  }, []);
+    setBirthDateError(null);
+
+    setResetFeedback(hadModifications ? 'reset' : 'already_default');
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = window.setTimeout(() => {
+      setResetFeedback('idle');
+      resetTimerRef.current = null;
+    }, 2200);
+  }, [hasModifiedSimulationParams]);
 
   const simulationInput: RetirementSimulationInput = useMemo(
     () => ({
@@ -558,9 +593,11 @@ export default function TrajectoireRetraite() {
     ]
   );
 
+  const deferredSimulationInput = useDeferredValue(simulationInput);
+
   const simulationResult = useMemo(
-    () => simulateRetirement(simulationInput),
-    [simulationInput]
+    () => simulateRetirement(deferredSimulationInput),
+    [deferredSimulationInput]
   );
 
   const confidenceMeta = useMemo(
@@ -634,10 +671,27 @@ export default function TrajectoireRetraite() {
           <button
             type="button"
             onClick={handleResetDefaults}
-            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+            aria-live="polite"
+            className={`inline-flex items-center gap-2 min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+              resetFeedback !== 'idle'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                : hasModifiedSimulationParams
+                ? 'bg-zinc-900 hover:bg-zinc-800 text-zinc-100 border-emerald-500/40'
+                : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-zinc-800'
+            }`}
           >
-            <RotateCcw className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-            <span>Réinitialiser</span>
+            {resetFeedback !== 'idle' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <RotateCcw className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+            )}
+            <span>
+              {resetFeedback === 'reset'
+                ? 'Paramètres réinitialisés'
+                : resetFeedback === 'already_default'
+                ? 'Déjà aux valeurs par défaut'
+                : 'Réinitialiser'}
+            </span>
           </button>
         </div>
       </header>
@@ -1311,7 +1365,8 @@ export default function TrajectoireRetraite() {
 
       {/* Bottom: Side-by-Side 2-Scenario Comparator */}
       <RetirementScenarioComparator
-        currentInput={simulationInput}
+        currentInput={deferredSimulationInput}
+        baseResult={simulationResult}
         isPrivate={isPrivate}
         formatMoney={formatMoney}
       />

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { TaxMode } from '../services/financeAnalytics';
 
 interface PrivacyContextType {
@@ -25,6 +25,34 @@ export function isPrivacyActive(): boolean {
   return _globalPrivacyState;
 }
 
+const numberFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function getCachedNumberFormatter(
+  currency: 'EUR' | 'USD',
+  compact: boolean,
+  decimals: number
+): Intl.NumberFormat {
+  const key = `${currency}_${compact ? 'c' : 's'}_${decimals}`;
+  let formatter = numberFormatterCache.get(key);
+  if (!formatter) {
+    formatter = compact
+      ? new Intl.NumberFormat('fr-FR', {
+          style: 'currency',
+          currency,
+          notation: 'compact',
+          maximumFractionDigits: 1,
+        })
+      : new Intl.NumberFormat('fr-FR', {
+          style: 'currency',
+          currency,
+          minimumFractionDigits: decimals,
+          maximumFractionDigits: decimals,
+        });
+    numberFormatterCache.set(key, formatter);
+  }
+  return formatter;
+}
+
 export function formatEURGlobal(
   val: number,
   options?: { showSign?: boolean; compact?: boolean; decimals?: number; bypassPrivacy?: boolean }
@@ -37,20 +65,10 @@ export function formatEURGlobal(
   const decimals = options?.decimals !== undefined ? options.decimals : 2;
 
   if (options?.compact) {
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency: 'EUR',
-      notation: 'compact',
-      maximumFractionDigits: 1,
-    }).format(val);
+    return getCachedNumberFormatter('EUR', true, 1).format(val);
   }
 
-  const formatted = new Intl.NumberFormat('fr-FR', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  }).format(Math.abs(val));
+  const formatted = getCachedNumberFormatter('EUR', false, decimals).format(Math.abs(val));
 
   if (options?.showSign && val > 0) return `+${formatted}`;
   if (val < 0) return `-${formatted}`;
@@ -69,20 +87,10 @@ export function formatUSDGlobal(
   const decimals = options?.decimals !== undefined ? options.decimals : 2;
 
   if (options?.compact) {
-    return new Intl.NumberFormat('fr-FR', {
-      style: 'currency',
-      currency: 'USD',
-      notation: 'compact',
-      maximumFractionDigits: 1,
-    }).format(val);
+    return getCachedNumberFormatter('USD', true, 1).format(val);
   }
 
-  const formatted = new Intl.NumberFormat('fr-FR', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  }).format(Math.abs(val));
+  const formatted = getCachedNumberFormatter('USD', false, decimals).format(Math.abs(val));
 
   if (options?.showSign && val > 0) return `+${formatted}`;
   if (val < 0) return `-${formatted}`;
@@ -139,53 +147,61 @@ export const PrivacyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [taxMode]);
 
-  const togglePrivacy = () => {
+  const togglePrivacy = useCallback(() => {
     setIsPrivate((prev) => {
       const next = !prev;
       _globalPrivacyState = next;
       return next;
     });
-  };
+  }, []);
 
-  const toggleTaxMode = () => {
+  const toggleTaxMode = useCallback(() => {
     setTaxModeState((prev) => (prev === 'brut' ? 'net' : 'brut'));
-  };
+  }, []);
 
-  const setTaxMode = (mode: TaxMode) => {
+  const setTaxMode = useCallback((mode: TaxMode) => {
     setTaxModeState(mode);
-  };
+  }, []);
 
-  const maskEUR = (originalText: string) => {
-    if (!isPrivate) return originalText;
-    return '•••• €';
-  };
-
-  const formatMoney = (val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number }) => {
-    if (isPrivate) return '•••• €';
-    return formatEURGlobal(val, { ...options, bypassPrivacy: true });
-  };
-
-  const formatUSD = (val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number }) => {
-    if (isPrivate) return '•••• $';
-    return formatUSDGlobal(val, { ...options, bypassPrivacy: true });
-  };
-
-  return (
-    <PrivacyContext.Provider
-      value={{
-        isPrivate,
-        togglePrivacy,
-        maskEUR,
-        formatMoney,
-        formatUSD,
-        taxMode,
-        toggleTaxMode,
-        setTaxMode,
-      }}
-    >
-      {children}
-    </PrivacyContext.Provider>
+  const maskEUR = useCallback(
+    (originalText: string) => {
+      if (!isPrivate) return originalText;
+      return '•••• €';
+    },
+    [isPrivate]
   );
+
+  const formatMoney = useCallback(
+    (val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number }) => {
+      if (isPrivate) return '•••• €';
+      return formatEURGlobal(val, { ...options, bypassPrivacy: true });
+    },
+    [isPrivate]
+  );
+
+  const formatUSD = useCallback(
+    (val: number, options?: { showSign?: boolean; compact?: boolean; decimals?: number }) => {
+      if (isPrivate) return '•••• $';
+      return formatUSDGlobal(val, { ...options, bypassPrivacy: true });
+    },
+    [isPrivate]
+  );
+
+  const value = useMemo<PrivacyContextType>(
+    () => ({
+      isPrivate,
+      togglePrivacy,
+      maskEUR,
+      formatMoney,
+      formatUSD,
+      taxMode,
+      toggleTaxMode,
+      setTaxMode,
+    }),
+    [isPrivate, togglePrivacy, maskEUR, formatMoney, formatUSD, taxMode, toggleTaxMode, setTaxMode]
+  );
+
+  return <PrivacyContext.Provider value={value}>{children}</PrivacyContext.Provider>;
 };
 
 export const usePrivacy = () => useContext(PrivacyContext);

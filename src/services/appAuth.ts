@@ -127,6 +127,22 @@ export async function loginWithPassword(
 
 export async function logoutAppSession(): Promise<void> {
   clearStoredAppToken();
+  if (typeof window !== 'undefined') {
+    try {
+      const keysToDelete: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('finance_sheet_cache_')) {
+          keysToDelete.push(key);
+        }
+      }
+      for (const key of keysToDelete) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // Ignore storage access errors in restricted contexts
+    }
+  }
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',

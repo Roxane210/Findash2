@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AreaChart,
@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
-import WealthGrowthProjectionModal from './WealthGrowthProjectionModal';
+const WealthGrowthProjectionModal = lazy(() => import('./WealthGrowthProjectionModal'));
 
 export interface HistoryDataPoint {
   rawDate: string;
@@ -453,13 +453,17 @@ export default function OverviewHistoryChart({
         )}
       </CardContent>
 
-      {/* 12-Month Gemini Wealth Growth Projection Modal */}
-      <WealthGrowthProjectionModal
-        isOpen={isForecastOpen}
-        onClose={() => setIsForecastOpen(false)}
-        historyRaw={historyRaw}
-        currentNetWorth={currentNetWorth || stats?.endVal}
-      />
+      {/* 12-Month Gemini Wealth Growth Projection Modal (lazy-loaded when opened) */}
+      {isForecastOpen && (
+        <Suspense fallback={null}>
+          <WealthGrowthProjectionModal
+            isOpen={isForecastOpen}
+            onClose={() => setIsForecastOpen(false)}
+            historyRaw={historyRaw}
+            currentNetWorth={currentNetWorth || stats?.endVal}
+          />
+        </Suspense>
+      )}
     </Card>
   );
 }

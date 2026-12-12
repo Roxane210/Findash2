@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   fetchAppAuthStatus,
   loginWithPassword,
@@ -95,23 +95,32 @@ export function AppAuthProvider({ children }: { children: React.ReactNode }) {
     setIsPreviewLocked(false);
   }, []);
 
-  return (
-    <AppAuthContext.Provider
-      value={{
-        isLoading,
-        authEnabled,
-        isAuthenticated,
-        isPreviewLocked,
-        username,
-        login,
-        logout,
-        openPreviewLock,
-        closePreviewLock,
-      }}
-    >
-      {children}
-    </AppAuthContext.Provider>
+  const value = useMemo<AppAuthContextValue>(
+    () => ({
+      isLoading,
+      authEnabled,
+      isAuthenticated,
+      isPreviewLocked,
+      username,
+      login,
+      logout,
+      openPreviewLock,
+      closePreviewLock,
+    }),
+    [
+      isLoading,
+      authEnabled,
+      isAuthenticated,
+      isPreviewLocked,
+      username,
+      login,
+      logout,
+      openPreviewLock,
+      closePreviewLock,
+    ]
   );
+
+  return <AppAuthContext.Provider value={value}>{children}</AppAuthContext.Provider>;
 }
 
 export function useAppAuth(): AppAuthContextValue {

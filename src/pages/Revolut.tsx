@@ -1,5 +1,4 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { fetchSheetData } from '../services/googleSheets';
 import { fetchStockQuotes, fetchMarketSummary, StockQuote } from '../services/marketApi';
 import {

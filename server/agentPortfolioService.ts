@@ -124,6 +124,7 @@ export interface ConsolidatedSnapshot {
     liquidSharePct: number;
     blockedSharePct: number;
     currentYearDividendsEur: number;
+    trailing12MonthsDividendsEur: number;
     calendarYear: number;
     historyStats: {
       latestRecordedDate: string | null;
@@ -639,9 +640,12 @@ export function buildAgentSnapshotFromData(params: BuildAgentSnapshotParams): Co
   overdueAlerts.sort((a, b) => b.daysOverdue - a.daysOverdue);
   upcomingCrowdfunding.sort((a, b) => a.daysRemaining - b.daysRemaining);
 
-  // Current Calendar Year Dividends (strictly excluding Cassio / Orphée)
+  // Current Calendar Year & Trailing 12M Dividends (strictly excluding Cassio / Orphée)
   const calendarYear = nowDate.getFullYear();
+  const oneYearAgoMs = nowDate.getTime() - 365 * 24 * 3600 * 1000;
+  const nowMs = nowDate.getTime();
   let currentYearDividendsEur = 0;
+  let trailing12MonthsDividendsEur = 0;
   for (const r of [...(params.sheets.actionsPeaRows ?? []), ...(params.sheets.actionsCtoPmeRows ?? [])]) {
     const t = String(r['Type'] || '').trim().toLowerCase();
     if (!t.startsWith('div')) continue;
@@ -654,14 +658,23 @@ export function buildAgentSnapshotFromData(params: BuildAgentSnapshotParams): Co
       continue;
     }
     const d = parseDateSmart(r['Date'] || r['DAte']);
+    const amt = parseNum(r['Dividende'] ?? r['Total dividende'] ?? r['Prix'] ?? r['Montant Total']);
+    if (!amt || amt <= 0) continue;
     if (d.year === calendarYear) {
-      const amt = parseNum(r['Dividende'] ?? r['Total dividende'] ?? r['Prix'] ?? r['Montant Total']);
-      if (amt && amt > 0) currentYearDividendsEur += amt;
+      currentYearDividendsEur += amt;
+    }
+    if (d.timestamp >= oneYearAgoMs && d.timestamp <= nowMs) {
+      trailing12MonthsDividendsEur += amt;
     }
   }
   for (const tx of consolidated.details.revolut.transactionsChronological) {
-    if (tx.opKind === 'DIVIDEND' && tx.year === calendarYear && tx.amountEur > 0) {
-      currentYearDividendsEur += tx.amountEur;
+    if (tx.opKind === 'DIVIDEND' && tx.amountEur > 0) {
+      if (tx.year === calendarYear) {
+        currentYearDividendsEur += tx.amountEur;
+      }
+      if (tx.timestamp >= oneYearAgoMs && tx.timestamp <= nowMs) {
+        trailing12MonthsDividendsEur += tx.amountEur;
+      }
     }
   }
 
@@ -1101,6 +1114,7 @@ export function buildAgentSnapshotFromData(params: BuildAgentSnapshotParams): Co
       liquidSharePct,
       blockedSharePct,
       currentYearDividendsEur: round2(currentYearDividendsEur),
+      trailing12MonthsDividendsEur: round2(trailing12MonthsDividendsEur),
       calendarYear,
       historyStats: {
         latestRecordedDate: lastHist?.formatted || null,
@@ -1305,6 +1319,7 @@ export function formatAgentResumePayload(snap: ConsolidatedSnapshot, anonymize =
       liquidSharePct: snap.householdSummary.liquidSharePct,
       blockedSharePct: snap.householdSummary.blockedSharePct,
       currentYearDividendsEur: anon ? null : snap.householdSummary.currentYearDividendsEur,
+      trailing12MonthsDividendsEur: anon ? null : snap.householdSummary.trailing12MonthsDividendsEur,
       calendarYear: snap.householdSummary.calendarYear,
       crowdfundingOverdueCount: snap.echeancier.overdueCrowdfundingCount,
       historyStats: {

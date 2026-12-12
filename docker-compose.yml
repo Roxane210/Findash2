@@ -1,13 +1,18 @@
 services:
   findash:
     container_name: findash
-    image: findash:3.3.0
+    image: findash:4.3.1
     build:
       context: .
       dockerfile: Dockerfile
     pull_policy: build
     ports:
-      - "8085:3000"
+      # Exposition restreinte à localhost derrière le Reverse Proxy NAS (remplacer par "8085:3000" si accès LAN direct sans proxy)
+      - "127.0.0.1:8085:3000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       - NODE_ENV=production
       - PORT=3000
@@ -15,6 +20,8 @@ services:
       - APP_PASSWORD=${APP_PASSWORD:-}
       - APP_SESSION_SECRET=${APP_SESSION_SECRET:-}
       - APP_SESSION_TTL_HOURS=${APP_SESSION_TTL_HOURS:-168}
+      - ALLOW_OPEN_LOCAL_MODE=${ALLOW_OPEN_LOCAL_MODE:-false}
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:-}
       - AGENT_API_KEY=${AGENT_API_KEY:-}
       - AGENT_ANONYMIZE_AMOUNTS=${AGENT_ANONYMIZE_AMOUNTS:-false}
       - AGENT_ALLOW_EXTERNAL=${AGENT_ALLOW_EXTERNAL:-false}
@@ -28,7 +35,14 @@ services:
       - SNAPSHOT_CRON_SCHEDULE=${SNAPSHOT_CRON_SCHEDULE:-}
       - WEBHOOK_NOTIFY_URL=${WEBHOOK_NOTIFY_URL:-}
       - WEBHOOK_OVERDUE_ALERT_ENABLED=${WEBHOOK_OVERDUE_ALERT_ENABLED:-false}
-    # Optionnel : si vous utilisez un fichier JSON sur le NAS au lieu de GOOGLE_SERVICE_ACCOUNT_KEY :
-    # volumes:
-    #   - /chemin/sur/nas/service-account.json:/app/service-account.json:ro
+      - WEBHOOK_ALLOW_LAN=${WEBHOOK_ALLOW_LAN:-false}
+    volumes:
+      - findash_data:/app/data
+      # Alternative bind mount Synology (penser à : chown -R 1000:1000 /volume1/docker/findash/data) :
+      # - /volume1/docker/findash/data:/app/data
+      # Optionnel : si vous utilisez un fichier JSON sur le NAS au lieu de GOOGLE_SERVICE_ACCOUNT_KEY :
+      # - /chemin/sur/nas/service-account.json:/app/service-account.json:ro
     restart: unless-stopped
+
+volumes:
+  findash_data:

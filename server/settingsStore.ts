@@ -181,6 +181,7 @@ export const DEFAULT_APP_SETTINGS: AppSettingsData = {
 };
 
 let writeQueue: Promise<void> = Promise.resolve();
+let settingsMemoryCache: { filePath: string; mtimeMs: number; data: AppSettingsData } | null = null;
 
 function resolveSettingsFilePath(): string {
   const configured = process.env.SETTINGS_FILE_PATH?.trim();
@@ -271,12 +272,33 @@ function mergeFiscalOverrides(
 
 async function readSettingsFromDisk(): Promise<AppSettingsData> {
   const filePath = resolveSettingsFilePath();
+  let mtimeMs = -1;
+  try {
+    const st = await fs.stat(filePath);
+    mtimeMs = st.mtimeMs;
+    if (
+      settingsMemoryCache &&
+      settingsMemoryCache.filePath === filePath &&
+      settingsMemoryCache.mtimeMs === mtimeMs
+    ) {
+      return structuredClone(settingsMemoryCache.data);
+    }
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') {
+      settingsMemoryCache = null;
+      return cloneDefaultSettings();
+    }
+    throw err;
+  }
+
   let rawText: string;
   try {
     rawText = await fs.readFile(filePath, 'utf8');
   } catch (err: unknown) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT') {
+      settingsMemoryCache = null;
       return cloneDefaultSettings();
     }
     throw err;
@@ -303,7 +325,7 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
     return cloneDefaultSettings();
   }
 
-  return {
+  const parsedData: AppSettingsData = {
     fiscalOverrides: sanitizeFiscalOverrides(validation.data.fiscalOverrides),
     alertPreferences: { ...validation.data.alertPreferences },
     peaCashPockets: { ...validation.data.peaCashPockets },
@@ -320,6 +342,10 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
     quotePriority: validation.data.quotePriority,
     updatedAt: validation.data.updatedAt,
   };
+  if (mtimeMs >= 0) {
+    settingsMemoryCache = { filePath, mtimeMs, data: structuredClone(parsedData) };
+  }
+  return parsedData;
 }
 
 async function writeSettingsAtomically(data: AppSettingsData): Promise<void> {
@@ -333,7 +359,12 @@ async function writeSettingsAtomically(data: AppSettingsData): Promise<void> {
   try {
     await fs.writeFile(tempPath, payload, { encoding: 'utf8', mode: 0o600 });
     await fs.rename(tempPath, filePath);
+    const st = await fs.stat(filePath).catch(() => null);
+    settingsMemoryCache = st
+      ? { filePath, mtimeMs: st.mtimeMs, data: structuredClone(data) }
+      : null;
   } catch (err) {
+    settingsMemoryCache = null;
     await fs.unlink(tempPath).catch(() => undefined);
     throw err;
   }

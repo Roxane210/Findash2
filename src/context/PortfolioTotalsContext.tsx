@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   fetchMultipleSheetsData,
   parseNumericString,
@@ -966,6 +966,7 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
   const [totals, setTotals] = useState<PortfolioTotals>(() => readInitialCachedTotals());
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncVersion, setSyncVersion] = useState(0);
+  const isForceSyncingRef = useRef(false);
 
   const calculateTotals = useCallback(
     async (force = false, options?: { syncServerSettings?: boolean }) => {
@@ -1150,11 +1151,13 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
 
   const forceSyncAll = useCallback(async () => {
     setIsSyncing(true);
+    isForceSyncingRef.current = true;
     try {
       await forceGlobalSync();
       await calculateTotals(true, { syncServerSettings: true });
       setSyncVersion((v) => v + 1);
     } finally {
+      isForceSyncingRef.current = false;
       setIsSyncing(false);
     }
   }, [calculateTotals]);
@@ -1162,6 +1165,9 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
   useEffect(() => {
     void calculateTotals(false, { syncServerSettings: true });
     const unsub = subscribeGlobalSync(() => {
+      if (isForceSyncingRef.current) {
+        return;
+      }
       setSyncVersion((v) => v + 1);
       void calculateTotals(false, { syncServerSettings: false });
     });
