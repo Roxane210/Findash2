@@ -18,6 +18,7 @@ import {
   type StockQuote,
 } from '../services/marketApi';
 import { consolidatePatrimoinePortfolio } from '../services/patrimoineConsolidationEngine';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import { normalizeFrenchTickerForYahoo } from '../services/peaJournalCore';
 import {
   classifyEquityAsset,
@@ -148,7 +149,7 @@ export default function ActionsConsolidees() {
   const [realizedYtdTaxableEur, setRealizedYtdTaxableEur] = useState(0);
   const [cashflowsPersonal, setCashflowsPersonal] = useState<CashflowEntry[]>([]);
   const [cashflowsSpouse, setCashflowsSpouse] = useState<CashflowEntry[]>([]);
-  const [eurUsdRate, setEurUsdRate] = useState(1.085);
+  const [eurUsdRate, setEurUsdRate] = useState(DEFAULT_EUR_USD_FALLBACK_RATE);
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'Action' | 'ETF' | 'USD'>('ALL');
   const [selectedHolding, setSelectedHolding] = useState<ConsolidatedHolding | null>(null);
@@ -249,7 +250,7 @@ export default function ActionsConsolidees() {
           },
         });
 
-        const fx = priceSnapshot.eurUsdRate || 1.085;
+        const fx = priceSnapshot.eurUsdRate || DEFAULT_EUR_USD_FALLBACK_RATE;
         const collected: BrokerHoldingSliceAndMeta[] = [];
 
         const pushEquityPositions = (

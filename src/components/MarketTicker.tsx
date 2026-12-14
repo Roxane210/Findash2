@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   TrendingUp,
   TrendingDown,
@@ -8,6 +8,8 @@ import {
   EyeOff,
   SlidersHorizontal,
   KeyRound,
+  FileSpreadsheet,
+  ChevronDown,
 } from 'lucide-react';
 import {
   fetchMarketSummary,
@@ -16,7 +18,7 @@ import {
   MarketSummary,
 } from '../services/marketApi';
 import { usePrivacy } from '../context/PrivacyContext';
-import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
+import { usePortfolioSync } from '../context/PortfolioTotalsContext';
 
 const TIME_FORMATTER = new Intl.DateTimeFormat('fr-FR', {
   hour: '2-digit',
@@ -40,6 +42,8 @@ interface MarketTickerProps {
   onOpenGeminiConfig?: () => void;
   activeGeminiLabel?: string;
   activeGeminiHasKey?: boolean;
+  dataSourceMode?: 'legacy_travail' | 'journal_first';
+  onNavigateSheets?: () => void;
 }
 
 const MarketTickerComponent: React.FC<MarketTickerProps> = ({
@@ -48,11 +52,21 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
   onOpenGeminiConfig,
   activeGeminiLabel = 'Gemini',
   activeGeminiHasKey = true,
+  dataSourceMode = 'legacy_travail',
+  onNavigateSheets,
 }) => {
   const [summary, setSummary] = useState<MarketSummary | null>(() => getCachedMarketSummary());
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
   const lastFetchAtRef = useRef<number>(Date.now());
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const menuGroupRef = useRef<HTMLDivElement>(null);
+  const baseId = useId();
+  const settingsTriggerId = `${baseId}-settings-trigger`;
+  const settingsMenuId = `${baseId}-settings-menu`;
+
   const { isPrivate, togglePrivacy, taxMode, setTaxMode } = usePrivacy();
-  const { lastSyncedAt, isSyncing, forceSyncAll, syncVersion } = usePortfolioTotals();
+  const { lastSyncedAt, isSyncing, forceSyncAll, syncVersion } = usePortfolioSync();
 
   const loadMarketData = useCallback(async () => {
     lastFetchAtRef.current = Date.now();
@@ -94,6 +108,77 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [syncVersion, loadMarketData]);
+
+  // Fallback focusgroup + positionnement popover uniquement si non supportés nativement (modern-web-guidance: menu)
+  useEffect(() => {
+    const popover = popoverRef.current;
+    const menuGroup = menuGroupRef.current;
+    const trigger = triggerRef.current;
+    if (!popover || !menuGroup || !trigger) return;
+
+    const supportsFocusgroup =
+      typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+    if (!supportsFocusgroup) {
+      menuGroup.setAttribute('role', 'menu');
+      menuGroup.querySelectorAll('button:not([role])').forEach((btn) => {
+        btn.setAttribute('role', 'menuitem');
+      });
+    }
+
+    const supportsAnchorPos =
+      typeof CSS !== 'undefined' && CSS.supports?.('position-area', 'block-end');
+
+    const handleToggle = (event: Event) => {
+      const toggleEvent = event as ToggleEvent;
+      const open = toggleEvent.newState === 'open';
+      setIsMenuOpen(open);
+      if (open && !supportsAnchorPos) {
+        const rect = trigger.getBoundingClientRect();
+        const menuW = Math.max(popover.offsetWidth || 264, 264);
+        const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
+        popover.style.left = `${left}px`;
+        popover.style.top = `${Math.round(rect.bottom + 6)}px`;
+      }
+    };
+
+    const handleMenuKeyDown = (event: KeyboardEvent) => {
+      if (supportsFocusgroup || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        return;
+      }
+      const items = Array.from(
+        menuGroup.querySelectorAll('button:not([disabled])')
+      ) as HTMLButtonElement[];
+      if (items.length === 0) return;
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      const nextIdx =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? items.length - 1
+            : ((idx < 0 ? -1 : idx) + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
+              items.length;
+      event.preventDefault();
+      items[nextIdx]?.focus({ preventScroll: true });
+    };
+
+    popover.addEventListener('toggle', handleToggle);
+    menuGroup.addEventListener('keydown', handleMenuKeyDown);
+    return () => {
+      popover.removeEventListener('toggle', handleToggle);
+      menuGroup.removeEventListener('keydown', handleMenuKeyDown);
+    };
+  }, []);
+
+  const closeSettingsMenu = useCallback(() => {
+    const popover = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
+    if (popover && typeof popover.hidePopover === 'function') {
+      try {
+        popover.hidePopover();
+      } catch {
+        // Ignorer si déjà fermé
+      }
+    }
+  }, []);
 
   const handleGlobalSync = useCallback(async () => {
     await forceSyncAll();
@@ -191,7 +276,7 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
         )}
       </div>
 
-      {/* Right Controls: Search Cmd+K, Brut/Net Switch, Discreet Mode, Last Read & Sync Now */}
+      {/* Right Controls: Search Cmd+K, Brut/Net Switch, Discreet Mode, Settings Menu, Sync */}
       <div className="flex items-center gap-2 shrink-0">
         {/* Universal Search Trigger */}
         <button
@@ -258,47 +343,116 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
           </span>
         </button>
 
-        {/* Gemini API Key & Model Config */}
-        {onOpenGeminiConfig && (
-          <button
-            type="button"
-            onClick={onOpenGeminiConfig}
-            aria-label={`Configurer la clé API et le modèle Gemini (${activeGeminiLabel}${
-              activeGeminiHasKey ? '' : ' — aucune clé configurée'
-            })`}
-            className={`min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              activeGeminiHasKey
-                ? 'border-zinc-800 hover:border-emerald-500/40 text-zinc-300 hover:text-zinc-100'
-                : 'border-amber-500/40 hover:border-amber-400/60 text-amber-200 hover:text-amber-100'
-            }`}
-            title={
-              activeGeminiHasKey
-                ? `Clé API & Modèle Gemini actifs : ${activeGeminiLabel}`
-                : `Aucune clé API configurée sur « ${activeGeminiLabel} » — cliquez pour configurer`
-            }
-          >
-            <KeyRound
-              className={`w-3.5 h-3.5 shrink-0 ${
-                activeGeminiHasKey ? 'text-emerald-400' : 'text-amber-400'
-              }`}
-            />
-            <span className="hidden lg:inline text-[11px] font-medium max-w-[165px] truncate">
-              {activeGeminiLabel}
-            </span>
-          </button>
-        )}
-
-        {/* Display Preferences (Theme & Density) */}
+        {/* Menu unique « Paramètres » (Popover natif) */}
         <button
+          ref={triggerRef}
+          id={settingsTriggerId}
           type="button"
-          onClick={onOpenDisplayPrefs}
-          aria-label="Préférences d'affichage : thème et densité"
-          className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          title="Réglages d'affichage (Thème Sombre / Clair / Système & Densité)"
+          popoverTarget={settingsMenuId}
+          aria-haspopup="menu"
+          aria-expanded={isMenuOpen}
+          aria-label={`Paramètres (${activeGeminiLabel}${activeGeminiHasKey ? '' : ' — clé Gemini manquante'})`}
+          className={`min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            isMenuOpen
+              ? 'border-emerald-500/50 text-zinc-100'
+              : activeGeminiHasKey
+                ? 'border-zinc-800 text-zinc-300 hover:text-zinc-100'
+                : 'border-amber-500/40 text-amber-200 hover:text-amber-100'
+          }`}
+          title={`Paramètres : Profil Gemini (${activeGeminiLabel}), Affichage & Sources Sheets`}
         >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline text-[11px] font-medium">Affichage</span>
+          <span className="relative flex items-center">
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <span
+              className={`absolute -top-1 -right-1 w-2 h-2 rounded-full ${
+                activeGeminiHasKey ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+              aria-hidden="true"
+            />
+          </span>
+          <span className="hidden lg:inline text-[11px] font-medium">Paramètres</span>
+          <ChevronDown className="hidden lg:inline w-3 h-3 text-zinc-500" aria-hidden="true" />
         </button>
+
+        <div
+          ref={popoverRef}
+          id={settingsMenuId}
+          popover="auto"
+          className="findash-settings-popover bg-zinc-900 border border-zinc-800 text-zinc-200"
+        >
+          <div
+            ref={menuGroupRef}
+            {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+            aria-labelledby={settingsTriggerId}
+            className="flex flex-col gap-0.5"
+          >
+            {onOpenGeminiConfig && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeSettingsMenu();
+                  onOpenGeminiConfig();
+                }}
+                className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <KeyRound
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      activeGeminiHasKey ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-medium text-zinc-100">Profil Gemini</span>
+                </span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded border truncate max-w-[130px] ${
+                    activeGeminiHasKey
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  {activeGeminiHasKey ? activeGeminiLabel : 'Clé manquante'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                closeSettingsMenu();
+                onOpenDisplayPrefs();
+              }}
+              className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                <span className="font-medium text-zinc-100">Affichage (Thème &amp; Densité)</span>
+              </span>
+            </button>
+
+            {onNavigateSheets && (
+              <>
+                <hr aria-hidden="true" className="my-1 border-zinc-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeSettingsMenu();
+                    onNavigateSheets();
+                  }}
+                  className="w-full min-h-[40px] px-2.5 py-2 rounded-lg text-left hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-blue-400 shrink-0" aria-hidden="true" />
+                    <span className="font-medium text-zinc-100">Sources Google Sheets</span>
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-300 font-mono">
+                    {dataSourceMode === 'journal_first' ? 'Journal-first' : 'Legacy'}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
 
         {/* Timestamp & 1-Click Global Sync */}
         <div className="flex items-center gap-2 pl-1 md:pl-2 md:border-l md:border-zinc-800 shrink-0">

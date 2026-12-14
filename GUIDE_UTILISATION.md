@@ -1,10 +1,11 @@
-# 📘 Guide d'Utilisation & d'Administration — FinDash v4.3.0 (`FinDash_Master` & Shadow Check)
+# 📘 Guide d'Utilisation & d'Administration — FinDash v4.4.0 (`FinDash_Master`, Lecture 3s & IA 2.0)
 
-Bienvenue dans le guide complet de **FinDash v4.3.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, réconcilier vos poches cash avec Google Sheets, analyser le **Pouls du jour** de chaque portefeuille et projeter votre retraite à partir du classeur unique autonome **`FinDash_Master` (12 onglets)**.
+Bienvenue dans le guide complet de **FinDash v4.4.0**, votre copilote patrimonial privé de style « Banque Privée » permettant de suivre, piloter, automatiser votre routine du 5 du mois, réconcilier vos poches cash avec Google Sheets, analyser le **Pouls du jour** de chaque portefeuille, consulter Gemini en streaming temps réel avec recherche web et projeter votre retraite à partir du classeur unique autonome **`FinDash_Master` (12 onglets)**.
 
 ---
 
 ## 📑 Sommaire
+0. [Nouveautés v4.4.0 (Lot 2) : Centre d'Action 3s, Barre épurée & IA 2.0](#0-nouveautés-v440-lot-2--centre-daction-3s-barre-épurée--ia-20)
 1. [Nouveautés v4.3.0 : `FinDash_Master` (12 onglets), Cotations Hybrides & `Crypto.Cout_Achat`](#1-nouveautés-v430--findash_master-12-onglets-cotations-hybrides--cryptocout_achat)
 2. [Audit Migration (Shadow Check) dans `/sheets` : pas-à-pas vers `journal_first`](#2-audit-migration-shadow-check-dans-sheets--pas-à-pas-vers-journal_first)
 3. [Stratégie de Sauvegarde 3-2-1 (NAS quotidien, Apps Script & Drive 1 clic)](#3-stratégie-de-sauvegarde-3-2-1-nas-quotidien-apps-script--drive-1-clic)
@@ -15,6 +16,23 @@ Bienvenue dans le guide complet de **FinDash v4.3.0**, votre copilote patrimonia
 8. [Architecture Google Sheets, Compte de Service IAM & Clés API Gemini](#8-architecture-google-sheets-compte-de-service-iam--clés-api-gemini)
 9. [Tour d'horizon des 16 modules & Référentiel des 12 onglets (`FinDash_Master`)](#9-tour-dhorizon-des-16-modules--référentiel-des-12-onglets-findash_master)
 10. [Déploiement NAS / Portainer, Persistance `/app/data` & API Agent IA (`/api/agent/*`)](#10-déploiement-nas--portainer-persistance-appdata--api-agent-ia-apiagent)
+
+---
+
+## 0. Nouveautés v4.4.0 (Lot 2) : Centre d'Action 3s, Barre épurée & IA 2.0
+
+### Centre d'Action unifié sur `/`
+- À l'ouverture du tableau de bord, les alertes, la Routine du 5 du mois, le Radar Cash et les éventuels doublons neutralisés sont regroupés dans une barre compacte **« À traiter ce mois-ci (N) »** repliée par défaut.
+- La Carte Héros et le Bilan Vivant restent immédiatement visibles sans défilement ; un clic sur le bandeau déplie le détail complet des actions.
+
+### Barre supérieure épurée & Navigation mobile
+- Les réglages *Profil Gemini*, *Affichage (Thème & Densité)* et *Sources Google Sheets* sont désormais réunis dans le menu **« Paramètres »** en haut à droite (avec pastille verte/ambre indiquant l'état de la clé Gemini).
+- Sur smartphone, la barre inférieure propose 5 accès directs : **Synthèse · Actions · Versement · Retraite · Menu**.
+
+### IA 2.0 (`/ai-analysis`) : Streaming, Google Search, Markdown & Historique NAS
+- **Streaming temps réel** : le Chat portefeuille et l'Audit Action Retraite affichent les réponses mot à mot avec un bouton **« Arrêter »** pour interrompre la génération à tout moment.
+- **Actualité web en direct (optionnelle)** : cochez *« Inclure l'actualité web en direct (Google Search) »* sur le Chat, l'Audit Action ou le Conseiller Versement pour enrichir l'analyse avec les publications financières récentes et afficher les **sources web vérifiées**.
+- **Historique persistant & suivi d'exécution** : cliquez sur **« Historique IA »** en haut de `/ai-analysis` pour retrouver vos 10 derniers plans, audits globaux, audits retraite et conversations sauvegardés sur le NAS (`/app/data/findash-ai-history.json`), et comparer chaque plan sauvegardé aux achats réellement saisis dans Google Sheets (*Prévu vs Achats réels*).
 
 ---
 

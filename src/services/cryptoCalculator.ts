@@ -1,3 +1,4 @@
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import { parseNumericString } from './financialParsers';
 
 export interface CryptoPosition {
@@ -42,7 +43,7 @@ export interface CryptoAssetMetadata {
   defaultPriceUSD: number;
 }
 
-export const DEFAULT_EUR_USD_FALLBACK_RATE = 1.086;
+export { DEFAULT_EUR_USD_FALLBACK_RATE };
 
 export const CRYPTO_METADATA: Record<string, CryptoAssetMetadata> = {
   BTC: {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,16 +9,15 @@ import {
   Building2,
   Check,
   CheckCircle2,
-  Coins,
   Compass,
   Copy,
   Globe,
   HelpCircle,
+  History,
   Layers,
   LineChart,
   PieChart,
   RefreshCw,
-  Send,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -34,16 +34,27 @@ import {
   AdvisorProposalCards,
   type AdvisorRefineHistoryEntry,
 } from '../components/AdvisorProposalCards';
+import { AiChatPanel } from '../components/AiChatPanel';
+import { AiStockRetirementPanel } from '../components/AiStockRetirementPanel';
+import { AiHistoryPanel } from '../components/AiHistoryPanel';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { usePrivacy } from '../context/PrivacyContext';
 import {
-  askGemini,
   fetchAllPortfolioData,
   requestPortfolioAnalysis,
-  requestStockRetirementAudit,
   type AIAnalysisResult,
   type AllPortfolioData,
 } from '../services/geminiClient';
+import {
+  deleteAiHistoryItem,
+  fetchAiHistory,
+  type AiAuditHistoryEntry,
+  type AiChatHistoryEntry,
+  type AiHistoryDocument,
+  type AiHistoryKind,
+  type AiPlanHistoryEntry,
+  type AiStockAuditHistoryEntry,
+} from '../services/aiHistoryClient';
 import {
   fetchMarketSummary,
   getCachedMarketSummary,
@@ -77,12 +88,6 @@ type AuditSubTab =
   | 'crypto'
   | 'crowdfunding'
   | 'actions';
-
-interface ChatMessageEntry {
-  role: 'user' | 'assistant';
-  text: string;
-  time: string;
-}
 
 interface SnapshotTopPosition {
   envelope: string;
@@ -341,16 +346,32 @@ export default function AIAnalysis() {
   const [auditSubTab, setAuditSubTab] = useState<AuditSubTab>('overview');
   const [copied, setCopied] = useState(false);
 
-  const [auditStockName, setAuditStockName] = useState('');
-  const [auditTicker, setAuditTicker] = useState('');
-  const [auditBudget, setAuditBudget] = useState<number | ''>('');
-  const [auditContext, setAuditContext] = useState('');
-  const [auditResult, setAuditResult] = useState<string | null>(null);
-  const [auditStockLoading, setAuditStockLoading] = useState(false);
+  const [focusTicker, setFocusTicker] = useState<string>('');
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [aiHistory, setAiHistory] = useState<AiHistoryDocument>({
+    plans: [],
+    audits: [],
+    stockAudits: [],
+    chats: [],
+    updatedAt: '',
+  });
+  const [loadedChatThread, setLoadedChatThread] = useState<AiChatHistoryEntry | null>(null);
+  const [loadedStockAudit, setLoadedStockAudit] = useState<AiStockAuditHistoryEntry | null>(null);
 
-  const [chatInput, setChatInput] = useState('');
-  const [chatMessages, setChatMessages] = useState<ChatMessageEntry[]>([]);
-  const [chatLoading, setChatLoading] = useState(false);
+  const refreshAiHistory = useCallback(async () => {
+    setIsLoadingHistory(true);
+    try {
+      const doc = await fetchAiHistory();
+      setAiHistory(doc);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAiHistory();
+  }, [refreshAiHistory]);
 
   // Sync URL params (?tab= & ?focus=versement|<TICKER>)
   useEffect(() => {
@@ -363,7 +384,7 @@ export default function AIAnalysis() {
       });
     } else if (focusParam && focusParam.trim()) {
       setMainTab('stock-retirement');
-      setAuditTicker(focusParam.trim().toUpperCase());
+      setFocusTicker(focusParam.trim().toUpperCase());
     } else if (paramTab) {
       setMainTab(resolveTabFromParams(paramTab));
     }
@@ -651,7 +672,7 @@ export default function AIAnalysis() {
     const eurUsdRate =
       marketSummary?.eurUsd.rate && marketSummary.eurUsd.rate > 0
         ? marketSummary.eurUsd.rate
-        : 1.086;
+        : DEFAULT_EUR_USD_FALLBACK_RATE;
 
     const payload: InvestmentPlanPayload = {
       monthlyIncomeEur: toNonNegativeEurAmount(monthlyIncomeEur),
@@ -692,6 +713,7 @@ export default function AIAnalysis() {
       setInvestmentPlan(generated);
       setLastPlanRequest(payload);
       setRefineHistory([]);
+      void refreshAiHistory();
     } catch (err: unknown) {
       setPlanError(readErrorMessage(err, 'Erreur lors de la génération du plan d’investissement.'));
     } finally {
@@ -707,6 +729,7 @@ export default function AIAnalysis() {
     mobilizedCassioEur,
     mobilizedOrpheeEur,
     monthlyIncomeEur,
+    refreshAiHistory,
     reinvestDividendsEur,
     totals,
   ]);
@@ -741,13 +764,14 @@ export default function AIAnalysis() {
             }),
           },
         ]);
+        void refreshAiHistory();
       } catch (err: unknown) {
         setPlanError(readErrorMessage(err, 'Impossible d’affiner le plan pour le moment.'));
       } finally {
         setIsRefiningPlan(false);
       }
     },
-    [investmentPlan, isRefiningPlan, lastPlanRequest, refineHistory]
+    [investmentPlan, isRefiningPlan, lastPlanRequest, refreshAiHistory, refineHistory]
   );
 
   // Audit global Gemini (déclenché à la demande)
@@ -762,13 +786,14 @@ export default function AIAnalysis() {
       setAuditGlobalStep('2/2 : Audit approfondi par Google Gemini…');
       const result = await requestPortfolioAnalysis(data);
       setAnalysis(result);
+      void refreshAiHistory();
     } catch (err: unknown) {
       setAuditGlobalError(readErrorMessage(err, "Une erreur est survenue lors de l'audit IA."));
     } finally {
       setAuditGlobalLoading(false);
       setAuditGlobalStep('');
     }
-  }, [portfolioData]);
+  }, [portfolioData, refreshAiHistory]);
 
   const ensurePortfolioData = useCallback(async (): Promise<AllPortfolioData> => {
     if (portfolioData) return portfolioData;
@@ -777,79 +802,40 @@ export default function AIAnalysis() {
     return loaded;
   }, [portfolioData]);
 
-  const handleSendChatMessage = useCallback(
-    async (customPrompt?: string) => {
-      const textToSend = customPrompt ?? chatInput;
-      if (!textToSend.trim() || chatLoading) return;
+  const handleLoadPlanFromHistory = useCallback((entry: AiPlanHistoryEntry) => {
+    setInvestmentPlan(entry.plan);
+    setLastPlanRequest(entry.request);
+    setRefineHistory(entry.refineHistory ?? []);
+    setMainTab('advisor');
+    setIsHistoryOpen(false);
+  }, []);
 
-      const userMsg: ChatMessageEntry = {
-        role: 'user',
-        text: textToSend,
-        time: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
-      };
+  const handleLoadAuditFromHistory = useCallback((entry: AiAuditHistoryEntry) => {
+    setAnalysis(entry.analysis);
+    setMainTab('audit');
+    setIsHistoryOpen(false);
+  }, []);
 
-      setChatMessages((prev) => [...prev, userMsg]);
-      if (!customPrompt) setChatInput('');
-      setChatLoading(true);
+  const handleLoadStockAuditFromHistory = useCallback((entry: AiStockAuditHistoryEntry) => {
+    setLoadedStockAudit(entry);
+    setMainTab('stock-retirement');
+    setIsHistoryOpen(false);
+  }, []);
 
-      try {
-        const data = await ensurePortfolioData();
-        const history = chatMessages.map((m) => ({ role: m.role, text: m.text }));
-        const response = await askGemini(data, textToSend, history);
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            text: response,
-            time: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
-          },
-        ]);
-      } catch (err: unknown) {
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            text: `⚠️ Erreur : ${readErrorMessage(err, "Impossible d'obtenir une réponse de Gemini.")}`,
-            time: new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
-          },
-        ]);
-      } finally {
-        setChatLoading(false);
+  const handleLoadChatFromHistory = useCallback((entry: AiChatHistoryEntry) => {
+    setLoadedChatThread(entry);
+    setMainTab('chat');
+    setIsHistoryOpen(false);
+  }, []);
+
+  const handleDeleteHistoryItem = useCallback(
+    async (kind: AiHistoryKind, id: string) => {
+      const deleted = await deleteAiHistoryItem(kind, id);
+      if (deleted) {
+        await refreshAiHistory();
       }
     },
-    [chatInput, chatLoading, chatMessages, ensurePortfolioData]
-  );
-
-  const handleRunStockAudit = useCallback(
-    async (overrideStock?: string, overrideTicker?: string) => {
-      const stock = overrideStock ?? auditStockName;
-      const ticker = overrideTicker !== undefined ? overrideTicker : auditTicker;
-      if (!stock.trim() || auditStockLoading) return;
-
-      if (overrideStock) setAuditStockName(overrideStock);
-      if (overrideTicker !== undefined) setAuditTicker(overrideTicker);
-
-      setAuditStockLoading(true);
-      setAuditResult(null);
-
-      try {
-        const data = await ensurePortfolioData();
-        const result = await requestStockRetirementAudit(data, {
-          stockName: stock.trim(),
-          tickerOrIsin: ticker.trim() || undefined,
-          targetBudgetEur: typeof auditBudget === 'number' && auditBudget > 0 ? auditBudget : undefined,
-          currentHoldingContext: auditContext.trim() || undefined,
-        });
-        setAuditResult(result);
-      } catch (err: unknown) {
-        setAuditResult(
-          `⚠️ Erreur lors de l'audit retraite : ${readErrorMessage(err, 'Échec de contact du moteur Gemini.')}`
-        );
-      } finally {
-        setAuditStockLoading(false);
-      }
-    },
-    [auditBudget, auditContext, auditStockLoading, auditStockName, auditTicker, ensurePortfolioData]
+    [refreshAiHistory]
   );
 
   const copyReportMarkdown = useCallback(() => {
@@ -899,7 +885,7 @@ ${analysis.recommendations
     [portfolioData]
   );
 
-  const eurUsdRate = marketSummary?.eurUsd.rate ?? 1.086;
+  const eurUsdRate = marketSummary?.eurUsd.rate ?? DEFAULT_EUR_USD_FALLBACK_RATE;
   const eurUsdInterpretation =
     eurUsdRate >= 1.12
       ? { label: 'Euro fort — Favorable aux achats USD', badgeClass: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/25' }
@@ -931,6 +917,26 @@ ${analysis.recommendations
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIsHistoryOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-2 min-h-[44px] px-3.5 py-2 text-xs font-medium rounded-xl border transition-colors cursor-pointer ${
+              isHistoryOpen
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white hover:bg-zinc-800'
+            }`}
+          >
+            <History className="w-4 h-4" aria-hidden="true" />
+            <span>
+              Historique IA (
+              {aiHistory.plans.length +
+                aiHistory.audits.length +
+                aiHistory.stockAudits.length +
+                aiHistory.chats.length}
+              )
+            </span>
+          </button>
+
           {mainTab === 'audit' && analysis ? (
             <button
               type="button"
@@ -965,6 +971,20 @@ ${analysis.recommendations
           ) : null}
         </div>
       </div>
+
+      {/* Historique persistant IA (NAS) */}
+      {isHistoryOpen && (
+        <AiHistoryPanel
+          history={aiHistory}
+          isLoading={isLoadingHistory}
+          onClose={() => setIsHistoryOpen(false)}
+          onLoadPlan={handleLoadPlanFromHistory}
+          onLoadAudit={handleLoadAuditFromHistory}
+          onLoadStockAudit={handleLoadStockAuditFromHistory}
+          onLoadChat={handleLoadChatFromHistory}
+          onDeleteItem={handleDeleteHistoryItem}
+        />
+      )}
 
       {/* Onglets principaux accessibles au clavier */}
       <div
@@ -1442,6 +1462,30 @@ ${analysis.recommendations
                     {eurUsdInterpretation.label}
                   </span>
                 </div>
+
+                <label
+                  htmlFor={`${baseId}-advisor-web-search`}
+                  className="flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs text-zinc-200 cursor-pointer"
+                >
+                  <input
+                    id={`${baseId}-advisor-web-search`}
+                    type="checkbox"
+                    checked={Boolean(advisorPrefs.useWebSearch)}
+                    onChange={(e) =>
+                      void persistAdvisorPreferences({ useWebSearch: e.target.checked })
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-zinc-700 accent-emerald-500 cursor-pointer"
+                  />
+                  <span>
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+                      <span>Inclure l&apos;actualité web en direct (Google Search)</span>
+                    </span>
+                    <span className="block text-[11px] text-zinc-400 mt-0.5">
+                      Récupère les derniers résultats et dividendes avant d&apos;établir le plan mensuel.
+                    </span>
+                  </span>
+                </label>
               </CardContent>
             </Card>
 
@@ -1916,259 +1960,31 @@ ${analysis.recommendations
         ) : null}
       </div>
 
-      {/* PANEL 3 : Assistant Chat Gemini */}
+      {/* PANEL 3 : Assistant Chat Gemini (Streaming + Markdown + Historique) */}
       <div
         role="tabpanel"
         aria-labelledby={`${baseId}-tab-chat`}
         hidden={mainTab !== 'chat'}
       >
-        <Card className="border-zinc-800 bg-zinc-900/40 flex flex-col min-h-[480px]">
-          <CardHeader className="border-b border-zinc-800 pb-3">
-            <CardTitle className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              Assistant IA Dédié à votre Portefeuille
-            </CardTitle>
-            <CardDescription>
-              Posez n’importe quelle question sur vos comptes réels (PEA, CTO, PEA-PME, Revolut, Crypto, Crowdfunding).
-            </CardDescription>
-          </CardHeader>
-
-          <CardContent className="flex-1 flex flex-col justify-between p-4 space-y-4">
-            {chatMessages.length === 0 ? (
-              <div className="py-6 text-center space-y-4">
-                <div className="flex flex-wrap justify-center gap-2 max-w-2xl mx-auto">
-                  {[
-                    'Quelle action de mon PEA est la plus sûre pour générer des dividendes ?',
-                    'Détaille-moi mes positions sur mon CTO et leurs performances',
-                    'Comment réallouer mes cryptos vers des actifs de rendement ?',
-                  ].map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      type="button"
-                      onClick={() => void handleSendChatMessage(suggestion)}
-                      className="text-xs px-3 py-2 rounded-lg bg-zinc-800/80 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 hover:text-white transition-colors cursor-pointer text-left"
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="flex-1 overflow-y-auto space-y-3 pr-1 max-h-[420px]">
-                {chatMessages.map((msg, i) => (
-                  <div
-                    key={i}
-                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
-                  >
-                    <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs md:text-sm leading-relaxed ${
-                        msg.role === 'user'
-                          ? 'bg-emerald-600 text-white rounded-br-none'
-                          : 'bg-zinc-800 text-zinc-200 border border-zinc-700 rounded-bl-none'
-                      }`}
-                    >
-                      <p className="whitespace-pre-line">{msg.text}</p>
-                    </div>
-                    <span className="text-[10px] text-zinc-500 mt-1 px-1">{msg.time}</span>
-                  </div>
-                ))}
-                {chatLoading ? (
-                  <div className="flex items-center gap-2 text-xs text-zinc-400 bg-zinc-800/50 p-3 rounded-xl max-w-xs border border-zinc-700/50">
-                    <Sparkles className="w-4 h-4 animate-spin text-emerald-400" />
-                    Gemini formule sa réponse…
-                  </div>
-                ) : null}
-              </div>
-            )}
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendChatMessage();
-              }}
-              className="pt-3 border-t border-zinc-800 flex items-center gap-2"
-            >
-              <label htmlFor={`${baseId}-chat-input`} className="sr-only">
-                Question pour Gemini
-              </label>
-              <input
-                id={`${baseId}-chat-input`}
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) e.preventDefault();
-                }}
-                placeholder="Posez une question à Gemini sur votre portefeuille…"
-                disabled={chatLoading}
-                className="flex-1 min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500 transition-colors"
-              />
-              <button
-                type="submit"
-                disabled={!chatInput.trim() || chatLoading}
-                className="min-h-[44px] px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                Envoyer
-              </button>
-            </form>
-          </CardContent>
-        </Card>
+        <AiChatPanel
+          ensurePortfolioData={ensurePortfolioData}
+          loadedThread={loadedChatThread}
+          onHistoryChanged={() => void refreshAiHistory()}
+        />
       </div>
 
-      {/* PANEL 4 : Audit Action & Rente Retraite */}
+      {/* PANEL 4 : Audit Action & Rente Retraite (Streaming + Markdown + Grounding) */}
       <div
         role="tabpanel"
         aria-labelledby={`${baseId}-tab-stock-retirement`}
         hidden={mainTab !== 'stock-retirement'}
       >
-        <Card className="border-zinc-800 bg-zinc-900/40">
-          <CardHeader className="border-b border-zinc-800/80 pb-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <CardTitle className="text-base font-semibold text-zinc-100">
-                    Audit Action, Profil Risque Modéré &amp; Rente Retraite
-                  </CardTitle>
-                  <CardDescription>
-                    Évaluez une action pour votre future rente retraite et comparez des alternatives défensives.
-                  </CardDescription>
-                </div>
-              </div>
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-300">
-                <Coins className="w-3.5 h-3.5 text-amber-400" />
-                <span>Objectif : Dividendes &amp; Rente Retraite</span>
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="p-6 space-y-6">
-            <div className="flex flex-wrap gap-2">
-              {[
-                { name: 'Sanofi', ticker: 'SAN.PA', label: 'Sanofi (Santé)' },
-                { name: 'Air Liquide', ticker: 'AI.PA', label: 'Air Liquide (Industrie)' },
-                { name: 'TotalEnergies', ticker: 'TTE.PA', label: 'TotalEnergies (Rendement)' },
-                { name: 'Realty Income', ticker: 'O', label: 'Realty Income (US Mensuel)' },
-              ].map((preset) => (
-                <button
-                  key={preset.ticker}
-                  type="button"
-                  onClick={() => void handleRunStockAudit(preset.name, preset.ticker)}
-                  disabled={auditStockLoading}
-                  className="min-h-[36px] text-xs px-3 py-1.5 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 hover:text-white transition-colors cursor-pointer"
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleRunStockAudit();
-              }}
-              className="space-y-4 pt-2 border-t border-zinc-800/60"
-            >
-              <div className="grid gap-4 md:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor={`${baseId}-audit-stock-name`}
-                    className="text-xs font-medium text-zinc-300 block mb-1.5"
-                  >
-                    Nom de l’entreprise / Action <span className="text-rose-400">*</span>
-                  </label>
-                  <input
-                    id={`${baseId}-audit-stock-name`}
-                    type="text"
-                    value={auditStockName}
-                    onChange={(e) => setAuditStockName(e.target.value)}
-                    placeholder="ex: Sanofi, Air Liquide…"
-                    required
-                    disabled={auditStockLoading}
-                    className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor={`${baseId}-audit-ticker`}
-                    className="text-xs font-medium text-zinc-300 block mb-1.5"
-                  >
-                    Ticker ou ISIN (optionnel)
-                  </label>
-                  <input
-                    id={`${baseId}-audit-ticker`}
-                    type="text"
-                    value={auditTicker}
-                    onChange={(e) => setAuditTicker(e.target.value)}
-                    placeholder="ex: SAN.PA, AI.PA…"
-                    disabled={auditStockLoading}
-                    className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-4 md:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor={`${baseId}-audit-budget`}
-                    className="text-xs font-medium text-zinc-300 block mb-1.5"
-                  >
-                    Montant projeté (€)
-                  </label>
-                  <input
-                    id={`${baseId}-audit-budget`}
-                    type="number"
-                    min={0}
-                    value={auditBudget}
-                    onChange={(e) =>
-                      setAuditBudget(e.target.value === '' ? '' : Number(e.target.value))
-                    }
-                    placeholder="ex: 2500"
-                    disabled={auditStockLoading}
-                    className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2 text-sm font-mono tabular-nums text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor={`${baseId}-audit-context`}
-                    className="text-xs font-medium text-zinc-300 block mb-1.5"
-                  >
-                    Précision spécifique (optionnel)
-                  </label>
-                  <input
-                    id={`${baseId}-audit-context`}
-                    type="text"
-                    value={auditContext}
-                    onChange={(e) => setAuditContext(e.target.value)}
-                    placeholder="ex: À loger en PEA…"
-                    disabled={auditStockLoading}
-                    className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-lg px-3.5 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={!auditStockName.trim() || auditStockLoading}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <ShieldCheck className={`w-4 h-4 ${auditStockLoading ? 'animate-spin' : ''}`} />
-                  {auditStockLoading ? 'Audit retraite en cours…' : "Auditer l'Action (Gemini)"}
-                </button>
-              </div>
-            </form>
-
-            {auditResult ? (
-              <div className="p-5 rounded-xl bg-zinc-950/80 border border-zinc-800 text-sm text-zinc-200 leading-relaxed whitespace-pre-line">
-                {auditResult}
-              </div>
-            ) : null}
-          </CardContent>
-        </Card>
+        <AiStockRetirementPanel
+          ensurePortfolioData={ensurePortfolioData}
+          initialTicker={focusTicker}
+          loadedAudit={loadedStockAudit}
+          onHistoryChanged={() => void refreshAiHistory()}
+        />
       </div>
     </div>
   );

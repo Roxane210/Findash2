@@ -17,13 +17,21 @@ import {
 } from '../services/briefingClient';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 
+export interface MonthlyRoutineStatus {
+  readonly stepsDone: number;
+  readonly totalSteps: number;
+  readonly monthLabel: string;
+}
+
 export interface MonthlyRoutineBannerProps {
   readonly onOpenSnapshotModal?: () => void;
+  readonly onStatusChange?: (status: MonthlyRoutineStatus) => void;
   readonly className?: string;
 }
 
 export const MonthlyRoutineBanner = memo<MonthlyRoutineBannerProps>(function MonthlyRoutineBanner({
   onOpenSnapshotModal,
+  onStatusChange,
   className,
 }) {
   const { isPrivate } = usePrivacy();
@@ -92,6 +100,15 @@ export const MonthlyRoutineBanner = memo<MonthlyRoutineBannerProps>(function Mon
       briefing.steps.freezeSnapshotDone,
     ].filter(Boolean).length;
   }, [briefing]);
+
+  useEffect(() => {
+    if (!briefing || !onStatusChange) return;
+    onStatusChange({
+      stepsDone: stepsDoneCount,
+      totalSteps: 3,
+      monthLabel: briefing.monthLabel,
+    });
+  }, [briefing, stepsDoneCount, onStatusChange]);
 
   const progressPct = Math.round((stepsDoneCount / 3) * 100);
 

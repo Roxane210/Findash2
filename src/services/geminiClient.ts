@@ -71,6 +71,12 @@ export interface AIAnalysisResult {
   futureOutlook: string;
 }
 
+export interface GroundingSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
 export interface AllPortfolioData {
   patrimoine: any[];
   pea: any[];
@@ -721,11 +727,12 @@ export async function requestPortfolioAnalysis(portfolioData: AllPortfolioData):
 export async function askGemini(
   portfolioData: AllPortfolioData,
   question: string,
-  history: Array<{ role: string; text: string }> = []
+  history: Array<{ role: string; text: string }> = [],
+  options?: { useWebSearch?: boolean }
 ): Promise<string> {
   const answer = await postGeminiEndpoint<string>(
     '/api/ask-gemini',
-    { question, portfolioData, history },
+    { question, portfolioData, history, useWebSearch: Boolean(options?.useWebSearch) },
     (payload) => (typeof payload.answer === 'string' ? payload.answer : undefined)
   );
   return answer ?? generateClientSideAnswer(portfolioData, question);
@@ -736,6 +743,7 @@ export interface ClientStockRetirementParams {
   tickerOrIsin?: string;
   targetBudgetEur?: number;
   currentHoldingContext?: string;
+  useWebSearch?: boolean;
 }
 
 export async function requestStockRetirementAudit(
@@ -753,7 +761,200 @@ export async function requestStockRetirementAudit(
 
   // Fallback to askGemini when static host (404 / network unavailable)
   const fallbackQuery = `Fais l'analyse et l'évaluation de l'action "${params.stockName}" (${params.tickerOrIsin || ''}) pour mon profil de risque modéré/faible en vue de ma retraite prochaine. Évalue son dividende (rendement, pérennité, flux de rente), son adéquation avec mon profil défensif, ses doublons avec mon portefeuille, et propose 2 à 3 alternatives de même secteur/taille encore plus solides et rémunératrices.`;
-  return askGemini(portfolioData, fallbackQuery);
+  return askGemini(portfolioData, fallbackQuery, [], { useWebSearch: params.useWebSearch });
+}
+
+export interface ClientStreamOptions {
+  useWebSearch?: boolean;
+  signal?: AbortSignal;
+  onChunk: (delta: string) => void;
+  onSources?: (sources: GroundingSource[]) => void;
+}
+
+export interface ClientStreamResult {
+  text: string;
+  sources: GroundingSource[];
+  aborted: boolean;
+}
+
+async function consumeSseEndpoint(
+  url: string,
+  body: unknown,
+  options: ClientStreamOptions
+): Promise<ClientStreamResult | null> {
+  let response: Response;
+  try {
+    response = await apiFetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (err: unknown) {
+    if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return { text: '', sources: [], aborted: true };
+    }
+    if (isOfflineStaticHostError(err)) {
+      return null;
+    }
+    throw err;
+  }
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok || !response.body) {
+    const errorData: unknown = await response.json().catch(() => null);
+    const serverMessage =
+      typeof errorData === 'object' &&
+      errorData !== null &&
+      'error' in errorData &&
+      typeof errorData.error === 'string' &&
+      errorData.error.trim()
+        ? errorData.error
+        : `Erreur serveur HTTP ${response.status}`;
+    throw new Error(serverMessage);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let fullText = '';
+  let sources: GroundingSource[] = [];
+
+  const handleParsedEvent = (rawEvent: string) => {
+    if (!rawEvent.trim()) return;
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of rawEvent.split(/\r?\n/)) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+
+    let parsedData: unknown;
+    try {
+      parsedData = JSON.parse(dataLines.join('\n'));
+    } catch {
+      return;
+    }
+
+    const obj = typeof parsedData === 'object' && parsedData !== null
+      ? (parsedData as Record<string, unknown>)
+      : {};
+
+    if (eventName === 'chunk' && typeof obj.text === 'string' && obj.text) {
+      fullText += obj.text;
+      options.onChunk(obj.text);
+    } else if (eventName === 'sources' && Array.isArray(obj.sources)) {
+      sources = obj.sources as GroundingSource[];
+      options.onSources?.(sources);
+    } else if (eventName === 'done') {
+      if (typeof obj.text === 'string' && !fullText && obj.text) {
+        fullText = obj.text;
+        options.onChunk(obj.text);
+      }
+      if (Array.isArray(obj.sources) && obj.sources.length > 0) {
+        sources = obj.sources as GroundingSource[];
+        options.onSources?.(sources);
+      }
+    } else if (eventName === 'error') {
+      const msg = typeof obj.error === 'string' ? obj.error : 'Erreur lors du streaming Gemini.';
+      throw new Error(msg);
+    }
+  };
+
+  try {
+    while (true) {
+      if (options.signal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+        return { text: fullText, sources, aborted: true };
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        handleParsedEvent(block);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      handleParsedEvent(buffer);
+    }
+  } catch (err: unknown) {
+    if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      return { text: fullText, sources, aborted: true };
+    }
+    throw err;
+  }
+
+  return { text: fullText, sources, aborted: false };
+}
+
+export async function askGeminiStream(
+  portfolioData: AllPortfolioData,
+  question: string,
+  history: Array<{ role: string; text: string }> = [],
+  options: ClientStreamOptions
+): Promise<ClientStreamResult> {
+  const streamed = await consumeSseEndpoint(
+    '/api/ask-gemini/stream',
+    {
+      question,
+      portfolioData,
+      history,
+      useWebSearch: Boolean(options.useWebSearch),
+    },
+    options
+  );
+  if (streamed !== null) {
+    return streamed;
+  }
+
+  const fallbackText = await askGemini(portfolioData, question, history, {
+    useWebSearch: options.useWebSearch,
+  });
+  if (fallbackText) {
+    options.onChunk(fallbackText);
+  }
+  return { text: fallbackText, sources: [], aborted: false };
+}
+
+export async function requestStockRetirementAuditStream(
+  portfolioData: AllPortfolioData,
+  params: ClientStockRetirementParams,
+  options: ClientStreamOptions
+): Promise<ClientStreamResult> {
+  const payloadParams: ClientStockRetirementParams = {
+    ...params,
+    useWebSearch: options.useWebSearch ?? params.useWebSearch,
+  };
+  const streamed = await consumeSseEndpoint(
+    '/api/evaluate-stock-retirement/stream',
+    {
+      portfolioData,
+      params: payloadParams,
+    },
+    options
+  );
+  if (streamed !== null) {
+    return streamed;
+  }
+
+  const fallbackText = await requestStockRetirementAudit(portfolioData, payloadParams);
+  if (fallbackText) {
+    options.onChunk(fallbackText);
+  }
+  return { text: fallbackText, sources: [], aborted: false };
 }
 
 export interface ForecastMonthPoint {

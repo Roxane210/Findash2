@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import {
   asEurAmount,
   toNonNegativeEurAmount,
@@ -303,7 +304,7 @@ export function extractCashMovementsFromJournals(
   // 3. Revolut (Revolut_action_data)
   if ((input.revolutRows?.length ?? 0) > 0) {
     const parsedRev = parseRevolutPortfolio([...(input.revolutRows ?? [])], {
-      fallbackEurUsdRate: input.fallbackEurUsdRate ?? 1.085,
+      fallbackEurUsdRate: input.fallbackEurUsdRate ?? DEFAULT_EUR_USD_FALLBACK_RATE,
     });
     for (const tx of parsedRev.transactions) {
       let kind: CashDriftEventKind | null = null;

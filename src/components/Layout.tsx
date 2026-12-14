@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   LineChart,
@@ -139,6 +139,7 @@ export default function Layout() {
   const { authEnabled, logout, openPreviewLock } = useAppAuth();
   const { isAuthenticated: isGoogleConnected, signIn: googleSignIn, isLoading: isGoogleLoading } = useGoogleAuth();
   const location = useLocation();
+  const navigate = useNavigate();
   const sidebarRef = useRef<HTMLElement>(null);
   const closeSidebarButtonRef = useRef<HTMLButtonElement>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -546,6 +547,8 @@ export default function Layout() {
           onOpenGeminiConfig={handleOpenGeminiConfig}
           activeGeminiLabel={activeGeminiLabel}
           activeGeminiHasKey={activeGeminiHasKey}
+          dataSourceMode={totals.dataSourceMode}
+          onNavigateSheets={() => navigate('/sheets')}
         />
 
         {saConfigured === false && !isGoogleConnected && !isGoogleLoading && totals.overviewTotal === 0 && (
@@ -572,10 +575,10 @@ export default function Layout() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Thumb Navigation Bar (h-14 = 56px, combined sticky < 15% viewport) */}
+      {/* Mobile Fixed Bottom Thumb Navigation Bar (5 balanced shortcuts) */}
       <nav
         ref={bottomNavRef}
-        className="fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/90 grid grid-cols-4 items-center md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-zinc-950/95 backdrop-blur-md border-t border-zinc-800/90 grid grid-cols-5 items-center md:hidden"
         aria-label="Navigation principale mobile"
       >
         <NavLink
@@ -606,21 +609,29 @@ export default function Layout() {
         </NavLink>
 
         <NavLink
-          to="/echeancier"
+          to="/ai-analysis?focus=versement"
           onClick={() => setIsSidebarOpen(false)}
           className={({ isActive }) =>
-            `relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+            `min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
               isActive ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
             }`
           }
         >
-          <CalendarClock className="w-5 h-5" />
-          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Échéancier</span>
-          {totals.crowdfundingOverdueCount > 0 && (
-            <span className="absolute top-1 right-5 text-[9px] font-mono font-bold text-rose-400">
-              {totals.crowdfundingOverdueCount}
-            </span>
-          )}
+          <Sparkles className="w-5 h-5" />
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Versement</span>
+        </NavLink>
+
+        <NavLink
+          to="/trajectoire"
+          onClick={() => setIsSidebarOpen(false)}
+          className={({ isActive }) =>
+            `min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              isActive ? 'text-emerald-400' : 'text-zinc-400 hover:text-zinc-200'
+            }`
+          }
+        >
+          <Compass className="w-5 h-5" />
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Retraite</span>
         </NavLink>
 
         <button
@@ -629,17 +640,23 @@ export default function Layout() {
           onClick={() => setIsSidebarOpen((prev) => !prev)}
           aria-expanded={isSidebarOpen}
           aria-controls="navigation-sidebar"
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+          className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
             isSidebarOpen ||
             (location.pathname !== '/' &&
               location.pathname !== '/actions-globales' &&
-              location.pathname !== '/echeancier')
+              location.pathname !== '/ai-analysis' &&
+              location.pathname !== '/trajectoire')
               ? 'text-emerald-400'
               : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
           <Menu className="w-5 h-5" />
-          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Enveloppes</span>
+          <span className="text-[10px] font-medium tracking-tight whitespace-nowrap">Menu</span>
+          {totals.crowdfundingOverdueCount > 0 && (
+            <span className="absolute top-1 right-3 text-[9px] font-mono font-bold text-rose-400">
+              {totals.crowdfundingOverdueCount}
+            </span>
+          )}
         </button>
       </nav>
 

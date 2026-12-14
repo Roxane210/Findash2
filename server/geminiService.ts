@@ -4,6 +4,18 @@ import { getPortfolioContextForAI, getServiceAccountStatus } from './googleSheet
 import type { MarketSummary } from './marketService';
 import { summarizePatrimoineRows } from '../src/services/patrimoineParser';
 import {
+  extractGroundingSources,
+  fetchAdvisorWebGroundingBriefing,
+  mergeGroundingSources,
+  type GroundingSource,
+} from './gemini/grounding';
+import { runGeminiTextStream, type GeminiStreamResult, type StreamCallbacks } from './gemini/streaming';
+import {
+  generateNetWorthForecastWithDeps,
+  type ForecastMonthPoint,
+  type NetWorthForecastResult,
+} from './gemini/forecastService';
+import {
   ADVISOR_SOURCE_PUBLISHERS,
   asEurAmount,
   investmentPlanResponseSchema,
@@ -26,9 +38,13 @@ import {
 
 dotenv.config({ quiet: true });
 
+export type { GroundingSource, StreamCallbacks, GeminiStreamResult, ForecastMonthPoint, NetWorthForecastResult };
+export { extractGroundingSources };
+
 export interface GeminiClientLike {
   models: {
     generateContent: GoogleGenAI['models']['generateContent'];
+    generateContentStream?: GoogleGenAI['models']['generateContentStream'];
     list: GoogleGenAI['models']['list'];
   };
 }
@@ -1090,21 +1106,18 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
   }
 }
 
-export async function askPortfolioQuestion(
+function buildAskPortfolioPrompt(
   portfolioData: GeminiPortfolioInput,
   question: string,
-  history: Array<{ role: string; text: string }> = [],
-  clientFactory: GeminiClientFactory = createGeminiClient
-): Promise<string> {
-  const runtime = await requireActiveGeminiRuntime(clientFactory);
-  const ai = runtime.client;
+  history: Array<{ role: string; text: string }> = []
+): string {
   const compacted = compactPortfolioData(portfolioData);
   const formattedHistory = history
     .slice(-6) // Keep last 6 exchanges to maintain context while controlling token size
     .map((item) => `${item.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${item.text}`)
     .join('\n');
 
-  const prompt = `
+  return `
 Tu es un analyste financier senior, gérant de portefeuille privé et conseiller patrimonial de premier rang.
 Tu as accès à l'ensemble des données réelles et détaillées de ses différents comptes d'investissement (PEA, CTO, PEA PME, Revolut Actions, Crypto, Crowdfunding).
 
@@ -1156,6 +1169,21 @@ Instructions impératives :
 - Structure ta réponse de façon limpide en Markdown (titres, puces, gras).
 - Sois direct, bienveillant, et donne des conseils avisés.
 `;
+}
+
+const ASK_PORTFOLIO_SYSTEM_INSTRUCTION =
+  "Tu es un gérant de portefeuille privé senior et analyste financier d'élite. Tu excelles dans l'évaluation comparative d'actifs (actions, ETFs, cryptos, obligations, crowdfunding) en tenant compte systématiquement de l'architecture réelle et des pondérations actuelles du patrimoine détenu.";
+
+export async function askPortfolioQuestion(
+  portfolioData: GeminiPortfolioInput,
+  question: string,
+  history: Array<{ role: string; text: string }> = [],
+  clientFactory: GeminiClientFactory = createGeminiClient,
+  options?: { useWebSearch?: boolean }
+): Promise<string> {
+  const runtime = await requireActiveGeminiRuntime(clientFactory);
+  const ai = runtime.client;
+  const prompt = buildAskPortfolioPrompt(portfolioData, question, history);
 
   return await executeWithSingleModel(
     runtime.modelName,
@@ -1165,12 +1193,43 @@ Instructions impératives :
         model: modelName,
         contents: prompt,
         config: {
-          systemInstruction:
-            'Tu es un gérant de portefeuille privé senior et analyste financier d\'élite. Tu excelles dans l\'évaluation comparative d\'actifs (actions, ETFs, cryptos, obligations, crowdfunding) en tenant compte systématiquement de l\'architecture réelle et des pondérations actuelles du patrimoine détenu.',
+          systemInstruction: ASK_PORTFOLIO_SYSTEM_INSTRUCTION,
+          ...(options?.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
 
       return response.text || 'Aucune réponse générée.';
+    }
+  );
+}
+
+export async function askPortfolioQuestionStream(
+  portfolioData: GeminiPortfolioInput,
+  question: string,
+  history: Array<{ role: string; text: string }> = [],
+  callbacks: StreamCallbacks,
+  options: { useWebSearch?: boolean; clientFactory?: GeminiClientFactory } = {}
+): Promise<GeminiStreamResult> {
+  const runtime = await requireActiveGeminiRuntime(options.clientFactory ?? createGeminiClient);
+  const ai = runtime.client;
+  const prompt = buildAskPortfolioPrompt(portfolioData, question, history);
+
+  return await executeWithSingleModel(
+    runtime.modelName,
+    runtime.profileName,
+    async (modelName) => {
+      return await runGeminiTextStream(
+        ai,
+        {
+          model: modelName,
+          contents: prompt,
+          config: {
+            systemInstruction: ASK_PORTFOLIO_SYSTEM_INSTRUCTION,
+            ...(options.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          },
+        },
+        callbacks
+      );
     }
   );
 }
@@ -1180,17 +1239,18 @@ export interface StockRetirementAuditParams {
   tickerOrIsin?: string;
   targetBudgetEur?: number;
   currentHoldingContext?: string;
+  useWebSearch?: boolean;
 }
 
-export async function evaluateStockForRetirement(
+const STOCK_RETIREMENT_SYSTEM_INSTRUCTION =
+  "Tu es un conseiller en gestion de patrimoine et gérant privé d'élite spécialisé dans les stratégies de rente, dividendes pérennes et sécurisation patrimoniale pour la retraite. Tu analyses rigoureusement les actions en confrontant leur risque et rendement aux attentes d'un futur retraité au profil modéré/faible.";
+
+function buildStockRetirementAuditPrompt(
   portfolioData: GeminiPortfolioInput,
-  params: StockRetirementAuditParams,
-  clientFactory: GeminiClientFactory = createGeminiClient
-): Promise<string> {
-  const runtime = await requireActiveGeminiRuntime(clientFactory);
-  const ai = runtime.client;
+  params: StockRetirementAuditParams
+): string {
   const compacted = compactPortfolioData(portfolioData);
-  const prompt = `
+  return `
 Tu es un gérant de portefeuille privé senior et conseiller patrimonial spécialisé dans la préparation et la gestion de la retraite (phase de transition d'accumulation vers la phase de rente et distribution de revenus).
 L'utilisateur te consulte pour auditer une action spécifique :
 - Action ciblée : "${params.stockName}" ${params.tickerOrIsin ? `(${params.tickerOrIsin})` : ''}
@@ -1242,6 +1302,16 @@ Rédige une note d'analyse financière et patrimoniale exhaustive, claire, direc
 
 Réponds impérativement en français avec un ton expert, bienveillant, transparent et rigoureusement axé sur la sécurité patrimoniale de la retraite.
 `;
+}
+
+export async function evaluateStockForRetirement(
+  portfolioData: GeminiPortfolioInput,
+  params: StockRetirementAuditParams,
+  clientFactory: GeminiClientFactory = createGeminiClient
+): Promise<string> {
+  const runtime = await requireActiveGeminiRuntime(clientFactory);
+  const ai = runtime.client;
+  const prompt = buildStockRetirementAuditPrompt(portfolioData, params);
 
   return await executeWithSingleModel(
     runtime.modelName,
@@ -1251,8 +1321,8 @@ Réponds impérativement en français avec un ton expert, bienveillant, transpar
         model: modelName,
         contents: prompt,
         config: {
-          systemInstruction:
-            'Tu es un conseiller en gestion de patrimoine et gérant privé d\'élite spécialisé dans les stratégies de rente, dividendes pérennes et sécurisation patrimoniale pour la retraite. Tu analyses rigoureusement les actions en confrontant leur risque et rendement aux attentes d\'un futur retraité au profil modéré/faible.',
+          systemInstruction: STOCK_RETIREMENT_SYSTEM_INSTRUCTION,
+          ...(params.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
 
@@ -1261,50 +1331,34 @@ Réponds impérativement en français avec un ton expert, bienveillant, transpar
   );
 }
 
-export interface ForecastMonthPoint {
-  month: number; // 1 to 12
-  monthLabel: string; // e.g., "M+1", "Juil 2026", etc.
-  optimistic: number;
-  realistic: number;
-  cautious: number;
-  assumptions?: string;
-}
+export async function evaluateStockForRetirementStream(
+  portfolioData: GeminiPortfolioInput,
+  params: StockRetirementAuditParams,
+  callbacks: StreamCallbacks,
+  clientFactory: GeminiClientFactory = createGeminiClient
+): Promise<GeminiStreamResult> {
+  const runtime = await requireActiveGeminiRuntime(clientFactory);
+  const ai = runtime.client;
+  const prompt = buildStockRetirementAuditPrompt(portfolioData, params);
 
-export interface NetWorthForecastResult {
-  historicalAnalysis: {
-    startVal: number;
-    currentVal: number;
-    deltaEur12M: number;
-    cagrAnnualizedPct: number;
-    monthlyAverageEur: number;
-    volatilityComment: string;
-    trendType: 'Forte croissance' | 'Croissance modérée' | 'Consolidation' | 'Volatile';
-  };
-  scenarios: {
-    optimistic: {
-      annualGrowthRatePct: number;
-      finalVal: number;
-      deltaEur: number;
-      description: string;
-    };
-    realistic: {
-      annualGrowthRatePct: number;
-      finalVal: number;
-      deltaEur: number;
-      description: string;
-    };
-    cautious: {
-      annualGrowthRatePct: number;
-      finalVal: number;
-      deltaEur: number;
-      description: string;
-    };
-  };
-  monthlyProjections: ForecastMonthPoint[];
-  keyDrivers: string[];
-  risksAndHeadwinds: string[];
-  strategicAdvice: string[];
-  geminiCommentary: string;
+  return await executeWithSingleModel(
+    runtime.modelName,
+    runtime.profileName,
+    async (modelName) => {
+      return await runGeminiTextStream(
+        ai,
+        {
+          model: modelName,
+          contents: prompt,
+          config: {
+            systemInstruction: STOCK_RETIREMENT_SYSTEM_INSTRUCTION,
+            ...(params.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
+          },
+        },
+        callbacks
+      );
+    }
+  );
 }
 
 export async function generateNetWorthForecast(
@@ -1312,312 +1366,12 @@ export async function generateNetWorthForecast(
   portfolioSummary?: unknown,
   clientFactory: GeminiClientFactory = createGeminiClient
 ): Promise<NetWorthForecastResult> {
-  // Sort and filter points
-  const cleanPoints = (historyPoints || [])
-    .filter((p) => p && typeof p.value === 'number' && p.value > 0)
-    .toSorted((a, b) => {
-      const tA = a.timestamp || new Date(a.date).getTime() || 0;
-      const tB = b.timestamp || new Date(b.date).getTime() || 0;
-      return tA - tB;
-    });
-
-  if (cleanPoints.length === 0) {
-    throw new Error('Données historiques insuffisantes pour établir une projection.');
-  }
-
-  const currentPoint = cleanPoints[cleanPoints.length - 1];
-  const currentVal = currentPoint.value;
-
-  // Filter 12 months back if available
-  const oneYearMs = 365 * 24 * 60 * 60 * 1000;
-  const cutoff12M = (currentPoint.timestamp || Date.now()) - oneYearMs;
-  let points12M = cleanPoints.filter((p) => (p.timestamp || 0) >= cutoff12M);
-  if (points12M.length < 2) {
-    points12M = cleanPoints;
-  }
-
-  const startPoint = points12M[0];
-  const startVal = startPoint.value;
-  const deltaEur12M = currentVal - startVal;
-  const raw12MPct = startVal > 0 ? (deltaEur12M / startVal) * 100 : 0;
-  const monthlyAverageEur = deltaEur12M / 12;
-
-  // Sample historical trajectory to keep prompt concise
-  const sampledHistory = points12M.length > 25
-    ? [
-        points12M[0],
-        ...points12M.filter((_, idx) => idx % Math.ceil(points12M.length / 20) === 0),
-        points12M[points12M.length - 1],
-      ]
-    : points12M;
-
-  const prompt = `
-Tu es un économiste financier senior, actuaire et modélisateur quantitatif patrimonial de renom.
-Tu as pour mission d'analyser la tendance historique des 12 derniers mois du patrimoine total de l'investisseur et d'établir une PROJECTION DE CROISSANCE SUR 12 MOIS (M+1 à M+12) rigoureuse, réaliste et probabiliste.
-
-DONNÉES HISTORIQUES OBSERVÉES :
-- Valeur actuelle du patrimoine : ${currentVal.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
-- Valeur il y a ~12 mois : ${startVal.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
-- Variation sur la période : ${deltaEur12M >= 0 ? '+' : ''}${deltaEur12M.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € (${raw12Pct(raw12MPct)}%)
-- Rythme mensuel moyen constaté : ${monthlyAverageEur.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €/mois
-- Points d'historique de référence :
-${JSON.stringify(
-  sampledHistory.map((p) => ({ date: p.date, valeur: Math.round(p.value) })),
-  null,
-  2
-)}
-
-${portfolioSummary ? `COMPOSITION ACTUELLE DU PATRIMOINE (PONDÉRATIONS) :\n${JSON.stringify(portfolioSummary, null, 2)}` : ''}
-
-CONSIGNES DE MODÉLISATION PRÉVISIONNELLE SUR 12 MOIS :
-1. Analyse la dynamique passée : Identifie si la tendance provient principalement de l'épargne injectée (apport), de la performance des marchés (dividendes, plus-values boursières/crypto) ou de la régularité du crowdfunding immobilier.
-2. Établis 3 scénarios contrastés pour les 12 prochains mois à partir de la valeur de départ (${Math.round(currentVal)} €) :
-   - **Scénario Réaliste** (Tendanciel médian avec réversion vers la moyenne et poursuite de l'effort d'épargne/rendement moyen du portefeuille)
-   - **Scénario Optimiste** (Marchés porteurs, accélération des dividendes et des rendements, volatilité favorable)
-   - **Scénario Prudent / Défensif** (Ralentissement de marché, consolidation, hausse des taux ou repli partiel sans panique)
-3. Génère précisément 12 points mensuels (de M+1 à M+12) avec des trajectoires cohérentes, croissantes ou stabilisées en fonction des hypothèses.
-4. Fournis une analyse stratégique détaillée, des moteurs de performance et les risques de marché à anticiper.
-
-Réponds impérativement en français au format JSON strict conforme au schéma demandé.
-`;
-
-  function raw12Pct(val: number): string {
-    return (val >= 0 ? '+' : '') + val.toFixed(2);
-  }
-
-  const runtime = await resolveActiveGeminiRuntime(clientFactory);
-  const ai = runtime.client;
-  if (!ai) {
-    console.info(
-      `[Gemini] Clé API absente pour le profil « ${runtime.profileName} » (${runtime.modelName}) — projection actuarielle locale.`
-    );
-    return generateActuarialFallbackForecast(currentVal, startVal, deltaEur12M, raw12MPct);
-  }
-
-  try {
-    return await executeWithSingleModel(
-      runtime.modelName,
-      runtime.profileName,
-      async (modelName) => {
-        const response = await ai.models.generateContent({
-        model: modelName,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'Tu es un actuaire et analyste financier senior spécialisé dans la modélisation prévisionnelle du patrimoine. Tu fournis une analyse quantitative et qualitative prospective rigoureuse au format JSON strict.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              historicalAnalysis: {
-                type: Type.OBJECT,
-                properties: {
-                  startVal: { type: Type.NUMBER },
-                  currentVal: { type: Type.NUMBER },
-                  deltaEur12M: { type: Type.NUMBER },
-                  cagrAnnualizedPct: { type: Type.NUMBER, description: 'Taux de croissance annuel composé estimé en %' },
-                  monthlyAverageEur: { type: Type.NUMBER },
-                  volatilityComment: { type: Type.STRING },
-                  trendType: {
-                    type: Type.STRING,
-                    enum: ['Forte croissance', 'Croissance modérée', 'Consolidation', 'Volatile'],
-                  },
-                },
-                required: [
-                  'startVal',
-                  'currentVal',
-                  'deltaEur12M',
-                  'cagrAnnualizedPct',
-                  'monthlyAverageEur',
-                  'volatilityComment',
-                  'trendType',
-                ],
-              },
-              scenarios: {
-                type: Type.OBJECT,
-                properties: {
-                  optimistic: {
-                    type: Type.OBJECT,
-                    properties: {
-                      annualGrowthRatePct: { type: Type.NUMBER },
-                      finalVal: { type: Type.NUMBER },
-                      deltaEur: { type: Type.NUMBER },
-                      description: { type: Type.STRING },
-                    },
-                    required: ['annualGrowthRatePct', 'finalVal', 'deltaEur', 'description'],
-                  },
-                  realistic: {
-                    type: Type.OBJECT,
-                    properties: {
-                      annualGrowthRatePct: { type: Type.NUMBER },
-                      finalVal: { type: Type.NUMBER },
-                      deltaEur: { type: Type.NUMBER },
-                      description: { type: Type.STRING },
-                    },
-                    required: ['annualGrowthRatePct', 'finalVal', 'deltaEur', 'description'],
-                  },
-                  cautious: {
-                    type: Type.OBJECT,
-                    properties: {
-                      annualGrowthRatePct: { type: Type.NUMBER },
-                      finalVal: { type: Type.NUMBER },
-                      deltaEur: { type: Type.NUMBER },
-                      description: { type: Type.STRING },
-                    },
-                    required: ['annualGrowthRatePct', 'finalVal', 'deltaEur', 'description'],
-                  },
-                },
-                required: ['optimistic', 'realistic', 'cautious'],
-              },
-              monthlyProjections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    month: { type: Type.INTEGER, description: '1 à 12' },
-                    monthLabel: { type: Type.STRING, description: 'ex: M+1, M+2 ou Mois AAAA' },
-                    optimistic: { type: Type.NUMBER },
-                    realistic: { type: Type.NUMBER },
-                    cautious: { type: Type.NUMBER },
-                    assumptions: { type: Type.STRING },
-                  },
-                  required: ['month', 'monthLabel', 'optimistic', 'realistic', 'cautious'],
-                },
-                description: 'Exactement 12 points prévisionnels mensuels',
-              },
-              keyDrivers: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '3 à 5 facteurs clés qui soutiendront la croissance',
-              },
-              risksAndHeadwinds: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: '3 à 5 risques ou vents contraires potentiels',
-              },
-              strategicAdvice: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Recommandations pour maximiser les chances d\'atteindre le scénario réaliste ou optimiste',
-              },
-              geminiCommentary: {
-                type: Type.STRING,
-                description: 'Synthèse narrative et analyse globale de la trajectoire à 12 mois',
-              },
-            },
-            required: [
-              'historicalAnalysis',
-              'scenarios',
-              'monthlyProjections',
-              'keyDrivers',
-              'risksAndHeadwinds',
-              'strategicAdvice',
-              'geminiCommentary',
-            ],
-          },
-        },
-      });
-
-      const text = response.text || '{}';
-        return JSON.parse(text) as NetWorthForecastResult;
-      }
-    );
-  } catch (error) {
-    const formatted = formatGeminiRuntimeError(error, runtime.profileName, runtime.modelName);
-    console.warn(
-      `[Gemini] ${formatted.message} Repli déterministe sur la projection actuarielle locale.`
-    );
-    return generateActuarialFallbackForecast(currentVal, startVal, deltaEur12M, raw12MPct);
-  }
-}
-
-/**
- * Robust statistical and actuarial fallback model in case API calls are throttled.
- */
-function generateActuarialFallbackForecast(
-  currentVal: number,
-  startVal: number,
-  deltaEur12M: number,
-  raw12MPct: number
-): NetWorthForecastResult {
-  const safeAnnualPct = Math.max(-10, Math.min(35, raw12MPct));
-  const realisticAnnualRate = safeAnnualPct * 0.85; // Mean reversion factor
-  const optimisticAnnualRate = Math.max(realisticAnnualRate + 5, 8.0);
-  const cautiousAnnualRate = Math.max(realisticAnnualRate - 6, 1.5);
-
-  const now = new Date();
-  const monthlyProjections: ForecastMonthPoint[] = [];
-
-  for (let m = 1; m <= 12; m++) {
-    const projectedDate = new Date(now.getFullYear(), now.getMonth() + m, 1);
-    const monthLabel = new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' }).format(projectedDate);
-
-    const mFactorOpt = Math.pow(1 + optimisticAnnualRate / 100, m / 12);
-    const mFactorReal = Math.pow(1 + realisticAnnualRate / 100, m / 12);
-    const mFactorCaut = Math.pow(1 + cautiousAnnualRate / 100, m / 12);
-
-    monthlyProjections.push({
-      month: m,
-      monthLabel: `M+${m} (${monthLabel})`,
-      optimistic: Math.round(currentVal * mFactorOpt),
-      realistic: Math.round(currentVal * mFactorReal),
-      cautious: Math.round(currentVal * mFactorCaut),
-      assumptions: `Progression composée à un rythme annualisé de ${realisticAnnualRate.toFixed(1)}%`,
-    });
-  }
-
-  const finalReal = monthlyProjections[11].realistic;
-  const finalOpt = monthlyProjections[11].optimistic;
-  const finalCaut = monthlyProjections[11].cautious;
-
-  return {
-    historicalAnalysis: {
-      startVal,
-      currentVal,
-      deltaEur12M,
-      cagrAnnualizedPct: Number(safeAnnualPct.toFixed(2)),
-      monthlyAverageEur: Math.round(deltaEur12M / 12),
-      volatilityComment: 'Dynamique positive consolidée sur les 12 derniers mois observés.',
-      trendType: safeAnnualPct > 15 ? 'Forte croissance' : safeAnnualPct > 4 ? 'Croissance modérée' : 'Consolidation',
-    },
-    scenarios: {
-      optimistic: {
-        annualGrowthRatePct: Number(optimisticAnnualRate.toFixed(1)),
-        finalVal: finalOpt,
-        deltaEur: finalOpt - currentVal,
-        description: 'Marchés boursiers porteurs, réinvestissement intégral des dividendes et poursuite des apports réguliers.',
-      },
-      realistic: {
-        annualGrowthRatePct: Number(realisticAnnualRate.toFixed(1)),
-        finalVal: finalReal,
-        deltaEur: finalReal - currentVal,
-        description: 'Poursuite de la tendance moyenne observée avec intégration des dividendes et rendements obligataires/crowdfunding.',
-      },
-      cautious: {
-        annualGrowthRatePct: Number(cautiousAnnualRate.toFixed(1)),
-        finalVal: finalCaut,
-        deltaEur: finalCaut - currentVal,
-        description: 'Marché atone ou phase corrective modérée, compensée par les liquidités et les flux de dividendes perçus.',
-      },
-    },
-    monthlyProjections,
-    keyDrivers: [
-      'Flux récurrents de dividendes du PEA, CTO et Revolut réinvestis',
-      'Remboursements et coupons des projets de crowdfunding immobilier',
-      'Effet de composition à long terme des ETFs indiciels mondiaux',
-    ],
-    risksAndHeadwinds: [
-      'Volatilité macroéconomique et ajustements de valorisation sur les marchés actions',
-      'Fluctuations des devises (USD/EUR) sur les positions internationales et Revolut',
-      'Décalages de liquidité potentiels sur les échéances de crowdfunding',
-    ],
-    strategicAdvice: [
-      'Maintenir la discipline des versements programmés (DCA) sur les enveloppes fiscales privilégiées (PEA)',
-      'Conserver une poche de liquidités disponible pour saisir les creux de marché',
-      'Réinvestir systématiquement les dividendes perçus pour accélérer l\'effet des intérêts composés',
-    ],
-    geminiCommentary: `Sur la base des tendances enregistrées lors des 12 derniers mois, votre patrimoine progresse à un rythme régulier. Le scénario tendanciel réaliste anticipe une valeur finale de ${finalReal.toLocaleString('fr-FR')} € dans 12 mois (+${(finalReal - currentVal).toLocaleString('fr-FR')} €).`,
-  };
+  return await generateNetWorthForecastWithDeps(historyPoints, portfolioSummary, {
+    resolveRuntime: () => resolveActiveGeminiRuntime(clientFactory),
+    executeWithSingleModel,
+    formatErrorMessage: (error, profileName, modelName) =>
+      formatGeminiRuntimeError(error, profileName, modelName).message,
+  });
 }
 
 // --- FinDash v4.0 — Conseiller d'Investissement & Plan de Versement ---
@@ -2487,6 +2241,7 @@ function sanitizeAndValidatePlanResponse(
     warning?: string;
     livePortfolio?: Record<string, unknown> | null;
     liveMarket?: ResolvedMarketSnapshot;
+    groundingSources?: GroundingSource[];
   }
 ): InvestmentPlanResponse {
   if (!rawCandidate || typeof rawCandidate !== 'object') {
@@ -2705,6 +2460,9 @@ function sanitizeAndValidatePlanResponse(
     peaComplianceGuarantee:
       String(candidate.peaComplianceGuarantee ?? '').trim().slice(0, 600) ||
       buildPeaComplianceGuarantee(),
+    ...(fallbackMeta.groundingSources && fallbackMeta.groundingSources.length > 0
+      ? { groundingSources: fallbackMeta.groundingSources }
+      : {}),
   };
 
   investmentPlanResponseSchema.parse(normalizedPlan);
@@ -2844,6 +2602,15 @@ export async function generateInvestmentPlan(
       input.childrenBudget.mobilizedOrpheeCashEur
   );
 
+  const webGrounding = input.preferences.useWebSearch
+    ? await fetchAdvisorWebGroundingBriefing(
+        ai,
+        runtime.modelName,
+        input.portfolioSnapshot.topPositions.map((p) => p.ticker),
+        liveMarket.eurUsdRate
+      )
+    : { summaryText: '', sources: [] as GroundingSource[] };
+
   const prompt = `
 Tu es le Conseiller d'Investissement patrimonial de FinDash v4.0.
 Établis un plan d'allocation mensuel concret, chiffré en euros et argumenté avec des sources publiques reconnues (Boursorama, Simply Wall St, Motley Fool).
@@ -2871,6 +2638,7 @@ Tu es le Conseiller d'Investissement patrimonial de FinDash v4.0.
 4. CONTEXTE MARCHÉ EN DIRECT :
 - Taux EUR/USD : ${liveMarket.eurUsdRate.toFixed(4)}
 ${typeof liveMarket.cac40ChangePct === 'number' ? `- Variation CAC 40 : ${liveMarket.cac40ChangePct.toFixed(2)} %` : ''}
+${webGrounding.summaryText ? `\n4b. ACTUALITÉS WEB EN DIRECT (GOOGLE SEARCH GROUNDING) :\n${webGrounding.summaryText}\n` : ''}
 
 5. PORTEFEUILLE ACTUEL (SNAPSHOT + DONNÉES RÉELLES) :
 ${JSON.stringify({ snapshot: input.portfolioSnapshot, portefeuilleSheets: compactedLive }, null, 2)}
@@ -2902,12 +2670,14 @@ RÈGLES IMPÉRATIVES :
       }
     );
 
-    return sanitizeAndValidatePlanResponse(rawPlan, input, {
+    const validated = sanitizeAndValidatePlanResponse(rawPlan, input, {
       source: 'gemini',
       profileLabel: profileDisplay,
       livePortfolio,
       liveMarket,
+      groundingSources: webGrounding.sources,
     });
+    return validated;
   } catch (error: unknown) {
     const formatted = formatGeminiRuntimeError(error, runtime.profileName, runtime.modelName);
     console.warn(`[InvestmentAdvisor] ${formatted.message} Repli déterministe.`);

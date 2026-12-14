@@ -1,4 +1,5 @@
 import { apiFetch } from './appAuth';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 
 export interface CAC40Data {
   symbol: string;
@@ -129,7 +130,7 @@ const FALLBACK_MARKET_SUMMARY: MarketSummary = {
     },
   },
   eurUsd: {
-    rate: 1.086,
+    rate: DEFAULT_EUR_USD_FALLBACK_RATE,
     changePercent: 0.08,
   },
   benchmarksDaily: {

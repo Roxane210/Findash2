@@ -6,6 +6,30 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.4.0] - 2026-12-14
+
+### ✨ Ajouté — Lot 2 : Ergonomie « Lecture en 3 secondes », IA 2.0 & Refactoring modulaire
+
+- **Centre d'Action unifié sur `/` (`src/components/OverviewActionCenter.tsx`, `src/services/actionCenterDomain.ts`, `src/pages/Overview.tsx`)** :
+  - Regroupement des 5 bandeaux empilés (Cache hors-ligne, Doublons `journal_first`, Routine du 5, Radar Cash et Signaux clés du mois) dans un accordéon natif `<details>` replié par défaut (**« À traiter ce mois-ci (N) »**) avec pastilles de synthèse en un coup d'œil, ramenant la Carte Héros et le Bilan Vivant au-dessus de la ligne de flottaison.
+- **Barre supérieure épurée & Navigation mobile 5 accès (`src/components/MarketTicker.tsx`, `src/components/Layout.tsx`)** :
+  - Regroupement de *Profil Gemini*, *Affichage (Thème & Densité)* et *Sources Google Sheets* dans un menu popover natif unique **« Paramètres »** (`popover="auto"` + `focusgroup` avec fallbacks CSS/clavier légers).
+  - Extension de la barre basse mobile à 5 raccourcis équilibrés : **Synthèse · Actions · Versement · Retraite · Menu**.
+- **IA 2.0 : Streaming SSE temps réel, Google Search Grounding opt-in & Rendu Markdown riche (`server/routes/geminiRoutes.ts`, `server/gemini/streaming.ts`, `server/gemini/grounding.ts`, `src/services/markdownParser.ts`, `src/components/ui/MarkdownRenderer.tsx`, `src/components/AiChatPanel.tsx`, `src/components/AiStockRetirementPanel.tsx`)** :
+  - Réponses en streaming temps réel (`POST /api/ask-gemini/stream` et `POST /api/evaluate-stock-retirement/stream`) avec bouton **« Arrêter »** et exclusion explicite de `text/event-stream` dans `server/compressionMiddleware.ts`.
+  - Option **« Inclure l'actualité web en direct (Google Search) »** sur le Chat, l'Audit Action Retraite et le Conseiller Versement (pré-briefing dédié compatible avec le schéma JSON strict) avec affichage des **sources web vérifiées**.
+  - Rendu Markdown sécurisé 100 % JSX (titres, tableaux GFM `tabular-nums`, listes, badges de verdict, validation stricte `http/https`, bouton Copier).
+- **Historique persistant IA sur NAS & Comparateur « Prévu vs Achats réels » (`server/aiHistoryStore.ts`, `src/services/aiHistoryClient.ts`, `src/services/aiPlanComparison.ts`, `src/components/AiHistoryPanel.tsx`)** :
+  - Sauvegarde atomique dans `/app/data/findash-ai-history.json` (permissions `0o600`/`0o700`, max 10 entrées FIFO par catégorie : Plans, Audits globaux, Audits actions retraite, Conversations Chat) avec rechargement, suppression et suivi d'exécution des plans par rapport aux journaux d'achats Google Sheets.
+
+### 🔧 Refactoré & Unifié
+
+- **Découpage modulaire (`server/routes/geminiRoutes.ts`, `server/gemini/forecastService.ts`, `src/context/PortfolioTotalsContext.tsx`, `src/pages/AIAnalysis.tsx`)** :
+  - Extraction des routes IA hors de `apiRouter.ts`, de la projection patrimoniale hors de `geminiService.ts`, du Chat et de l'Audit Action hors de `AIAnalysis.tsx`, et exposition de `usePortfolioSync()` / `usePortfolioSettings()` pour réduire les re-rendus en cascade.
+- **Source unique FX (`src/config/marketDefaults.ts`)** : unification du taux de repli `DEFAULT_EUR_USD_FALLBACK_RATE = 1.086` sur l'ensemble du projet.
+
+---
+
 ## [4.3.1] - 2026-12-11
 
 ### 🔒 Sécurité NAS, Docker & Données au repos

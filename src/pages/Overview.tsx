@@ -40,10 +40,8 @@ import {
 } from 'lucide-react';
 import OverviewHistoryChart from '../components/OverviewHistoryChart';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
-import { SmartAlertsBar } from '../components/SmartAlertsBar';
+import { OverviewActionCenter } from '../components/OverviewActionCenter';
 import { BilanVivantTable } from '../components/BilanVivantTable';
-import MonthlyRoutineBanner from '../components/MonthlyRoutineBanner';
-import CashDriftRadarCard from '../components/CashDriftRadarCard';
 import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -309,6 +307,8 @@ export default function Overview() {
     childrenCombinedTotal,
     advisorPreferences,
     searchIndex,
+    pendingHouseholdDrifts,
+    pendingChildrenDrifts,
     forceSyncAll,
   } = usePortfolioTotals();
 
@@ -949,59 +949,6 @@ export default function Overview() {
         </div>
       </motion.div>
 
-      {/* Cached Fallback Notice Banner */}
-      {isUsingCachedFallback && !loading && (
-        <motion.div
-          variants={itemVariants}
-          className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-300"
-        >
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
-            <span>
-              Mode cache hors-ligne actif : les derniers totaux mémorisés localement sont affichés en attente de reconnexion Google Sheets.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void forceSyncAll().then(() => loadData())}
-            className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold transition-colors cursor-pointer"
-          >
-            Réessayer
-          </button>
-        </motion.div>
-      )}
-
-      {/* Bandeau non bloquant : doublons Patrimoine neutralisés automatiquement en mode journal_first */}
-      {dataSourceMode === 'journal_first' && neutralizedPatrimoineDuplicates.length > 0 && (
-        <motion.div
-          variants={itemVariants}
-          role="status"
-          className="px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-200"
-        >
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-            <div className="space-y-0.5">
-              <p className="font-semibold text-amber-300">
-                {neutralizedPatrimoineDuplicates.length} ligne{neutralizedPatrimoineDuplicates.length > 1 ? 's' : ''} doublon{neutralizedPatrimoineDuplicates.length > 1 ? 's' : ''} neutralisée{neutralizedPatrimoineDuplicates.length > 1 ? 's' : ''} automatiquement dans « Patrimoine » (0 € double comptage)
-              </p>
-              <p className="text-amber-200/80">
-                Ces lignes peuvent être retirées de l&apos;onglet <span className="font-mono">Patrimoine</span> :{' '}
-                <span className="font-mono text-amber-100">
-                  {neutralizedPatrimoineDuplicates.map((d) => d.name).join(', ')}
-                </span>
-              </p>
-            </div>
-          </div>
-          <Link
-            to="/sheets"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold transition-colors whitespace-nowrap"
-          >
-            <span>Vérifier dans Shadow Check</span>
-            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </Link>
-        </motion.div>
-      )}
-
       {/* Hero Net Worth Card */}
       <motion.section
         aria-label="Synthèse de la valeur nette du patrimoine"
@@ -1243,21 +1190,20 @@ export default function Overview() {
         </div>
       </motion.section>
 
-      {/* Agent Briefing Mensuel du 5 du Mois & Routine en 3 clics */}
-      <motion.div variants={itemVariants}>
-        <MonthlyRoutineBanner onOpenSnapshotModal={() => setIsSnapshotOpen(true)} />
-      </motion.div>
-
-      {/* Option 3 : Radar d'écart Google Sheets ↔ Poches Cash */}
-      <motion.div variants={itemVariants}>
-        <CashDriftRadarCard scope="global" />
-      </motion.div>
-
       {/* ====================================================================
-          ÉTAGE 2 — Barre d'Alertes Intelligentes (3 max)
+          ÉTAGE 1b / 2 — Centre d'Action unifié (replié par défaut)
           ==================================================================== */}
       <motion.div variants={itemVariants}>
-        <SmartAlertsBar alertsInput={smartAlertsInput} isLoading={loading} />
+        <OverviewActionCenter
+          isUsingCachedFallback={isUsingCachedFallback}
+          isLoading={loading}
+          onRetrySync={() => void forceSyncAll().then(() => loadData())}
+          dataSourceMode={dataSourceMode}
+          neutralizedPatrimoineDuplicates={neutralizedPatrimoineDuplicates}
+          pendingCashDriftsCount={pendingHouseholdDrifts.length + pendingChildrenDrifts.length}
+          alertsInput={smartAlertsInput}
+          onOpenSnapshotModal={() => setIsSnapshotOpen(true)}
+        />
       </motion.div>
 
       {/* ====================================================================

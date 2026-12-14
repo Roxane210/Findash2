@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import {
   fetchMultipleSheetsData,
   parseNumericString,
@@ -467,7 +468,43 @@ function persistTotalsSnapshot(t: Partial<PortfolioTotals>): void {
   }
 }
 
+export interface PortfolioSyncContextValue {
+  lastSyncedAt: Date;
+  isSyncing: boolean;
+  syncVersion: number;
+  isUsingCachedFallback: boolean;
+  forceSyncAll: () => Promise<void>;
+}
+
+export interface PortfolioSettingsContextValue {
+  peaCashPockets: PeaCashPocketsMap;
+  advisorPreferences: AdvisorPreferences;
+  dataSourceMode: DataSourceMode;
+  otherIncomes: OtherIncomeSource[];
+  independenceMilestones: IndependenceMilestone[];
+  retirementPreferences: RetirementTimelinePreferences;
+  savedRetirementScenarios: SavedRetirementScenario[];
+  cashReconciliationState: CashReconciliationState;
+}
+
 const PortfolioTotalsContext = createContext<PortfolioTotals>(zeroTotals);
+const PortfolioSyncContext = createContext<PortfolioSyncContextValue>({
+  lastSyncedAt: zeroTotals.lastSyncedAt,
+  isSyncing: zeroTotals.isSyncing,
+  syncVersion: zeroTotals.syncVersion,
+  isUsingCachedFallback: zeroTotals.isUsingCachedFallback,
+  forceSyncAll: zeroTotals.forceSyncAll,
+});
+const PortfolioSettingsContext = createContext<PortfolioSettingsContextValue>({
+  peaCashPockets: zeroTotals.peaCashPockets,
+  advisorPreferences: zeroTotals.advisorPreferences,
+  dataSourceMode: zeroTotals.dataSourceMode,
+  otherIncomes: zeroTotals.otherIncomes,
+  independenceMilestones: zeroTotals.independenceMilestones,
+  retirementPreferences: zeroTotals.retirementPreferences,
+  savedRetirementScenarios: zeroTotals.savedRetirementScenarios,
+  cashReconciliationState: zeroTotals.cashReconciliationState,
+});
 
 function round2(n: number): number {
   const r = Math.round(n * 100) / 100;
@@ -537,7 +574,7 @@ export function buildFrontendPriceSnapshot(
   const eurUsdRate =
     marketSummary?.eurUsd?.rate && marketSummary.eurUsd.rate > 0.5
       ? marketSummary.eurUsd.rate
-      : 1.086;
+      : DEFAULT_EUR_USD_FALLBACK_RATE;
 
   return {
     capturedAtIso,
@@ -1290,11 +1327,51 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     ]
   );
 
+  const syncContextValue = useMemo<PortfolioSyncContextValue>(
+    () => ({
+      lastSyncedAt: totals.lastSyncedAt,
+      isSyncing,
+      syncVersion,
+      isUsingCachedFallback: totals.isUsingCachedFallback,
+      forceSyncAll,
+    }),
+    [totals.lastSyncedAt, isSyncing, syncVersion, totals.isUsingCachedFallback, forceSyncAll]
+  );
+
+  const settingsContextValue = useMemo<PortfolioSettingsContextValue>(
+    () => ({
+      peaCashPockets: totals.peaCashPockets,
+      advisorPreferences: totals.advisorPreferences,
+      dataSourceMode: totals.dataSourceMode,
+      otherIncomes: totals.otherIncomes,
+      independenceMilestones: totals.independenceMilestones,
+      retirementPreferences: totals.retirementPreferences,
+      savedRetirementScenarios: totals.savedRetirementScenarios,
+      cashReconciliationState: totals.cashReconciliationState,
+    }),
+    [
+      totals.peaCashPockets,
+      totals.advisorPreferences,
+      totals.dataSourceMode,
+      totals.otherIncomes,
+      totals.independenceMilestones,
+      totals.retirementPreferences,
+      totals.savedRetirementScenarios,
+      totals.cashReconciliationState,
+    ]
+  );
+
   return (
-    <PortfolioTotalsContext.Provider value={contextValue}>
-      {children}
-    </PortfolioTotalsContext.Provider>
+    <PortfolioSyncContext.Provider value={syncContextValue}>
+      <PortfolioSettingsContext.Provider value={settingsContextValue}>
+        <PortfolioTotalsContext.Provider value={contextValue}>
+          {children}
+        </PortfolioTotalsContext.Provider>
+      </PortfolioSettingsContext.Provider>
+    </PortfolioSyncContext.Provider>
   );
 };
 
 export const usePortfolioTotals = () => useContext(PortfolioTotalsContext);
+export const usePortfolioSync = () => useContext(PortfolioSyncContext);
+export const usePortfolioSettings = () => useContext(PortfolioSettingsContext);

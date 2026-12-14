@@ -221,6 +221,7 @@ export const askGeminiBodySchema = z.object({
     .max(50)
     .optional()
     .default([]),
+  useWebSearch: z.boolean().optional().default(false),
 });
 
 export const evaluateStockRetirementBodySchema = z.object({
@@ -235,6 +236,7 @@ export const evaluateStockRetirementBodySchema = z.object({
       tickerOrIsin: z.string().trim().max(50).optional(),
       targetBudgetEur: z.coerce.number().finite().nonnegative().optional(),
       currentHoldingContext: z.string().max(2000).optional(),
+      useWebSearch: z.boolean().optional().default(false),
     },
     { error: "Paramètres d'audit action (params) requis." }
   ),
@@ -392,4 +394,36 @@ export const shadowCheckRunBodySchema = z.object({
 
 export const backupRunBodySchema = z.object({
   refreshSheets: z.boolean().optional().default(false),
+});
+
+// --- FinDash v4.4 (Lot 2) — Historique IA persistant ---
+
+export const aiHistoryKindParamsSchema = z.object({
+  kind: z.enum(['plans', 'audits', 'stockAudits', 'chats']),
+  id: z.string().trim().min(1, 'Identifiant requis.').max(100, 'Identifiant trop long.'),
+});
+
+export const upsertAiChatThreadBodySchema = z.object({
+  id: z.string().trim().min(1).max(100).optional(),
+  title: z.string().trim().min(1).max(140).optional(),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        text: z.string().max(25000),
+        time: z.string().max(32).default(''),
+        groundingSources: z
+          .array(
+            z.object({
+              title: z.string().max(200),
+              url: z.url(),
+              domain: z.string().max(120),
+            })
+          )
+          .max(20)
+          .optional(),
+      })
+    )
+    .min(1, 'Au moins un message est requis.')
+    .max(50),
 });

@@ -16,6 +16,7 @@ import {
   type UpcomingDividend,
 } from '../services/marketApi';
 import { consolidatePatrimoinePortfolio } from '../services/patrimoineConsolidationEngine';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
   BarChart,
@@ -448,7 +449,7 @@ export default function DividendsPEA() {
         if (typeof divVal === 'number' && !isNaN(divVal) && divVal > 0) {
           const ticker = String(row['Ticker'] || '').trim();
           const name = String(row['Nom Action_1'] || row['Nom Action'] || ticker || 'Action Revolut').trim();
-          const divValEur = divVal / 1.085;
+          const divValEur = divVal / DEFAULT_EUR_USD_FALLBACK_RATE;
 
           const parsedFallback = parseDateComponents('2025-12-15');
 

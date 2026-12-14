@@ -17,8 +17,11 @@ function selectCompressionEncoding(acceptEncodingHeader: string | undefined): 'b
 
 function isCompressibleContentType(contentType: number | string | string[] | undefined): boolean {
   if (!contentType) return false;
-  const value = Array.isArray(contentType) ? contentType[0] : String(contentType);
-  return COMPRESSIBLE_MIME_RE.test(value.trim());
+  const value = (Array.isArray(contentType) ? contentType[0] : String(contentType)).trim();
+  if (value.toLowerCase().includes('text/event-stream')) {
+    return false;
+  }
+  return COMPRESSIBLE_MIME_RE.test(value);
 }
 
 /**

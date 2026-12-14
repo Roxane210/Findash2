@@ -111,16 +111,18 @@ export interface AdvisorPreferences {
   defaultChildMonthlyContributionEur: EurAmount;
   orientation: AdvisorOrientation;
   useLiveMarketContext: boolean;
+  useWebSearch?: boolean;
   reinforceExistingOnly: boolean;
   allowNewIdeasCount: 0 | 1 | 2;
   respectPeaEligibility: true;
 }
 
-export const DEFAULT_ADVISOR_PREFERENCES: AdvisorPreferences = {
+export const DEFAULT_ADVISOR_PREFERENCES: AdvisorPreferences & { useWebSearch: boolean } = {
   defaultMonthlyIncomeContributionEur: asEurAmount(0),
   defaultChildMonthlyContributionEur: asEurAmount(0),
   orientation: 'equilibre',
   useLiveMarketContext: true,
+  useWebSearch: false,
   reinforceExistingOnly: true,
   allowNewIdeasCount: 0,
   respectPeaEligibility: true,
@@ -225,6 +227,11 @@ export interface InvestmentPlanResponse {
   allocations: ReadonlyArray<InvestmentPlanAllocationCard>;
   macroAndFxCommentary: string;
   peaComplianceGuarantee: string;
+  groundingSources?: ReadonlyArray<{
+    title: string;
+    url: string;
+    domain: string;
+  }>;
 }
 
 export interface InvestmentRefineRequest {
@@ -270,6 +277,7 @@ export const advisorPreferencesSchema = z.object({
   defaultChildMonthlyContributionEur: eurNonNegativeSchema.default(asEurAmount(0)),
   orientation: advisorOrientationSchema.default('equilibre'),
   useLiveMarketContext: z.boolean().default(true),
+  useWebSearch: z.boolean().optional().default(false),
   reinforceExistingOnly: z.boolean().default(true),
   allowNewIdeasCount: z
     .union([z.literal(0), z.literal(1), z.literal(2)])
@@ -282,6 +290,7 @@ export const advisorPreferencesPatchSchema = z.object({
   defaultChildMonthlyContributionEur: eurNonNegativeSchema.optional(),
   orientation: advisorOrientationSchema.optional(),
   useLiveMarketContext: z.boolean().optional(),
+  useWebSearch: z.boolean().optional(),
   reinforceExistingOnly: z.boolean().optional(),
   allowNewIdeasCount: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
   respectPeaEligibility: z.literal(true).optional(),
@@ -383,6 +392,16 @@ export const investmentPlanResponseSchema = z.object({
   allocations: z.array(advisorInvestmentIdeaSchema).min(1).max(15),
   macroAndFxCommentary: z.string().trim().min(1).max(1500),
   peaComplianceGuarantee: z.string().trim().min(1).max(600),
+  groundingSources: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(200),
+        url: z.url(),
+        domain: z.string().trim().min(1).max(120),
+      })
+    )
+    .max(20)
+    .optional(),
 });
 
 export const investmentRefineRequestSchema = z.object({

@@ -121,6 +121,15 @@ function normalizeParsedPlan(rawPlan: ParsedAdvisorPlan): InvestmentPlanResponse
     })),
     macroAndFxCommentary: rawPlan.macroAndFxCommentary,
     peaComplianceGuarantee: rawPlan.peaComplianceGuarantee,
+    ...(rawPlan.groundingSources && rawPlan.groundingSources.length > 0
+      ? {
+          groundingSources: rawPlan.groundingSources.map((src) => ({
+            title: src.title,
+            url: src.url,
+            domain: src.domain,
+          })),
+        }
+      : {}),
   };
 }
 

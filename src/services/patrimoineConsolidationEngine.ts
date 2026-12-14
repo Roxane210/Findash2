@@ -1,3 +1,4 @@
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import {
   computeCryptoPortfolio,
   type CryptoPortfolioComputation,
@@ -347,7 +348,7 @@ export function consolidatePatrimoinePortfolio(
 
   // Revolut
   const revolutResult = parseRevolutPortfolio(revolutRows, {
-    fallbackEurUsdRate: priceSnapshot.eurUsdRate || 1.085,
+    fallbackEurUsdRate: priceSnapshot.eurUsdRate || DEFAULT_EUR_USD_FALLBACK_RATE,
     liveQuotes: priceSnapshot.quotes,
   });
   let revolutStocksEur = 0;

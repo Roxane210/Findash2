@@ -1,3 +1,4 @@
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import { REVOLUT_METADATA, RevolutStockMeta } from '../data/revolutMetadata';
 
 export type RevolutOpKind =
@@ -571,7 +572,9 @@ export function parseRevolutPortfolio(
 ): RevolutPortfolioParseResult {
   const safeRows = Array.isArray(rawRows) ? rawRows.filter((r) => r && typeof r === 'object') : [];
   const fallbackEurUsd =
-    options?.fallbackEurUsdRate && options.fallbackEurUsdRate > 0 ? options.fallbackEurUsdRate : 1.085;
+    options?.fallbackEurUsdRate && options.fallbackEurUsdRate > 0
+      ? options.fallbackEurUsdRate
+      : DEFAULT_EUR_USD_FALLBACK_RATE;
   const liveQuotes = options?.liveQuotes || {};
 
   const { detectedHeaders, getFirstValue, mappedColumns } = buildHeaderResolver(safeRows);

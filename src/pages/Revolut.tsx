@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { fetchSheetData } from '../services/googleSheets';
 import { fetchStockQuotes, fetchMarketSummary, StockQuote } from '../services/marketApi';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import {
   parseRevolutPortfolio,
   RevolutAuditDiagnostic,
@@ -109,7 +110,7 @@ export default function Revolut() {
   const [allTransactions, setAllTransactions] = useState<RevolutTransaction[]>([]);
   const [diagnostic, setDiagnostic] = useState<RevolutAuditDiagnostic | null>(null);
   const [showDiagnostic, setShowDiagnostic] = useState(false);
-  const [eurUsdRate, setEurUsdRate] = useState<number>(1.085);
+  const [eurUsdRate, setEurUsdRate] = useState<number>(DEFAULT_EUR_USD_FALLBACK_RATE);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,7 +146,7 @@ export default function Revolut() {
 
       // 2. Fetch EUR/USD rate & live stock quotes
       const summary = await fetchMarketSummary().catch(() => null);
-      const currentRate = summary?.eurUsd?.rate || 1.085;
+      const currentRate = summary?.eurUsd?.rate || DEFAULT_EUR_USD_FALLBACK_RATE;
       setEurUsdRate(currentRate);
 
       // Collect unique tickers from initial pass (supports any header variant)

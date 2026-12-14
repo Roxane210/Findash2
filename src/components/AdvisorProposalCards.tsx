@@ -14,6 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
+import { GroundingSourcesList } from './ui/MarkdownRenderer';
 import { usePrivacy } from '../context/PrivacyContext';
 import type {
   InvestmentPlanAllocationCard,
@@ -349,6 +350,8 @@ export const AdvisorProposalCards = memo<AdvisorProposalCardsProps>(function Adv
                 {plan.macroAndFxCommentary}
               </p>
               <p className="text-xs text-zinc-400 pretty-text">{plan.peaComplianceGuarantee}</p>
+
+              <GroundingSourcesList sources={plan.groundingSources} />
             </CardContent>
           </Card>
 
