@@ -18,7 +18,54 @@ import {
   clearSheetsCache,
   appendBackendSheetRows,
 } from './googleSheetsService';
-import { ensureDailyBackup, getBackupsStatus, runBackupNow } from './backupService';
+import {
+  ensureDailyBackup,
+  getBackupsStatus,
+  listLedgerBackups,
+  restoreLedgerFromBackup,
+  runBackupNow,
+} from './backupService';
+import {
+  commitMigration,
+  previewMigration,
+  reimportFromSheets,
+  type MigrationServiceOptions,
+} from './migrationService';
+import {
+  LedgerConflictError,
+  LedgerNotFoundError,
+  LedgerValidationError,
+  addTransaction,
+  closeAccount,
+  createAccount,
+  createCrowdfundingProject,
+  deleteCrowdfundingProject,
+  deleteTransaction,
+  readLedger,
+  reopenAccount,
+  updateAccount,
+  updateCrowdfundingProject,
+  updateTransaction,
+  upsertOffMarketBalance,
+} from './ledgerStore';
+import {
+  enqueueTabsForSync,
+  flushPendingSync,
+  getSheetsSyncObservabilityStatus,
+  readSyncState,
+  runFullBackupToSheets,
+  type SheetsBackupAdapterDeps,
+} from './sheetsBackupAdapter';
+import {
+  computeUnifiedPatrimoineSummary,
+  getLastFrozenSnapshotDate,
+  simulateTransactionMutation,
+  type LedgerAccount,
+  type LedgerTransaction,
+  type TransactionUniverse,
+  type ValuationMarketData,
+} from './portfolioEngine';
+import { readQuotesDiskCache } from './quotesCacheStore';
 import {
   isAppAuthEnabled,
   isProductionFailClosedAuth,
@@ -136,6 +183,251 @@ export function setMigrationShadowCheckDepsForTests(
 ): void {
   shadowCheckTestDeps = deps;
 }
+
+export interface MigrationV450TestDeps {
+  readonly fetchSheets?: MigrationServiceOptions['fetchSheets'];
+  readonly marketData?: ValuationMarketData;
+  readonly getSettings?: MigrationServiceOptions['getSettings'];
+  readonly updateSettings?: MigrationServiceOptions['updateSettings'];
+  readonly backupsDir?: string;
+  readonly ledgerFilePath?: string;
+  readonly syncStateFilePath?: string;
+  readonly referenceOverridesByAccount?: MigrationServiceOptions['referenceOverridesByAccount'];
+  readonly nowDate?: Date;
+}
+
+let migrationV450TestDeps: MigrationV450TestDeps | null = null;
+
+export function setMigrationV450DepsForTests(deps: MigrationV450TestDeps | null): void {
+  migrationV450TestDeps = deps;
+}
+
+let syncV450TestDeps: SheetsBackupAdapterDeps | null = null;
+
+export function setSyncV450DepsForTests(deps: SheetsBackupAdapterDeps | null): void {
+  syncV450TestDeps = deps;
+}
+
+export interface LedgerApiTestDeps {
+  readonly ledgerFilePath?: string;
+  readonly syncStateFilePath?: string;
+  readonly quotesCacheFilePath?: string;
+  readonly marketData?: ValuationMarketData;
+  readonly adapterDeps?: SheetsBackupAdapterDeps;
+}
+
+let ledgerApiTestDeps: LedgerApiTestDeps | null = null;
+
+export function setLedgerApiDepsForTests(deps: LedgerApiTestDeps | null): void {
+  ledgerApiTestDeps = deps;
+}
+
+const createAccountBodySchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  name: z.string().trim().min(1, 'Le nom du compte est obligatoire.').max(120),
+  type: z.enum(['STOCK_PORTFOLIO', 'SAVINGS', 'LIFE_INSURANCE', 'CRYPTO', 'CROWDFUNDING', 'OTHER']),
+  scope: z.enum(['household', 'family_children']).optional().default('household'),
+  locked: z.boolean().optional().default(false),
+  currency: z.string().trim().min(3).max(8).optional().default('EUR'),
+});
+
+const patchAccountBodySchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    locked: z.boolean().optional(),
+  })
+  .refine((v) => v.name !== undefined || v.locked !== undefined, {
+    message: 'Au moins un champ (name ou locked) est requis.',
+  });
+
+const ledgerOpTypeEnum = z.enum([
+  'SOLDE_INITIAL',
+  'SPLIT',
+  'REGROUPEMENT',
+  'OST_GRATUIT',
+  'ACHAT',
+  'VENTE',
+  'DIVIDENDE',
+  'ROMPUS',
+  'APPORT',
+  'RETRAIT',
+  'AJUSTEMENT',
+  'BUY_DCA',
+  'SELL_CMP',
+  'SET_BALANCE',
+  'CROWD_UPDATE',
+]);
+
+const createTransactionBodySchema = z.object({
+  id: z.string().trim().min(1).max(100).optional(),
+  accountId: z.string().trim().min(1).max(80),
+  universe: z.enum(['BOURSE', 'CRYPTO', 'CROWD', 'CASH']),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format AAAA-MM-JJ requis.'),
+  opType: ledgerOpTypeEnum,
+  ticker: z.string().trim().max(40).optional(),
+  name: z.string().trim().max(160).optional(),
+  tickerYahoo: z.string().trim().max(40).optional(),
+  qty: z.number().finite().optional(),
+  price: z.number().finite().optional(),
+  fee: z.number().finite().optional(),
+  ratio: z.number().finite().positive().optional(),
+  totalAmount: z.number().finite().optional(),
+  currency: z.string().trim().min(3).max(8).optional(),
+  fxRate: z.number().finite().positive().optional(),
+  note: z.string().max(400).optional(),
+  interestReceived: z.number().finite().optional(),
+  capitalRepaid: z.number().finite().optional(),
+});
+
+const updateTransactionBodySchema = createTransactionBodySchema.partial();
+
+const simulateLedgerBodySchema = z.object({
+  mode: z.enum(['create', 'update', 'delete']),
+  targetTxId: z.string().trim().min(1).optional(),
+  candidateTx: createTransactionBodySchema.optional(),
+});
+
+const offMarketBalanceBodySchema = z.object({
+  balanceEur: z.number().finite().nonnegative(),
+  updatedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+});
+
+const createCrowdfundingBodySchema = z.object({
+  id: z.string().trim().min(1).max(100).optional(),
+  accountId: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(160),
+  platform: z.string().trim().min(1).max(100),
+  initialAmount: z.number().finite().positive(),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  annualRate: z.number().finite().nonnegative(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  realizedInterest: z.number().finite().nonnegative().optional(),
+  expectedInterest: z.number().finite().nonnegative().optional(),
+  remainingCapital: z.number().finite().nonnegative().optional(),
+});
+
+const updateCrowdfundingBodySchema = z.object({
+  interestReceived: z.number().finite().nonnegative().optional(),
+  capitalRepaid: z.number().finite().nonnegative().optional(),
+  name: z.string().trim().min(1).max(160).optional(),
+  platform: z.string().trim().min(1).max(100).optional(),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  remainingCapital: z.number().finite().nonnegative().optional(),
+  realizedInterest: z.number().finite().nonnegative().optional(),
+});
+
+async function resolveLedgerMarketData(): Promise<ValuationMarketData> {
+  if (ledgerApiTestDeps?.marketData) {
+    return ledgerApiTestDeps.marketData;
+  }
+  const [cache, summary] = await Promise.all([
+    readQuotesDiskCache(ledgerApiTestDeps?.quotesCacheFilePath).catch(() => null),
+    getMarketSummary().catch(() => null),
+  ]);
+  const quotes: ValuationMarketData['quotes'] = {};
+  if (cache) {
+    for (const [k, q] of Object.entries(cache.quotes) as Array<
+      [string, { price: number; currency?: string; change?: number; asOfIso?: string }]
+    >) {
+      if (q && typeof q.price === 'number') {
+        quotes[k] = {
+          price: q.price,
+          currency: q.currency,
+          change: q.change,
+          asOfIso: q.asOfIso,
+        };
+      }
+    }
+  }
+  const crypto: ValuationMarketData['crypto'] = {};
+  if (summary?.crypto) {
+    for (const [sym, q] of Object.entries(summary.crypto) as Array<
+      [string, { priceEur: number; priceUsd?: number; change24h?: number }]
+    >) {
+      if (q && typeof q.priceEur === 'number') {
+        crypto[sym.toUpperCase()] = {
+          priceEur: q.priceEur,
+          priceUsd: q.priceUsd,
+          change24hPct: q.change24h,
+        };
+      }
+    }
+  }
+  const usdRate =
+    summary?.eurUsd?.rate && summary.eurUsd.rate > 0
+      ? summary.eurUsd.rate
+      : cache?.fxRatesToEur?.USD
+        ? 1 / cache.fxRatesToEur.USD
+        : 1.08;
+  return {
+    quotes,
+    fxRates: { EUR: 1, USD: usdRate },
+    crypto,
+  };
+}
+
+function getEffectiveSyncAdapterDeps(): SheetsBackupAdapterDeps | undefined {
+  if (ledgerApiTestDeps?.adapterDeps) return ledgerApiTestDeps.adapterDeps;
+  if (ledgerApiTestDeps?.syncStateFilePath || ledgerApiTestDeps?.ledgerFilePath) {
+    return {
+      ...(syncV450TestDeps ?? {}),
+      ledgerFilePath: ledgerApiTestDeps.ledgerFilePath,
+      syncStateFilePath: ledgerApiTestDeps.syncStateFilePath,
+    };
+  }
+  return syncV450TestDeps ?? undefined;
+}
+
+async function queueSyncTabsSafely(tabs: ReadonlyArray<string>): Promise<void> {
+  try {
+    await enqueueTabsForSync(tabs, getEffectiveSyncAdapterDeps());
+  } catch (err) {
+    console.warn('[API] Échec mise en file sync Sheets (non bloquant):', err);
+  }
+}
+
+function resolveTabsForTransaction(
+  account: LedgerAccount | undefined,
+  universe: TransactionUniverse
+): string[] {
+  if (universe === 'CASH') return ['Mouvements_Cash', 'Comptes'];
+  if (universe === 'CRYPTO') return ['Crypto'];
+  if (universe === 'CROWD') return ['Crowdfunding'];
+  return account?.sheetTabName ? [account.sheetTabName] : ['Actions PEA'];
+}
+
+function handleLedgerError(res: Response, error: unknown, fallback: string) {
+  if (error instanceof LedgerConflictError) {
+    return res.status(409).json({ success: false, code: 'CONFLICT', error: error.message });
+  }
+  if (error instanceof LedgerNotFoundError) {
+    return res.status(404).json({ success: false, code: 'NOT_FOUND', error: error.message });
+  }
+  if (error instanceof LedgerValidationError) {
+    return res.status(400).json({ success: false, code: 'VALIDATION_ERROR', error: error.message });
+  }
+  return res.status(500).json({
+    success: false,
+    error: getErrorMessage(error, fallback),
+  });
+}
+
+const migrationPreviewBodySchema = z.object({
+  refreshSheets: z.boolean().optional().default(false),
+});
+
+const migrationCommitBodySchema = z.object({
+  refreshSheets: z.boolean().optional().default(false),
+  acknowledgeDiscrepancies: z.boolean().optional().default(false),
+  acknowledgedIds: z.array(z.string().trim().min(1)).optional().default([]),
+});
+
+const backupsRestoreBodySchema = z.object({
+  source: z.enum(['local', 'sheets']),
+  backupId: z.string().trim().min(1).optional(),
+  confirm: z.literal(true),
+  refreshSheets: z.boolean().optional().default(false),
+});
 
 const SHADOW_CHECK_SHEET_NAMES = [
   'Patrimoine',
@@ -1070,6 +1362,532 @@ apiRouter.post('/backups/run', async (req: Request, res: Response) => {
       success: false,
       error: getErrorMessage(error, 'Erreur lors de la sauvegarde NAS.'),
     });
+  }
+});
+
+// --- FinDash v4.5.0 — Import initial, Réconciliation 2 niveaux & Restauration ---
+
+apiRouter.post('/migration/preview', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, migrationPreviewBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+    const result = await previewMigration({
+      refreshSheets: bodyData.refreshSheets,
+      googleOAuthToken,
+      ...(migrationV450TestDeps ?? {}),
+    });
+
+    res.json({
+      success: true,
+      preMigrationArchive: result.preMigrationArchive,
+      stats: result.stats,
+      report: result.report,
+    });
+  } catch (error: unknown) {
+    console.error('API POST /migration/preview error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, "Erreur lors de l'aperçu de migration FinDash_Master."),
+    });
+  }
+});
+
+apiRouter.post('/migration/commit', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, migrationCommitBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+    const result = await commitMigration({
+      refreshSheets: bodyData.refreshSheets,
+      acknowledgeDiscrepancies: bodyData.acknowledgeDiscrepancies,
+      acknowledgedIds: bodyData.acknowledgedIds,
+      googleOAuthToken,
+      ...(migrationV450TestDeps ?? {}),
+    });
+
+    res.json({
+      success: true,
+      committed: result.committed,
+      dataSourceMode: result.dataSourceMode,
+      preMigrationArchive: result.preMigrationArchive,
+      stats: result.stats,
+      report: result.report,
+    });
+  } catch (error: unknown) {
+    if (error instanceof LedgerConflictError) {
+      return res.status(409).json({
+        success: false,
+        code: 'DISCREPANCY_CONFIRMATION_REQUIRED',
+        error: error.message,
+      });
+    }
+    console.error('API POST /migration/commit error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la bascule vers local_master.'),
+    });
+  }
+});
+
+apiRouter.get('/backups', async (_req: Request, res: Response) => {
+  try {
+    const backups = await listLedgerBackups({
+      backupsDir: migrationV450TestDeps?.backupsDir,
+    });
+    res.json({
+      success: true,
+      retentionDays: 30,
+      backups,
+    });
+  } catch (error: unknown) {
+    console.error('API GET /backups error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la lecture des archives locales.'),
+    });
+  }
+});
+
+apiRouter.post('/backups/restore', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, backupsRestoreBodySchema, req.body ?? {});
+    if (!bodyData) return;
+
+    if (bodyData.source === 'local') {
+      if (!bodyData.backupId) {
+        return res.status(400).json({
+          success: false,
+          code: 'VALIDATION_ERROR',
+          error: 'backupId est obligatoire pour une restauration locale.',
+        });
+      }
+      const restored = await restoreLedgerFromBackup(bodyData.backupId, {
+        backupsDir: migrationV450TestDeps?.backupsDir,
+        ledgerFilePath: migrationV450TestDeps?.ledgerFilePath,
+        syncStateFilePath: migrationV450TestDeps?.syncStateFilePath,
+        nowDate: migrationV450TestDeps?.nowDate,
+      });
+      return res.json({
+        success: true,
+        source: 'local',
+        restoredFrom: restored.restoredFrom,
+        preRestoreArchive: restored.preRestoreArchive,
+      });
+    }
+
+    const googleOAuthToken = String(req.headers['x-google-access-token'] || '').trim() || undefined;
+    const reimported = await reimportFromSheets({
+      refreshSheets: bodyData.refreshSheets,
+      googleOAuthToken,
+      ...(migrationV450TestDeps ?? {}),
+    });
+    return res.json({
+      success: true,
+      source: 'sheets',
+      preRestoreArchive: reimported.preRestoreArchive,
+      stats: reimported.stats,
+      report: reimported.report,
+    });
+  } catch (error: unknown) {
+    console.error('API POST /backups/restore error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la restauration de secours.'),
+    });
+  }
+});
+
+// --- FinDash v4.5.0 — Observabilité & Réplication Google Sheets (sens unique) ---
+
+apiRouter.get('/sync/status', async (_req: Request, res: Response) => {
+  try {
+    const sync = await getSheetsSyncObservabilityStatus(syncV450TestDeps ?? undefined);
+    res.json({
+      success: true,
+      ...sync,
+    });
+  } catch (error: unknown) {
+    console.error('API GET /sync/status error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la lecture de l’état de synchronisation Sheets.'),
+    });
+  }
+});
+
+apiRouter.post('/sync/retry', async (_req: Request, res: Response) => {
+  try {
+    const result = await flushPendingSync(syncV450TestDeps ?? undefined);
+    res.json({
+      success: result.failedTabs.length === 0,
+      flushedTabs: result.flushedTabs,
+      failedTabs: result.failedTabs,
+      state: result.state,
+    });
+  } catch (error: unknown) {
+    console.error('API POST /sync/retry error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la relance de synchronisation Sheets.'),
+    });
+  }
+});
+
+apiRouter.post('/sync/full-backup', async (_req: Request, res: Response) => {
+  try {
+    const result = await runFullBackupToSheets(syncV450TestDeps ?? undefined);
+    res.json({
+      success: result.failedTabs.length === 0,
+      flushedTabs: result.flushedTabs,
+      failedTabs: result.failedTabs,
+      state: result.state,
+    });
+  } catch (error: unknown) {
+    console.error('API POST /sync/full-backup error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la sauvegarde complète vers FinDash_Master.'),
+    });
+  }
+});
+
+// --- FinDash v4.5.0 — Gestion dynamique des comptes (#4) & CRUD Ledger (#3) ---
+
+apiRouter.get('/accounts', async (req: Request, res: Response) => {
+  try {
+    const includeClosed = String(req.query.includeClosed ?? 'false').toLowerCase() === 'true';
+    const [ledger, marketData] = await Promise.all([
+      readLedger(ledgerApiTestDeps?.ledgerFilePath),
+      resolveLedgerMarketData(),
+    ]);
+    const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+    const accounts = ledger.accounts
+      .filter((a) => (includeClosed ? true : a.status === 'active'))
+      .map((a) => ({
+        ...a,
+        valuation: summary.accountsById[a.id] ?? null,
+      }));
+    res.json({
+      success: true,
+      accounts,
+      lastFrozenSnapshotDate: getLastFrozenSnapshotDate(ledger),
+    });
+  } catch (error: unknown) {
+    console.error('API GET /accounts error:', error);
+    return handleLedgerError(res, error, 'Erreur lors du chargement des comptes.');
+  }
+});
+
+apiRouter.post('/accounts', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, createAccountBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const account = await createAccount(
+      {
+        id: bodyData.id,
+        name: bodyData.name,
+        type: bodyData.type,
+        scope: bodyData.scope,
+        locked: bodyData.locked,
+        currency: bodyData.currency,
+      },
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    const tabs = ['Comptes'];
+    if (account.type === 'STOCK_PORTFOLIO') tabs.push(account.sheetTabName);
+    else if (
+      account.type === 'SAVINGS' ||
+      account.type === 'LIFE_INSURANCE' ||
+      account.type === 'OTHER'
+    ) {
+      tabs.push('Patrimoine');
+    }
+    await queueSyncTabsSafely(tabs);
+    res.status(201).json({ success: true, account });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la création du compte.');
+  }
+});
+
+apiRouter.patch('/accounts/:id', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, patchAccountBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const account = await updateAccount(
+      String(req.params.id),
+      { name: bodyData.name, locked: bodyData.locked },
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Comptes']);
+    res.json({ success: true, account });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la mise à jour du compte.');
+  }
+});
+
+apiRouter.post('/accounts/:id/close', async (req: Request, res: Response) => {
+  try {
+    const account = await closeAccount(
+      String(req.params.id),
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Comptes']);
+    res.json({ success: true, account });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la clôture du compte.');
+  }
+});
+
+apiRouter.post('/accounts/:id/reopen', async (req: Request, res: Response) => {
+  try {
+    const account = await reopenAccount(
+      String(req.params.id),
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Comptes']);
+    res.json({ success: true, account });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la réouverture du compte.');
+  }
+});
+
+apiRouter.get('/ledger/summary', async (_req: Request, res: Response) => {
+  try {
+    const [ledger, marketData, settings, syncState] = await Promise.all([
+      readLedger(ledgerApiTestDeps?.ledgerFilePath),
+      resolveLedgerMarketData(),
+      getAppSettings(),
+      readSyncState(
+        ledgerApiTestDeps?.syncStateFilePath ?? syncV450TestDeps?.syncStateFilePath
+      ),
+    ]);
+    const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+    res.json({
+      success: true,
+      dataSourceMode: settings.ledgerSourceMode,
+      ledger,
+      summary,
+      marketData,
+      syncState,
+      lastFrozenSnapshotDate: getLastFrozenSnapshotDate(ledger),
+    });
+  } catch (error: unknown) {
+    console.error('API GET /ledger/summary error:', error);
+    return handleLedgerError(res, error, 'Erreur lors du calcul du patrimoine unifié.');
+  }
+});
+
+apiRouter.post('/ledger/simulate', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, simulateLedgerBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath);
+    let candidateTx: LedgerTransaction | undefined;
+    if (bodyData.candidateTx) {
+      candidateTx = {
+        id: bodyData.candidateTx.id ?? 'sim_candidate',
+        accountId: bodyData.candidateTx.accountId,
+        universe: bodyData.candidateTx.universe,
+        date: bodyData.candidateTx.date,
+        createdAt: new Date().toISOString(),
+        opType: bodyData.candidateTx.opType,
+        ticker: bodyData.candidateTx.ticker?.toUpperCase(),
+        name: bodyData.candidateTx.name,
+        tickerYahoo: bodyData.candidateTx.tickerYahoo,
+        qty: bodyData.candidateTx.qty,
+        price: bodyData.candidateTx.price,
+        fee: bodyData.candidateTx.fee,
+        ratio: bodyData.candidateTx.ratio,
+        totalAmount: bodyData.candidateTx.totalAmount,
+        currency: (bodyData.candidateTx.currency || 'EUR').toUpperCase(),
+        fxRate: bodyData.candidateTx.fxRate,
+        note: bodyData.candidateTx.note,
+      };
+    }
+    const simulation = simulateTransactionMutation(ledger, {
+      mode: bodyData.mode,
+      targetTxId: bodyData.targetTxId,
+      candidateTx,
+    });
+    res.json({ success: true, simulation });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la simulation PRU/stock.');
+  }
+});
+
+apiRouter.get('/ledger/transactions', async (req: Request, res: Response) => {
+  try {
+    const accountId = String(req.query.accountId ?? '').trim();
+    const universe = String(req.query.universe ?? '').trim().toUpperCase();
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath);
+    const transactions = ledger.transactions
+      .filter((t) => {
+        if (accountId && t.accountId !== accountId) return false;
+        if (universe && t.universe !== universe) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+    res.json({
+      success: true,
+      transactions,
+      lastFrozenSnapshotDate: getLastFrozenSnapshotDate(ledger),
+    });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la lecture du journal.');
+  }
+});
+
+apiRouter.post('/ledger/transactions', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, createTransactionBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const result = await addTransaction(
+      {
+        id: bodyData.id,
+        accountId: bodyData.accountId,
+        universe: bodyData.universe,
+        date: bodyData.date,
+        opType: bodyData.opType,
+        ticker: bodyData.ticker,
+        name: bodyData.name,
+        tickerYahoo: bodyData.tickerYahoo,
+        qty: bodyData.qty,
+        price: bodyData.price,
+        fee: bodyData.fee,
+        ratio: bodyData.ratio,
+        totalAmount: bodyData.totalAmount,
+        currency: bodyData.currency,
+        fxRate: bodyData.fxRate,
+        note: bodyData.note,
+        interestReceived: bodyData.interestReceived,
+        capitalRepaid: bodyData.capitalRepaid,
+      },
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath);
+    const account = ledger.accounts.find((a) => a.id === result.transaction.accountId);
+    await queueSyncTabsSafely(
+      resolveTabsForTransaction(account, result.transaction.universe)
+    );
+    res.status(201).json({ success: true, ...result });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, "Erreur lors de l'enregistrement de l'opération.");
+  }
+});
+
+apiRouter.put('/ledger/transactions/:id', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, updateTransactionBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const result = await updateTransaction(
+      String(req.params.id),
+      bodyData,
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath);
+    const account = ledger.accounts.find((a) => a.id === result.transaction.accountId);
+    await queueSyncTabsSafely(
+      resolveTabsForTransaction(account, result.transaction.universe)
+    );
+    res.json({ success: true, ...result });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, "Erreur lors de la modification de l'opération.");
+  }
+});
+
+apiRouter.delete('/ledger/transactions/:id', async (req: Request, res: Response) => {
+  try {
+    const result = await deleteTransaction(
+      String(req.params.id),
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath);
+    const account = ledger.accounts.find((a) => a.id === result.transaction.accountId);
+    await queueSyncTabsSafely(
+      resolveTabsForTransaction(account, result.transaction.universe)
+    );
+    res.json({ success: true, ...result });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, "Erreur lors de la suppression de l'opération.");
+  }
+});
+
+apiRouter.put('/ledger/off-market/:accountId', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, offMarketBalanceBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const balance = await upsertOffMarketBalance(
+      String(req.params.accountId),
+      bodyData.balanceEur,
+      bodyData.updatedAt,
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Patrimoine', 'Comptes']);
+    res.json({ success: true, balance });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la mise à jour du solde hors-bourse.');
+  }
+});
+
+apiRouter.post('/ledger/crowdfunding', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, createCrowdfundingBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const project = await createCrowdfundingProject(
+      {
+        id: bodyData.id,
+        accountId: bodyData.accountId,
+        name: bodyData.name,
+        platform: bodyData.platform,
+        initialAmount: bodyData.initialAmount,
+        startDate: bodyData.startDate,
+        annualRate: bodyData.annualRate,
+        endDate: bodyData.endDate,
+        realizedInterest: bodyData.realizedInterest,
+        expectedInterest: bodyData.expectedInterest,
+        remainingCapital: bodyData.remainingCapital,
+      },
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Crowdfunding']);
+    res.status(201).json({ success: true, project });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la création du projet Crowdfunding.');
+  }
+});
+
+apiRouter.put('/ledger/crowdfunding/:id', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, updateCrowdfundingBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const project = await updateCrowdfundingProject(
+      String(req.params.id),
+      bodyData,
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Crowdfunding']);
+    res.json({ success: true, project });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la mise à jour du projet Crowdfunding.');
+  }
+});
+
+apiRouter.delete('/ledger/crowdfunding/:id', async (req: Request, res: Response) => {
+  try {
+    const project = await deleteCrowdfundingProject(
+      String(req.params.id),
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    await queueSyncTabsSafely(['Crowdfunding']);
+    res.json({ success: true, project });
+  } catch (error: unknown) {
+    return handleLedgerError(res, error, 'Erreur lors de la suppression du projet Crowdfunding.');
   }
 });
 

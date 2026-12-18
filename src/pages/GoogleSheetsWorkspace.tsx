@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGoogleAuth } from '../context/GoogleAuthContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -9,6 +10,16 @@ import { SkeletonBlock } from '../components/ui/Skeleton';
 
 const SettingsAlertsPanel = lazy(() => import('../components/SettingsAlertsPanel'));
 const ShadowCheckPanel = lazy(() => import('../components/ShadowCheckPanel'));
+const LiveSettingsV450Panels = lazy(() =>
+  import('../components/SettingsV450Panels').then((m) => ({
+    default: m.LiveSettingsV450Panels,
+  }))
+);
+const LiveUnifiedEntryPortal = lazy(() =>
+  import('../components/UnifiedEntryPortal').then((m) => ({
+    default: m.LiveUnifiedEntryPortal,
+  }))
+);
 import {
   listUserSpreadsheets,
   getSpreadsheetDetails,
@@ -46,6 +57,32 @@ import {
 } from 'lucide-react';
 
 export default function GoogleSheetsWorkspace() {
+  const location = useLocation();
+  const searchParams = new URLSearchParams(location.search);
+  const initialWorkspaceTab =
+    searchParams.get('tab') === 'portal'
+      ? 'portal'
+      : searchParams.get('tab') === 'drive'
+        ? 'drive'
+        : 'settings_v450';
+  const initialFocusSection =
+    searchParams.get('section') === 'sync'
+      ? ('sync' as const)
+      : searchParams.get('section') === 'migration'
+        ? ('migration' as const)
+        : ('accounts' as const);
+
+  const [workspaceTab, setWorkspaceTab] = useState<'settings_v450' | 'portal' | 'drive'>(
+    initialWorkspaceTab
+  );
+
+  useEffect(() => {
+    const sp = new URLSearchParams(location.search);
+    if (sp.get('tab') === 'portal') setWorkspaceTab('portal');
+    else if (sp.get('tab') === 'drive') setWorkspaceTab('drive');
+    else if (sp.get('tab') === 'settings') setWorkspaceTab('settings_v450');
+  }, [location.search]);
+
   const { user, accessToken, isAuthenticated, isLoading: authLoading } = useGoogleAuth();
   const totals = usePortfolioTotals();
 
@@ -287,6 +324,55 @@ export default function GoogleSheetsWorkspace() {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {/* Navigation v4.5.0 : Paramètres Comptes/Sync | Portail de Saisie | Workspace Drive */}
+      <div
+        role="tablist"
+        aria-label="Sections Paramètres et Saisie v4.5.0"
+        className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-zinc-900 border border-zinc-800"
+      >
+        {(
+          [
+            { id: 'settings_v450', label: 'Comptes, Bascule & Sync (v4.5.0)' },
+            { id: 'portal', label: 'Portail de Saisie Unifié' },
+            { id: 'drive', label: 'Workspace Google Sheets (Legacy)' },
+          ] as const
+        ).map((tab) => {
+          const active = workspaceTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setWorkspaceTab(tab.id)}
+              className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {workspaceTab === 'settings_v450' && (
+        <Suspense fallback={<SkeletonBlock className="h-96 w-full" />}>
+          <LiveSettingsV450Panels focusSection={initialFocusSection} />
+        </Suspense>
+      )}
+
+      {workspaceTab === 'portal' && (
+        <Suspense fallback={<SkeletonBlock className="h-96 w-full" />}>
+          <LiveUnifiedEntryPortal
+            onNavigateSettingsAccounts={() => setWorkspaceTab('settings_v450')}
+          />
+        </Suspense>
+      )}
+
+      {workspaceTab === 'drive' && (
+        <>
       {/* Top Banner */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-6 rounded-2xl bg-gradient-to-r from-emerald-950/40 via-zinc-900 to-zinc-900 border border-emerald-500/20">
         <div>
@@ -1070,6 +1156,8 @@ export default function GoogleSheetsWorkspace() {
               </div>
         </div>
       </NativeDialog>
+        </>
+      )}
     </div>
   );
 }

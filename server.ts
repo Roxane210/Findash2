@@ -3,7 +3,8 @@ import path from 'path';
 import dotenv from 'dotenv';
 import { apiRouter } from './server/apiRouter';
 import { compressionMiddleware } from './server/compressionMiddleware';
-import { getServiceAccountStatus } from './server/googleSheetsService';
+import { getServiceAccountStatus, verifyFinDashMasterEditorAccess } from './server/googleSheetsService';
+import { startupCatchupSync } from './server/sheetsBackupAdapter';
 import { isAppAuthEnabled } from './server/authService';
 import { isAgentApiEnabled } from './server/agentAuthMiddleware';
 import { startSnapshotCronScheduler, stopSnapshotCronScheduler } from './server/snapshotCronService';
@@ -97,6 +98,34 @@ const server = app.listen(Number(PORT), '0.0.0.0', () => {
   );
   startSnapshotCronScheduler();
   startMonthlyBriefingScheduler();
+
+  if (saStatus.isConfigured) {
+    void verifyFinDashMasterEditorAccess()
+      .then((check) => {
+        if (check.ok) {
+          console.log(
+            `[FinDash v${APP_VERSION}] FinDash_Master vérifié (${check.title ?? check.spreadsheetId}, ${check.existingTabs.length} onglets).`
+          );
+        } else {
+          console.warn(`[FinDash v${APP_VERSION}] Avertissement FinDash_Master : ${check.error}`);
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn('[FinDash] Erreur vérification FinDash_Master au démarrage:', err);
+      });
+  }
+
+  void startupCatchupSync()
+    .then((res) => {
+      if (res) {
+        console.log(
+          `[FinDash v${APP_VERSION}] Rattrapage sauvegarde Sheets au démarrage : ${res.flushedTabs.length} synchronisé(s), ${res.failedTabs.length} en échec.`
+        );
+      }
+    })
+    .catch((err: unknown) => {
+      console.warn('[FinDash] Erreur rattrapage startupCatchupSync:', err);
+    });
 });
 
 const shutdown = (signal: string) => {

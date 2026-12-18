@@ -1,11 +1,17 @@
 import React, { Suspense, lazy, useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { fetchMultipleSheetsData, fetchSheetData, parseNumericString } from '../services/googleSheets';
+import {
+  fetchMultipleSheetsData,
+  fetchSheetData,
+  parseNumericString,
+  apiFetch,
+} from '../services/googleSheets';
 import type { SheetRow } from '../services/financialParsers';
 import {
   computeHistoryContributionsSeries,
   extractEquityContributionCashflows,
+  type ContributionCashflow,
 } from '../services/historyContributions';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import {
@@ -125,12 +131,69 @@ interface ArchiveAssetRow {
   valeur: number;
 }
 
+interface HistoryLedgerSummaryPayload {
+  success: boolean;
+  dataSourceMode: 'sheets' | 'local_master';
+  marketData?: { fxRates?: Record<string, number> };
+  ledger: {
+    accounts: Array<{
+      id: string;
+      scope: 'household' | 'family_children';
+      type: string;
+      currency: string;
+    }>;
+    transactions: Array<{
+      id: string;
+      accountId: string;
+      universe: string;
+      date: string;
+      opType: string;
+      ticker?: string;
+      name?: string;
+      qty?: number;
+      price?: number;
+      totalAmount?: number;
+      currency: string;
+      fxRate?: number;
+    }>;
+    monthlySnapshots: Array<{
+      id: string;
+      date: string;
+      timestampStr?: string;
+      netWorthEur: number;
+      lines: Array<{
+        name: string;
+        valueEur: number;
+        isBlocked: boolean;
+        type: string;
+        accountId?: string;
+      }>;
+    }>;
+  };
+  summary: {
+    household: {
+      totalValueEur: number;
+    };
+  };
+}
+
+function formatIsoDateToFrTimestamp(isoDate: string): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoDate;
+  return `${m[3]}/${m[2]}/${m[1]} 23:59:00`;
+}
+
 export default function History() {
   const navigate = useNavigate();
   const { isPrivate } = usePrivacy();
   const { overviewTotal, patrimoineSnapshotItems, syncVersion } = usePortfolioTotals();
   const [rawData, setRawData] = useState<any[]>([]);
   const [archiveRaw, setArchiveRaw] = useState<any[]>([]);
+  const [localLedgerPayload, setLocalLedgerPayload] = useState<HistoryLedgerSummaryPayload | null>(
+    null
+  );
+  const [freezingSnapshot, setFreezingSnapshot] = useState(false);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -158,16 +221,82 @@ export default function History() {
     setError(null);
     setJournalsSyncVersion(null);
     try {
-      const [sheetData, tableauData] = await Promise.all([
-        fetchSheetData('Historique'),
-        fetchSheetData('Historique_Tableau').catch(() => []),
-      ]);
-      setRawData(sheetData);
-      setArchiveRaw(tableauData || []);
+      let localPayload: HistoryLedgerSummaryPayload | null = null;
+      try {
+        const res = await apiFetch('/api/ledger/summary');
+        if (res.ok) {
+          const json = (await res.json()) as HistoryLedgerSummaryPayload;
+          if (
+            json.success &&
+            (json.dataSourceMode === 'local_master' || json.ledger.monthlySnapshots.length > 0)
+          ) {
+            localPayload = json;
+          }
+        }
+      } catch {
+        // Fallback vers Google Sheets si endpoint indisponible
+      }
+
+      if (localPayload) {
+        setLocalLedgerPayload(localPayload);
+        const sortedSnaps = [...localPayload.ledger.monthlySnapshots].sort((a, b) =>
+          a.date.localeCompare(b.date)
+        );
+        const sheetData = sortedSnaps.map((snap) => ({
+          Date: snap.timestampStr || formatIsoDateToFrTimestamp(snap.date),
+          'Total Patrimoine': snap.netWorthEur,
+        }));
+        const tableauData: Array<Record<string, unknown>> = [];
+        for (const snap of sortedSnaps) {
+          const snapDateLabel = snap.timestampStr || formatIsoDateToFrTimestamp(snap.date);
+          for (const line of snap.lines ?? []) {
+            tableauData.push({
+              Date_Enregistrement: snapDateLabel,
+              Nom: line.name,
+              Type: line.type,
+              Bloqué: line.isBlocked ? 'TRUE' : 'FALSE',
+              Valeur: line.valueEur,
+            });
+          }
+        }
+        setRawData(sheetData);
+        setArchiveRaw(tableauData);
+      } else {
+        setLocalLedgerPayload(null);
+        const [sheetData, tableauData] = await Promise.all([
+          fetchSheetData('Historique'),
+          fetchSheetData('Historique_Tableau').catch(() => []),
+        ]);
+        setRawData(sheetData);
+        setArchiveRaw(tableauData || []);
+      }
     } catch (err: any) {
       setError(err.message || "Erreur lors du chargement de l'historique");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const isLocalLedgerActive = Boolean(localLedgerPayload);
+
+  const handleFreezeLocalSnapshot = async () => {
+    setFreezingSnapshot(true);
+    setSnapshotNotice(null);
+    try {
+      const res = await apiFetch('/api/sheets/snapshot-cron-run', { method: 'POST' });
+      const json = (await res.json()) as { success?: boolean; error?: string };
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      await loadData();
+      window.dispatchEvent(new CustomEvent('findash:ledger-updated'));
+      setSnapshotNotice('Arrêté enregistré dans monthlySnapshots local (et mis en file pour FinDash_Master).');
+    } catch (err: unknown) {
+      setSnapshotNotice(
+        err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de l’arrêté local.'
+      );
+    } finally {
+      setFreezingSnapshot(false);
     }
   };
 
@@ -176,6 +305,18 @@ export default function History() {
   }, [syncVersion]);
 
   useEffect(() => {
+    const onLedgerUpdated = () => {
+      void loadData();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
+  }, []);
+
+  useEffect(() => {
+    if (isLocalLedgerActive) {
+      setJournalsSyncVersion(syncVersion);
+      return;
+    }
     if (historyViewMode !== 'contributions' || journalsSyncVersion === syncVersion) {
       return;
     }
@@ -262,6 +403,50 @@ export default function History() {
   }, [rawData]);
 
   const { cashflowsCount, contributionsSummary } = useMemo(() => {
+    if (isLocalLedgerActive && localLedgerPayload) {
+      const householdStockAccounts = new Set(
+        localLedgerPayload.ledger.accounts
+          .filter((a) => a.scope === 'household' && a.type === 'STOCK_PORTFOLIO')
+          .map((a) => a.id)
+      );
+      const fxRates = localLedgerPayload.marketData?.fxRates ?? {};
+      const extracted: ContributionCashflow[] = [];
+
+      for (const tx of localLedgerPayload.ledger.transactions) {
+        if (tx.universe !== 'BOURSE' || !householdStockAccounts.has(tx.accountId)) continue;
+        if (tx.opType !== 'ACHAT' && tx.opType !== 'VENTE') continue;
+        const ts = new Date(`${tx.date}T12:00:00`).getTime();
+        if (!Number.isFinite(ts)) continue;
+        const rawOrigin =
+          typeof tx.totalAmount === 'number'
+            ? Math.abs(tx.totalAmount)
+            : Math.abs((tx.qty ?? 0) * (tx.price ?? 0));
+        if (rawOrigin <= 0.005) continue;
+        const cur = (tx.currency || 'EUR').toUpperCase();
+        const fx = tx.fxRate && tx.fxRate > 0 ? tx.fxRate : fxRates[cur] || 1;
+        const amountEur = cur === 'EUR' ? rawOrigin : rawOrigin / fx;
+        const source: ContributionCashflow['source'] =
+          tx.accountId === 'revolut'
+            ? 'Revolut_action_data'
+            : tx.accountId === 'pea_france'
+              ? 'PEA_France'
+              : tx.accountId === 'cto' || tx.accountId === 'pea_pme'
+                ? 'Actions_CTO_PEA_PME'
+                : 'Actions PEA';
+        extracted.push({
+          timestamp: ts,
+          amountEur: Math.round((tx.opType === 'VENTE' ? -amountEur : amountEur) * 100) / 100,
+          source,
+          label: tx.ticker || tx.name,
+        });
+      }
+      extracted.sort((a, b) => a.timestamp - b.timestamp);
+      return {
+        cashflowsCount: extracted.length,
+        contributionsSummary: computeHistoryContributionsSeries(historyPoints, extracted),
+      };
+    }
+
     const extracted = extractEquityContributionCashflows({
       actionsPeaRows: journalSheets['Actions PEA'],
       actionsCtoPeaPmeRows: journalSheets['Actions_CTO_PEA_PME'],
@@ -272,7 +457,7 @@ export default function History() {
       cashflowsCount: extracted.length,
       contributionsSummary: computeHistoryContributionsSeries(historyPoints, extracted),
     };
-  }, [historyPoints, journalSheets]);
+  }, [historyPoints, journalSheets, isLocalLedgerActive, localLedgerPayload]);
 
   // Filtered dataset according to time range
   const filteredPoints = useMemo(() => {
@@ -614,13 +799,26 @@ export default function History() {
           <span>Erreur de chargement de l'onglet Historique</span>
         </h3>
         <p className="text-sm text-red-300/80">{error || 'Aucune donnée historique trouvée.'}</p>
-        <button
-          onClick={loadData}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-red-900/40 hover:bg-red-900/60 text-red-200 transition-colors cursor-pointer"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Réessayer
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={loadData}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-red-900/40 hover:bg-red-900/60 text-red-200 transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Réessayer
+          </button>
+          {isLocalLedgerActive && (
+            <button
+              type="button"
+              disabled={freezingSnapshot}
+              onClick={() => void handleFreezeLocalSnapshot()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {freezingSnapshot ? 'Enregistrement…' : 'Créer le 1er arrêté local'}
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -673,12 +871,23 @@ export default function History() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={() => setIsSnapshotOpen(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap"
-            title="Enregistrer un arrêté daté du patrimoine dans Google Sheets"
+            disabled={freezingSnapshot}
+            onClick={() => {
+              if (isLocalLedgerActive) {
+                void handleFreezeLocalSnapshot();
+              } else {
+                setIsSnapshotOpen(true);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+            title={
+              isLocalLedgerActive
+                ? 'Enregistrer un arrêté daté dans monthlySnapshots local et FinDash_Master'
+                : 'Enregistrer un arrêté daté du patrimoine dans Google Sheets'
+            }
           >
             <Save className="w-3.5 h-3.5" />
-            <span>Figer le patrimoine</span>
+            <span>{freezingSnapshot ? 'Enregistrement…' : 'Figer le patrimoine'}</span>
           </button>
           <button
             onClick={() => setIsForecastOpen(true)}
@@ -704,6 +913,19 @@ export default function History() {
           </button>
         </div>
       </motion.div>
+
+      {snapshotNotice && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center justify-between gap-2">
+          <span>{snapshotNotice}</span>
+          <button
+            type="button"
+            onClick={() => setSnapshotNotice(null)}
+            className="underline text-[11px] cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
 
       {/* 2. Top Metric Cards (Performance Summary) */}
       <motion.div variants={itemVariants} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1577,7 +1799,11 @@ export default function History() {
       <SnapshotPatrimoineModal
         isOpen={isSnapshotOpen}
         onClose={() => setIsSnapshotOpen(false)}
-        netWorth={overviewTotal || stats.latest.value}
+        netWorth={
+          (isLocalLedgerActive && localLedgerPayload
+            ? localLedgerPayload.summary.household.totalValueEur
+            : overviewTotal) || stats.latest.value
+        }
         items={patrimoineSnapshotItems}
         onSaved={loadData}
       />

@@ -1,73 +1,90 @@
-# Contrat de Module EGM — `server/` (Backend Express & Services Serveur)
+# Contrat de Module EGM — `server/` (Backend Express & Services Serveur v4.5.0)
 
 ## 1. Rôle & Frontières du Module
 
-Le répertoire `server/` contient l'intégralité de la couche backend Node.js / Express de **FinDash**. Il agit comme :
-- **Passerelle sécurisée Google Sheets API v4** (authentification Compte de Service IAM JWT, relais OAuth 2.0 navigateur, repli CSV publié avec disjoncteur 10 min, cache mémoire 60 s, écriture *append-only* sur `Historique` et `Historique_Tableau`).
-- **Agrégateur de cotations de marché** (Yahoo Finance avec concurrence bornée par lots de 6 et CoinGecko, cache mémoire 60 s).
-- **Moteur d'analyse IA Gemini 24/7** (avec repli heuristique déterministe si `GEMINI_API_KEY` est absente ou si le quota est atteint).
-- **Système d'authentification et de protection** (sessions signées `HMAC-SHA256`, cookie `HttpOnly`, anti-force brute par IP, validation stricte des entrées par schémas **Zod**).
-- **Persistance serveur multi-appareils & évaluation d'alertes** (stockage JSON atomique des overrides fiscaux et des seuils d'alertes configurables via `/api/settings` et évaluation à la demande via `/api/alerts/evaluate`).
-- **API REST lecture seule pour Agent IA local NAS (`/api/agent/*`)** cloisonnée au réseau privé RFC1918 / Docker.
-- **Planificateur Cron (`Europe/Paris`) & Notifications Webhook** protégées contre les attaques SSRF.
+Le répertoire `server/` porte la couche backend Node.js / Express de **FinDash v4.5.0** autour d'une architecture **locale-first** :
+- **Source de vérité locale atomique** (`data/findash-ledger.json` via `ledgerStore.ts` + moteur pur `portfolioEngine.ts`) : comptes dynamiques, journaux Bourse/Cash/Crypto, projets Crowdfunding, soldes hors-bourse et arrêtés mensuels `monthlySnapshots`.
+- **Import initial réconcilié & Restauration** (`migrationService.ts` + `backupService.ts`) : import à blanc depuis `FinDash_Master`, réconciliation à 2 niveaux, archives permanentes `pre-migration-*` / `pre-restore-*` et sauvegardes quotidiennes 30 jours glissants.
+- **Adaptateur de sauvegarde Google Sheets à sens unique** (`sheetsBackupAdapter.ts` + `googleSheetsService.ts`) : réplication asynchrone regroupée persistée dans `data/findash-sync-state.json`, avec rattrapage automatique `startupCatchupSync()` au démarrage et écrasement de plage suivi du nettoyage des seules lignes excédentaires (jamais d'effacement préalable).
+- **Agrégateur de cotations de marché** (`marketService.ts`, `quotesCacheStore.ts`), **Conseiller IA Gemini** (`geminiService.ts`, `routes/geminiRoutes.ts`, `geminiConfigStore.ts`), **Authentification & Agent LAN** (`authService.ts`, `agentAuthMiddleware.ts`, `agentRouter.ts`), **Planificateurs Cron & Webhooks anti-SSRF** (`snapshotCronService.ts`, `monthlyBriefingService.ts`, `notificationService.ts`).
 
 ---
 
-## 2. Inventaire des Fichiers & Interfaces Publiques
+## 2. Prérequis Compte de Service & Verrouillage `FinDash_Master`
+
+1. **Cible strictement verrouillée** :
+   - La variable `GOOGLE_SHEET_ID` (ou `SPREADSHEET_ID`) **doit** correspondre à l'identifiant unique de **`FinDash_Master`** : `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU` (`FIN_DASH_MASTER_SPREADSHEET_ID`).
+   - Aucun fallback vers un classeur secondaire ou une URL CSV publiée tierce n'existe ; toute écriture vers un autre ID est refusée par `assertFinDashMasterTarget()`.
+2. **Droits du Compte de Service Google** :
+   - Configurer `GOOGLE_SERVICE_ACCOUNT_KEY` (ou `GOOGLE_SERVICE_ACCOUNT_CLIENT_EMAIL` + `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` / `GOOGLE_APPLICATION_CREDENTIALS`).
+   - Le Compte de Service doit disposer explicitement du rôle **Éditeur** sur `FinDash_Master` (scope OAuth `https://www.googleapis.com/auth/spreadsheets`).
+   - Au démarrage de `server.ts`, `verifyFinDashMasterEditorAccess()` contrôle l'accès et journalise l'état, puis `startupCatchupSync()` reprend automatiquement les éventuels onglets restés en file dans `data/findash-sync-state.json`.
+
+---
+
+## 3. Onglets autorisés et sauvegardés dans `FinDash_Master` (Annexe 2.4)
+
+Chaque onglet impacté est réécrit en sens unique par `updateRange` suivi de `clearTrailingRows` :
+
+| Onglet `FinDash_Master` | Plage & règles de formatage | Notes |
+| :--- | :--- | :--- |
+| `Actions PEA` | `A:K` (11 col.) | Format journal standard (`yyyy-mm-dd`, `Buy`/`Sell`/`Div`/`OST_GRATUIT`/`ROMPUS`/`SPLIT`...) |
+| `Actions_CTO_PEA_PME` | `A:K` (11 col.) | Regroupe `CTO` (`Ordinaire`) et `PEA-PME` (`PEA_PME`) |
+| `PEA_France` | `A:J` (10 col.) | Format 10 colonnes conservé |
+| `PEA_Cassio` / `PEA_Orphee` | `A:F` (6 col.) | Ordre **antéchronologique** (plus récent en ligne 2) |
+| `Revolut_action_data` | `A:I` (9 col.) | Devise d'origine (`USD`) + taux FX |
+| *Nouveau portefeuille `#4`* | `A:K` (11 col.) | 1 onglet créé et verrouillé par `sheetTabName` nettoyé/unique |
+| `Crypto` | `A:F` + cellule `H1` | Positions valorisées + taux `EUR/USD` en `H1` |
+| `Crowdfunding` | `A:I` (9 col.) | Projets actifs & `REPAID` (`0` sur encours restant) |
+| `Patrimoine` | **`G:J` uniquement** (4 col.) | **Ne touche jamais `A:F`** ; exclut les 14 libellés doublons |
+| `Cotations_GF` | `A:B` et `G:I` | Export brut des derniers cours FinDash (sans formule `GOOGLEFINANCE`) |
+| `Comptes` | `A:K` (11 col.) | Référentiel complet des comptes actifs et clos (`sheetTabName`, `cashBalance`) |
+| `Mouvements_Cash` | `A:G` (7 col.) | Journal complet des poches de cash (`SOLDE_INITIAL`, `APPORT`, `RETRAIT`, `AJUSTEMENT`) |
+| `Historique` / `Historique_Tableau` | Structure conservée | Alimentés en sens unique depuis `monthlySnapshots` (`snapshotCronService.ts`) |
+
+---
+
+## 4. Inventaire des Modules Clés
 
 | Fichier | Exports principaux | Responsabilité |
 | :--- | :--- | :--- |
-| `apiRouter.ts` | `apiRouter` | Routeur principal `/api/*` : santé, authentification, réglages multi-appareils (`GET /settings`, `PUT /settings`), briefing du 5 du mois (`/api/briefing/monthly`, `/refresh`, `/steps`), profils & modèles Gemini (`/api/gemini/*`), Conseiller d'Investissement IA (`POST /ai/investment-plan`, `POST /ai/investment-refine`), évaluation d'alertes (`GET /alerts/evaluate`), Google Sheets, marché, IA Gemini, Cron et Webhooks. |
-| `schemas.ts` | Schémas Zod & helper `parseRequestSchema` | Contrats de validation d'entrée (`req.body`, `req.query`, `req.params`) pour toutes les routes HTTP de `apiRouter.ts`, incluant `peaCashPocketsSchema`/`peaCashPocketsPatchSchema` (7 poches), `cashReconciliationStatePatchSchema`, `otherIncomeSourceSchema`, `independenceMilestoneSchema`, `retirementTimelinePreferencesSchema`, `savedRetirementScenarioSchema`, `monthlyBriefingStepsPatchSchema` et les schémas Conseiller & Gemini. |
-| `settingsStore.ts` | `getAppSettings`, `updateAppSettings`, `DEFAULT_APP_SETTINGS`, `AppSettingsData` | Stockage JSON atomique (écriture temporaire + renommage) dans `SETTINGS_FILE_PATH` (défaut `data/findash-settings.json`), validé par Zod au chargement, pour `fiscalOverrides`, `alertPreferences`, `peaCashPockets` (7 poches espèces), `advisorPreferences`, `otherIncomes`, `independenceMilestones`, `retirementPreferences`, `savedRetirementScenarios` et `cashReconciliationState`. |
-| `monthlyBriefingService.ts` | `startMonthlyBriefingScheduler`, `stopMonthlyBriefingScheduler`, `getOrCreateMonthlyBriefing`, `generateAndPersistMonthlyBriefing`, `updateMonthlyBriefingSteps`, `getParisCalendarParts`, `shouldAutoTriggerMonthlyBriefing` | Agent autonome planifié le **5 du mois à 08h00 (`Europe/Paris`)** avec rattrapage au démarrage : agrège les 7 poches cash, le marché/EUR-USD et le patrimoine serveur, génère les propositions mensuelles, notifie par webhook optionnel et persiste atomiquement `data/findash-monthly-briefing.json`. |
-| `geminiConfigStore.ts` | `getPublicGeminiConfig`, `getActiveGeminiRuntimeConfig`, `selectActiveGeminiProfile`, `createGeminiProfile`, `updateGeminiProfile`, `deleteGeminiProfile`, `maskApiKey`, `toPublicGeminiConfig` | Stockage JSON atomique isolé (`mode: 0o600`, `writeQueue`) dans `GEMINI_CONFIG_FILE_PATH` (défaut `data/findash-gemini-profiles.json`), validé par Zod, avec masquage systématique des clés API et profil virtuel `'default'` (`.env`). |
-| `authService.ts` | `requireAppAuth`, `verifyCredentials`, `createSessionToken`, `verifySessionToken`, `buildSessionCookie` | Authentification utilisateur par mot de passe (`APP_PASSWORD`), comparaison `timingSafeEqual`, cookie `HttpOnly` et limitation anti-force brute (5 essais / 15 min). |
-| `googleSheetsService.ts` | `getBackendSheetData`, `getBackendBatchSheetsData`, `appendBackendSheetRows`, `getServiceAccountStatus`, `clearSheetsCache` | Lecture unitaire et groupée (`values:batchGet`), écriture d'arrêtés patrimoniaux et cache mémoire 60 s avec timeout réseau `AbortSignal.timeout(10000)`. |
-| `marketService.ts` | `getStockQuotes`, `getCAC40Data`, `getCryptoMarketData`, `getBenchmarkSeries`, `getMarketSummary`, `clearMarketCache` | Cotations Euronext / US / Crypto, séries d'indices de référence et synthèse journalière multi-indices (`benchmarksDaily`: `CAC40`, `SP500`, `MSCI_WORLD`) avec concurrence Yahoo Finance bornée par lots de 6. |
-| `geminiService.ts` | `analyzePortfolio`, `askPortfolioQuestion`, `evaluateStockForRetirement`, `generateNetWorthForecast`, `generateInvestmentPlan`, `refineInvestmentPlan`, `generateDeterministicInvestmentPlan`, `refineDeterministicInvestmentPlan`, `resolveActiveGeminiRuntime`, `invalidateGeminiAnalysisCache`, `listAvailableGeminiModels` | Analyses patrimoniales structurées et Conseiller d'Investissement v4.0 via `@google/genai` résolues dynamiquement depuis le profil actif (`geminiConfigStore.ts` / `.env`), cache indexé par `profileId + modelName`, découverte de modèles (`ai.models.list()`), zéro bascule silencieuse entre clés sur quota/429, respect strict éligibilité PEA/PEA-PME & isolation PEA Enfants, et moteur déterministe de secours complet. |
-| `agentAuthMiddleware.ts` | `requireAgentAuth`, `isAgentApiEnabled`, `isStrictlyLocalNetworkRequest` | Garde-fou `GET`-only, clé `AGENT_API_KEY` (≥ 16 car.), filtrage IP LAN/Docker (anti-exposition Reverse Proxy public) et rate-limit (30 req/min). |
-| `agentRouter.ts` | `agentRouter` | Endpoints `/api/agent/schema`, `/api/agent/resume` (`/summary`), `/api/agent/positions`, `/api/agent/echeancier`. |
-| `agentPortfolioService.ts` | `getAgentResumePayload`, `getAgentPositionsPayload`, `getAgentEcheancierPayload`, `clearAgentPortfolioCache` | Calcul serveur autonome du patrimoine consolidé et mode anonymisé (`?anonymize=true`). |
-| `snapshotCronService.ts` | `startSnapshotCronScheduler`, `stopSnapshotCronScheduler`, `triggerAutoSnapshotNow`, `getSnapshotCronStatus` | Exécution planifiée (`SNAPSHOT_CRON_SCHEDULE` en fuseau `Europe/Paris`) avec déduplication journalière. |
-| `notificationService.ts` | `sendWebhookNotification`, `getWebhookStatus`, `validateWebhookUrl` | Envoi de notifications (Discord, Slack, Ntfy, Telegram, JSON) avec validation anti-SSRF et `AbortSignal.timeout(10000)`. |
+| `ledgerStore.ts` | `readLedger`, `replaceLedger`, `createAccount`, `updateAccount`, `closeAccount`, `reopenAccount`, `addTransaction`, `updateTransaction`, `deleteTransaction`, `upsertOffMarketBalance`, `createCrowdfundingProject`, `updateCrowdfundingProject`, `deleteCrowdfundingProject`, `appendMonthlySnapshot`, `migrateLegacyCashPocketsToLedger` | Persistance atomique `data/findash-ledger.json` sous verrou séquentiel en mémoire, validation Zod et chronologie stricte anti-stock négatif. |
+| `portfolioEngine.ts` | `computeUnifiedPatrimoineSummary`, `computeAccountValuation`, `replayBourseTicker`, `replayCryptoAsset`, `computeCashPocketOrigin`, `simulateTransactionMutation`, `canCloseAccount`, `sanitizeSheetTabName` | Moteur de calcul pur (ordre intrajournalier déterministe, PRU/CMP en devise d'origine, cash à 0 € de variation jour, Crowdfunding `REPAID` auto, exclusion foyer de `PEA Enfants`). |
+| `migrationService.ts` | `importSheetsToLedger`, `buildTwoLevelReconciliationReport`, `previewMigration`, `commitMigration`, `reimportFromSheets`, `PATRIMOINE_EXCLUDED_LABELS` | Import initial `FinDash_Master`, exclusion exacte des 14 doublons `Patrimoine`, réconciliation à 2 niveaux (0,01 + jeu de cours identique), bascule `local_master` et conservation de `peaCashPockets`. |
+| `sheetsBackupAdapter.ts` | `enqueueTabsForSync`, `flushPendingSync`, `startupCatchupSync`, `runFullBackupToSheets`, `getSheetsSyncObservabilityStatus`, `buildTabExportPayload` | File asynchrone regroupée (2,5 s) persistée dans `data/findash-sync-state.json`, journal des 20 dernières synchros, formatage Annexe 2.4 et écrasement de plage avant nettoyage du surplus. |
+| `backupService.ts` | `runDailyBackup`, `createPermanentLedgerArchive`, `listLedgerBackups`, `restoreLedgerFromBackup` | Archives quotidiennes 30 jours (`findash-ledger.json`, `findash-sync-state.json`, JSON/CSV sans secrets) et conservation permanente des `pre-migration-*` / `pre-restore-*` + 05 du mois. |
+| `snapshotCronService.ts` | `startSnapshotCronScheduler`, `triggerAutoSnapshotNow`, `generateLocalMonthlySnapshot`, `getSnapshotCronStatus` | Génère les arrêtés mensuels dans `monthlySnapshots` via `portfolioEngine.ts` en mode `local_master`, puis met `Historique` et `Historique_Tableau` en file de sauvegarde. |
+| `settingsStore.ts` | `getAppSettings`, `updateAppSettings`, `getEffectiveDataSourceMode` | Persistance atomique `data/findash-settings.json` (`ledgerSourceMode`, `peaCashPockets` archivé, préférences fiscales/alertes/retraite). |
+| `googleSheetsService.ts` | `assertFinDashMasterTarget`, `verifyFinDashMasterEditorAccess`, `listSpreadsheetTabNames`, `createSheetTab`, `updateRange`, `clearTrailingRows`, `getBackendSheetData`, `getBackendBatchSheetsData` | Passerelle Google Sheets API v4 verrouillée sur `FinDash_Master`. |
+| `apiRouter.ts` & `schemas.ts` | `apiRouter`, schémas Zod v4 | Routes REST `/api/*` validées par Zod v4 et protégées par `requireAppAuth` + garde anti-CSRF. |
 
 ---
 
-## 3. Contrats des Nouvelles Routes Réglages & Alertes
+## 5. Contrats des Routes REST v4.5.0 (`apiRouter.ts`)
 
-| Route HTTP | Méthode | Auth requise | Description |
-| :--- | :--- | :--- | :--- |
-| `/api/settings` | `GET` | `requireAppAuth` | Retourne l'objet `AppSettingsData` (`fiscalOverrides`, `alertPreferences`, `peaCashPockets`, `advisorPreferences`, `otherIncomes`, `independenceMilestones`, `retirementPreferences`, `savedRetirementScenarios`, `updatedAt`) depuis `settingsStore.ts` (rétrocompatible v3.x/v4.0). |
-| `/api/settings` | `PUT` | `requireAppAuth` | Valide le payload partiel/complet par schéma Zod (`updateSettingsBodySchema`), fusionne et persiste atomiquement les préférences via `updateAppSettings`, puis retourne l'état mis à jour. |
-| `/api/briefing/monthly` | `GET` | `requireAppAuth` | Retourne le briefing du mois en cours depuis `monthlyBriefingService.ts` (génère automatiquement si absent). |
-| `/api/briefing/monthly/refresh` | `POST` | `requireAppAuth` | Recalcule immédiatement le briefing mensuel (`manual_refresh`) sans perdre l'état déjà coché des étapes. |
-| `/api/briefing/monthly/steps` | `PATCH` | `requireAppAuth` | Met à jour les booléens des 3 étapes de la routine (`confirmCashDone`, `reviewPlanDone`, `freezeSnapshotDone`). |
-| `/api/ai/investment-plan` | `POST` | `requireAppAuth` | Valide `investmentPlanRequestSchema`, génère le plan d'allocation chiffré et sourcé (*Boursorama*, *Simply Wall St*, *Motley Fool*) via Gemini ou `generateDeterministicInvestmentPlan` sans clé/en cas de quota, puis retourne `{ success: true, plan }`. |
-| `/api/ai/investment-refine` | `POST` | `requireAppAuth` | Valide `investmentRefineRequestSchema`, affine conversationnellement un plan existant en conservant les plafonds budgétaires Foyer/Enfants et l'éligibilité PEA/PEA-PME, puis retourne `{ success: true, plan }`. |
-| `/api/alerts/evaluate` | `GET` | `requireAppAuth` | Évalue les alertes actives selon `alertPreferences` (proximité des 5 ans PEA, échéances crowdfunding en retard, seuils de baisse journalière) et peut déclencher une notification webhook si configuré. |
-| `/api/gemini/config` | `GET` | `requireAppAuth` | Retourne `{ success: true, config }` avec tous les profils (clés toujours masquées) et le profil virtuel `'default'`. |
-| `/api/gemini/active` | `PUT` | `requireAppAuth` | Active un `profileId` (`'default'` ou personnalisé) et optionnellement son modèle, puis invalide le cache d'analyse Gemini. |
-| `/api/gemini/profiles` | `POST` | `requireAppAuth` | Crée un profil nommé `{ name, apiKey, model, activate }` (clé jamais journalisée ni renvoyée en clair). |
-| `/api/gemini/profiles/:id` | `PATCH` | `requireAppAuth` | Met à jour `name`, `model` et/ou `apiKey` (sans `apiKey`, la clé existante est conservée ; sur `'default'`, seul `defaultModel` change). |
-| `/api/gemini/profiles/:id` | `DELETE` | `requireAppAuth` | Supprime un profil personnalisé (interdit sur `'default'` en HTTP 400) et rebascule sur `'default'` si le profil actif est supprimé. |
-| `/api/gemini/models` | `POST` | `requireAppAuth` | Liste les modèles Gemini compatibles `generateContent` via Google AI pour un `profileId` ou une `apiKey` saisie, avec repli local sûr. |
-
----
-
-## 4. Invariants & Garanties de Sécurité
-
-1. **Zéro clé secrète codée en dur et zéro fuite HTTP/logs** : `googleSheetsService.ts`, `authService.ts` et `agentAuthMiddleware.ts` lisent les secrets depuis `process.env`. Les clés Gemini enregistrées via l'UI sont isolées dans `geminiConfigStore.ts` (`data/findash-gemini-profiles.json`, `mode: 0o600`, hors `/api/settings`), jamais renvoyées en clair après enregistrement (`toPublicGeminiConfig`) et jamais journalisées.
-2. **Zéro bascule silencieuse entre clés Gemini** : En cas d'erreur `429` / `RESOURCE_EXHAUSTED` ou de clé invalide sur le profil actif, `geminiService.ts` ne bascule jamais vers une autre clé enregistrée et identifie explicitement le profil actif concerné.
-2. **Validation Zod systématique** : Toute entrée malformée sur `apiRouter.ts` (y compris `PUT /api/settings`) est rejetée avec un statut `HTTP 400` avant d'atteindre les services métiers.
-3. **Persistance JSON atomique hors Git** : `settingsStore.ts` écrit toujours via fichier temporaire puis renommage (`rename`), en créant le répertoire parent si nécessaire, et stocke par défaut dans `data/findash-settings.json` (exclu par `.gitignore`).
-4. **Timeouts réseau obligatoires** : Tous les appels `fetch` sortants vers Google Sheets et les Webhooks utilisent `AbortSignal.timeout(10000)` (et `timeout: 8000` sur `https.get` dans `marketService.ts`).
-5. **Anti-SSRF sur Webhooks** : `notificationService.ts` refuse les schémas autres que `http:` / `https:` ainsi que les adresses loopback (`127.0.0.0/8`, `localhost`, `::1`), link-local / metadata cloud (`169.254.0.0/16`) et `0.0.0.0`.
-6. **Écriture Google Sheets restreinte** : `appendBackendSheetRows` n'autorise par typage et par contrat que les onglets `'Historique'` et `'Historique_Tableau'`.
+| Route HTTP | Méthode | Réponse / Rôle |
+| :--- | :--- | :--- |
+| `/api/accounts` | `GET` | Liste des comptes (`?includeClosed=true\|false`) avec valorisation calculée et `lastFrozenSnapshotDate`. |
+| `/api/accounts` | `POST` | Crée un compte, génère et verrouille son `sheetTabName`, met `Comptes` (+ onglet portefeuille ou `Patrimoine`) en file. |
+| `/api/accounts/:id` | `PATCH` | Édition limitée à `name` et `locked` (jamais `sheetTabName`). |
+| `/api/accounts/:id/close` | `POST` | Clôture logique (`409 Conflict` si titres ou solde ≠ `0`). |
+| `/api/accounts/:id/reopen` | `POST` | Réouverture d'un compte clos. |
+| `/api/ledger/summary` | `GET` | État unifié complet (`dataSourceMode`, `ledger`, `summary`, `marketData`, `syncState`, `lastFrozenSnapshotDate`). |
+| `/api/ledger/simulate` | `POST` | Simulation PRU / stock / encours / contrôle anti-stock négatif sans écriture disque. |
+| `/api/ledger/transactions` | `GET` / `POST` | Consultation et création d'opérations Bourse, Cash ou Crypto. |
+| `/api/ledger/transactions/:id` | `PUT` / `DELETE` | Édition / suppression avec contrôle chronologique et indicateur `warningBeforeFrozenSnapshot`. |
+| `/api/ledger/off-market/:accountId` | `PUT` | Mise à jour du solde Hors-Bourse & AV (`balanceEur`, `updatedAt`). |
+| `/api/ledger/crowdfunding` & `/:id` | `POST` / `PUT` / `DELETE` | Gestion des projets Crowdfunding (passage auto en `REPAID` si encours = `0 €`). |
+| `/api/migration/preview` | `POST` | Crée `pre-migration-*.json`, importe `FinDash_Master` à blanc et produit le rapport à 2 niveaux. |
+| `/api/migration/commit` | `POST` | Bascule en `local_master` (`409` si écart Niveau 1 > `0,01` non confirmé). |
+| `/api/backups` & `/api/backups/restore` | `GET` / `POST` | Liste les sauvegardes locales et restaure (ou réimporte `FinDash_Master`) après archive `pre-restore-*.json`. |
+| `/api/sync/status` | `GET` | État courant (`SYNCED` / `SYNCING` / `ERROR`), file en attente et 20 dernières synchronisations. |
+| `/api/sync/retry` | `POST` | Relance immédiate des onglets en attente vers `FinDash_Master`. |
+| `/api/sync/full-backup` | `POST` | Sauvegarde complète étalée avec retry de tous les onglets vers `FinDash_Master`. |
 
 ---
 
-## 5. Commandes de Vérification
+## 6. Commandes de Vérification
 
 ```bash
 npm run lint

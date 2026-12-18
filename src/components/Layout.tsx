@@ -19,7 +19,17 @@ import {
   HeartHandshake,
   Lock,
   Compass,
+  PlusCircle,
+  SlidersHorizontal,
+  Landmark,
+  CheckCircle2,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
+import {
+  type MockAccount,
+  type MockSyncStatus,
+} from '../services/v450LedgerTypes';
 import MarketTicker from './MarketTicker';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { CommandPalette } from './CommandPalette';
@@ -46,7 +56,7 @@ import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { useAppAuth } from '../context/AppAuthContext';
 import { useGoogleAuth } from '../context/GoogleAuthContext';
-import { checkServiceAccountStatus } from '../services/googleSheets';
+import { checkServiceAccountStatus, apiFetch } from '../services/googleSheets';
 
 interface SidebarNavItem {
   name: string;
@@ -57,8 +67,96 @@ interface SidebarNavItem {
   note?: string;
 }
 
+interface LiveLayoutLedgerState {
+  dataSourceMode: 'sheets' | 'local_master';
+  ledger: {
+    accounts: Array<{
+      id: string;
+      name: string;
+      type: MockAccount['type'];
+      scope: MockAccount['scope'];
+      locked: boolean;
+      currency: string;
+      status: 'active' | 'closed';
+      sheetTabName: string;
+    }>;
+  };
+  summary: {
+    accountsById: Record<
+      string,
+      {
+        totalValueEur: number;
+        dailyChangeEur: number;
+        dailyChangePct: number | null;
+        hasStaleQuote: boolean;
+      }
+    >;
+    household: {
+      totalValueEur: number;
+      equitiesTotalEur: number;
+      dailyChangeEur: number;
+      dailyChangePct: number | null;
+    };
+    familyChildren: {
+      totalValueEur: number;
+      dailyChangeEur: number;
+      dailyChangePct: number | null;
+      accounts: Array<{ hasStaleQuote: boolean }>;
+    };
+  };
+  syncState: {
+    status: MockSyncStatus;
+    pendingCount: number;
+    lastSuccessAt: string | null;
+    lastError: string | null;
+  };
+}
+
+function resolveLiveAccountPath(acc: { id: string; type: MockAccount['type'] }): string {
+  switch (acc.id) {
+    case 'pea_principal':
+      return '/pea';
+    case 'pea_france':
+      return '/pea-france';
+    case 'pea_pme':
+      return '/pea-pme';
+    case 'cto':
+      return '/cto';
+    case 'revolut':
+      return '/revolut';
+    case 'crypto_main':
+      return '/crypto';
+    case 'crowdfunding_main':
+      return '/crowdfunding';
+    case 'pea_cassio':
+    case 'pea_orphee':
+      return '/pea-enfants';
+    default:
+      if (acc.type === 'CRYPTO') return '/crypto';
+      if (acc.type === 'CROWDFUNDING') return '/crowdfunding';
+      if (acc.type === 'STOCK_PORTFOLIO') return `/portfolio/${encodeURIComponent(acc.id)}`;
+      if (acc.type === 'SAVINGS' || acc.type === 'LIFE_INSURANCE' || acc.type === 'OTHER') {
+        return `/portal?tab=HORS_BOURSE&accountId=${encodeURIComponent(acc.id)}`;
+      }
+      return '/sheets?section=accounts';
+  }
+}
+
+function formatSyncTimeHHMM(isoStr: string | null): string | null {
+  if (!isoStr) return null;
+  const parsed = new Date(isoStr);
+  if (Number.isNaN(parsed.getTime())) {
+    return isoStr.length >= 16 ? isoStr.slice(11, 16) : null;
+  }
+  return new Intl.DateTimeFormat('fr-FR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(parsed);
+}
+
 const ROUTE_TITLES: Record<string, string> = {
   '/': "Vue d'ensemble",
+  '/portal': 'Portail de Saisie Unifié',
   '/trajectoire': 'Trajectoire & Retraite',
   '/actions-globales': 'Actions & ETF',
   '/echeancier': 'Échéancier & Radar',
@@ -76,8 +174,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/crypto': 'Cryptomonnaies',
   '/crowdfunding': 'Crowdfunding Immobilier',
   '/pea-enfants': 'PEA Enfants — Cassio & Orphée',
-  '/sheets': 'Sources Google Sheets',
-  '/google-sheets': 'Sources Google Sheets',
+  '/sheets': 'Paramètres & Sources Sheets',
+  '/google-sheets': 'Paramètres & Sources Sheets',
   '/ai-analysis': 'Analyse IA Patrimoniale',
 };
 
@@ -85,9 +183,10 @@ function resolvePageTitle(pathname: string): string {
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '').toLowerCase() : '/';
   const exact = ROUTE_TITLES[normalized];
   if (exact) return exact;
+  if (normalized.startsWith('/portfolio/')) return 'Portefeuille Boursier';
   if (normalized.startsWith('/revolut')) return 'Revolut Actions';
   if (normalized.startsWith('/dividendes')) return 'Dividendes & Rente Passive';
-  if (normalized.startsWith('/sheets')) return 'Sources Google Sheets';
+  if (normalized.startsWith('/sheets')) return 'Paramètres & Sources Sheets';
   return 'Tableau de bord patrimonial';
 }
 
@@ -108,6 +207,9 @@ export default function Layout() {
   const [isLoadingGeminiConfig, setIsLoadingGeminiConfig] = useState<boolean>(false);
   const [geminiConfigError, setGeminiConfigError] = useState<string | null>(null);
   const [isGeminiSubmitting, setIsGeminiSubmitting] = useState<boolean>(false);
+
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const loadGeminiConfig = useCallback(async () => {
     setIsLoadingGeminiConfig(true);
@@ -134,23 +236,60 @@ export default function Layout() {
     : 'Gemini';
   const activeGeminiHasKey = activeGeminiProfile ? activeGeminiProfile.hasKey : false;
   const [saConfigured, setSaConfigured] = useState<boolean | null>(null);
+  const [liveLedger, setLiveLedger] = useState<LiveLayoutLedgerState | null>(null);
   const { isPrivate, taxMode, setTaxMode } = usePrivacy();
   const totals = usePortfolioTotals();
   const { authEnabled, logout, openPreviewLock } = useAppAuth();
   const { isAuthenticated: isGoogleConnected, signIn: googleSignIn, isLoading: isGoogleLoading } = useGoogleAuth();
-  const location = useLocation();
-  const navigate = useNavigate();
   const sidebarRef = useRef<HTMLElement>(null);
   const closeSidebarButtonRef = useRef<HTMLButtonElement>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const mainAreaRef = useRef<HTMLDivElement>(null);
   const bottomNavRef = useRef<HTMLElement>(null);
 
+  const loadLiveLedger = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/ledger/summary');
+      if (!res.ok) return;
+      const json = (await res.json()) as { success?: boolean } & LiveLayoutLedgerState;
+      if (json.success && json.ledger && json.summary) {
+        setLiveLedger({
+          dataSourceMode: json.dataSourceMode,
+          ledger: json.ledger,
+          summary: json.summary,
+          syncState: json.syncState,
+        });
+      }
+    } catch {
+      // Fallback silencieux sur PortfolioTotalsContext si indisponible
+    }
+  }, []);
+
   useEffect(() => {
     checkServiceAccountStatus()
       .then((s) => setSaConfigured(Boolean(s.isConfigured)))
       .catch(() => setSaConfigured(false));
   }, []);
+
+  useEffect(() => {
+    void loadLiveLedger();
+    const timer = window.setInterval(() => {
+      void loadLiveLedger();
+    }, 60_000);
+    const onLedgerUpdated = () => {
+      void loadLiveLedger();
+    };
+    const onFocus = () => {
+      void loadLiveLedger();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loadLiveLedger]);
 
   useEffect(() => {
     void loadGeminiConfig();
@@ -295,8 +434,35 @@ export default function Layout() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  const isLiveLedgerActive = Boolean(
+    liveLedger &&
+      (liveLedger.dataSourceMode === 'local_master' || liveLedger.ledger.accounts.length > 0)
+  );
+
+  const liveHouseholdTotalEur = isLiveLedgerActive
+    ? liveLedger!.summary.household.totalValueEur
+    : taxMode === 'net' && totals.netOverviewTotal > 0
+      ? totals.netOverviewTotal
+      : totals.overviewTotal;
+
   const displayedOverviewTotal =
-    taxMode === 'net' && totals.netOverviewTotal > 0 ? totals.netOverviewTotal : totals.overviewTotal;
+    isLiveLedgerActive && taxMode === 'net' && totals.overviewTotal > 0 && totals.netOverviewTotal > 0
+      ? Math.max(0, liveHouseholdTotalEur - Math.max(0, totals.overviewTotal - totals.netOverviewTotal))
+      : liveHouseholdTotalEur;
+
+  const liveHouseholdAccounts = React.useMemo(() => {
+    if (!isLiveLedgerActive || !liveLedger) return [];
+    const rank = (type: MockAccount['type']) => {
+      if (type === 'STOCK_PORTFOLIO') return 0;
+      if (type === 'CRYPTO') return 1;
+      if (type === 'CROWDFUNDING') return 2;
+      return 3;
+    };
+    return liveLedger.ledger.accounts
+      .filter((a) => a.scope === 'household' && a.status === 'active')
+      .slice()
+      .sort((a, b) => rank(a.type) - rank(b.type));
+  }, [isLiveLedgerActive, liveLedger]);
 
   const navSections: Array<{ title: string; items: SidebarNavItem[] }> = [
     {
@@ -390,12 +556,12 @@ export default function Layout() {
         />
       )}
 
-      {/* Sidebar (264px on desktop, slide-over drawer on mobile) */}
+      {/* Sidebar (276px pour zéro troncature sur écran 15 pouces) */}
       <aside
         ref={sidebarRef}
         id="navigation-sidebar"
         aria-label="Menu latéral des enveloppes"
-        className={`fixed inset-y-0 left-0 z-50 w-[264px] bg-zinc-950 border-r border-zinc-800/80 transform transition-transform duration-200 ease-out md:translate-x-0 md:static md:flex-shrink-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-[276px] bg-zinc-950 border-r border-zinc-800/80 transform transition-transform duration-200 ease-out md:translate-x-0 md:static md:flex-shrink-0 ${
           isSidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -453,50 +619,410 @@ export default function Layout() {
             </div>
           )}
 
-          {/* 3-Section Navigation */}
-          <nav className="flex-1 px-3 py-3 space-y-5 overflow-y-auto scrollbar-none">
-            {navSections.map((section) => (
-              <div key={section.title} className="space-y-0.5">
-                <div className="px-3 pb-1 text-[11px] font-medium text-zinc-500">
-                  {section.title}
+          {/* Navigation unifiée v4.5.0 */}
+          <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto custom-scrollbar">
+              {/* Synthèse */}
+              <div className="space-y-1">
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                  Synthèse &amp; Saisie
                 </div>
-                {section.items.map((item) => (
-                  <NavLink
-                    key={item.path}
-                    to={item.path}
-                    end={item.path === '/'}
-                    onClick={() => setIsSidebarOpen(false)}
-                    className={({ isActive }) =>
-                      `flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors duration-150 ${
-                        isActive
-                          ? 'bg-zinc-900 text-emerald-400 border border-zinc-800'
-                          : 'text-zinc-400 hover:bg-zinc-900/60 hover:text-zinc-100 border border-transparent'
-                      }`
-                    }
-                  >
-                    <div className="flex items-center min-w-0 pr-2">
-                      <item.icon className="w-4 h-4 mr-2.5 shrink-0 opacity-85" />
-                      <span className="truncate whitespace-nowrap">{item.name}</span>
-                    </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[11px]">
-                      {item.alertCount !== undefined && item.alertCount > 0 ? (
-                        <span className="text-rose-400 font-semibold">
-                          {item.alertCount} retard{item.alertCount > 1 ? 's' : ''}
-                        </span>
-                      ) : item.amount !== undefined && item.amount > 0 ? (
-                        <span className={isPrivate ? 'text-amber-400/90' : 'text-zinc-400'}>
-                          {formatEURGlobal(item.amount, { compact: true, decimals: 0 })}
-                        </span>
-                      ) : item.note ? (
-                        <span className="text-[10px] font-sans text-zinc-500">{item.note}</span>
-                      ) : null}
+                <NavLink
+                  to="/portal"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors ${
+                      isActive
+                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                        : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                    }`
+                  }
+                >
+                  <PlusCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Portail de Saisie</span>
+                </NavLink>
+
+                {/* Vue d'ensemble */}
+                <NavLink
+                  to="/"
+                  end
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `block px-3 py-2 rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 text-zinc-100 border-emerald-500/40'
+                        : 'border-transparent text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100'
+                    }`
+                  }
+                >
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <LayoutDashboard className="w-3.5 h-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                    <span>Vue d&apos;ensemble</span>
+                  </div>
+                  {(isLiveLedgerActive || displayedOverviewTotal > 0) && (
+                    <div className="pl-5.5 font-mono tabular-nums text-[13px] font-semibold text-zinc-100 mt-0.5">
+                      {formatEURGlobal(displayedOverviewTotal, { decimals: 2 })}
                     </div>
-                  </NavLink>
-                ))}
+                  )}
+                  {isLiveLedgerActive && liveLedger && (
+                    <div
+                      className={`pl-5.5 font-mono tabular-nums text-[11px] mt-0.5 ${
+                        liveLedger.summary.household.dailyChangePct === null
+                          ? 'text-zinc-400'
+                          : liveLedger.summary.household.dailyChangeEur > 0
+                            ? 'text-emerald-400'
+                            : liveLedger.summary.household.dailyChangeEur < 0
+                              ? 'text-rose-400'
+                              : 'text-zinc-400'
+                      }`}
+                    >
+                      {liveLedger.summary.household.dailyChangePct !== null
+                        ? `${formatEURGlobal(liveLedger.summary.household.dailyChangeEur, { showSign: true })} (${liveLedger.summary.household.dailyChangePct >= 0 ? '+' : ''}${liveLedger.summary.household.dailyChangePct.toFixed(2)} %)`
+                        : '—'}
+                    </div>
+                  )}
+                </NavLink>
+
+                <NavLink
+                  to="/trajectoire"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 text-emerald-400 border-zinc-800'
+                        : 'text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100 border-transparent'
+                    }`
+                  }
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                  <span>Trajectoire &amp; Retraite</span>
+                </NavLink>
+
+                <NavLink
+                  to="/actions-globales"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `block px-3 py-2 rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 text-zinc-100 border-emerald-500/40'
+                        : 'text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100 border-transparent'
+                    }`
+                  }
+                >
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <Layers className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                    <span>Actions &amp; ETF</span>
+                  </div>
+                  {(isLiveLedgerActive ||
+                    totals.consolidatedEquitiesHousehold > 0 ||
+                    totals.consolidatedEquitiesPersonal > 0) && (
+                    <div className="pl-5.5 font-mono tabular-nums text-[12px] font-semibold text-zinc-200 mt-0.5">
+                      {formatEURGlobal(
+                        isLiveLedgerActive && liveLedger
+                          ? liveLedger.summary.household.equitiesTotalEur
+                          : totals.consolidatedEquitiesHousehold ||
+                              totals.consolidatedEquitiesPersonal,
+                        { decimals: 2 }
+                      )}
+                    </div>
+                  )}
+                </NavLink>
+
+                <NavLink
+                  to="/echeancier"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 text-emerald-400 border-zinc-800'
+                        : 'text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100 border-transparent'
+                    }`
+                  }
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                    <span>Échéancier &amp; Radar</span>
+                  </span>
+                  {totals.crowdfundingOverdueCount > 0 && (
+                    <span className="text-[11px] font-mono font-semibold text-rose-400 shrink-0">
+                      {totals.crowdfundingOverdueCount} retard
+                      {totals.crowdfundingOverdueCount > 1 ? 's' : ''}
+                    </span>
+                  )}
+                </NavLink>
+
+                <NavLink
+                  to="/history"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 text-emerald-400 border-zinc-800'
+                        : 'text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100 border-transparent'
+                    }`
+                  }
+                >
+                  <HistoryIcon className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                  <span>Historique</span>
+                </NavLink>
               </div>
-            ))}
-          </nav>
+
+              {/* Enveloppes Foyer */}
+              <div className="space-y-1">
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                  Enveloppes Foyer
+                </div>
+
+                {isLiveLedgerActive && liveLedger ? (
+                  liveHouseholdAccounts.map((acc) => {
+                    const val = liveLedger.summary.accountsById[acc.id];
+                    const amountEur = val?.totalValueEur ?? 0;
+                    const isQuoted = acc.type === 'STOCK_PORTFOLIO' || acc.type === 'CRYPTO';
+                    const hasStaleOrNoPct =
+                      !val || val.hasStaleQuote || val.dailyChangePct === null;
+                    const dailyEur = val?.dailyChangeEur ?? 0;
+                    const dailyPct = val?.dailyChangePct ?? null;
+
+                    const Icon =
+                      acc.type === 'CRYPTO'
+                        ? Bitcoin
+                        : acc.type === 'CROWDFUNDING'
+                          ? Building2
+                          : acc.type === 'SAVINGS' ||
+                              acc.type === 'LIFE_INSURANCE' ||
+                              acc.type === 'OTHER'
+                            ? Landmark
+                            : acc.id === 'pea_france'
+                              ? HeartHandshake
+                              : LineChart;
+
+                    return (
+                      <NavLink
+                        key={acc.id}
+                        to={resolveLiveAccountPath(acc)}
+                        onClick={() => setIsSidebarOpen(false)}
+                        className={({ isActive }) =>
+                          `block w-full text-left px-3 py-2 rounded-lg border transition-colors ${
+                            isActive
+                              ? 'bg-zinc-900 border-emerald-500/40 text-zinc-100'
+                              : 'border-transparent hover:bg-zinc-900/60 text-zinc-300'
+                          }`
+                        }
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-2 text-xs font-medium min-w-0">
+                            <Icon className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                            <span className="truncate">{acc.name}</span>
+                          </span>
+                          {acc.currency !== 'EUR' && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-zinc-800 text-amber-300 shrink-0">
+                              {acc.currency}
+                            </span>
+                          )}
+                        </div>
+                        <div className="pl-5.5 font-mono tabular-nums text-[13px] font-semibold text-zinc-100 mt-0.5">
+                          {formatEURGlobal(amountEur, { decimals: 2 })}
+                        </div>
+                        {isQuoted && (
+                          <div
+                            className={`pl-5.5 font-mono tabular-nums text-[11px] mt-0.5 ${
+                              hasStaleOrNoPct
+                                ? 'text-zinc-400'
+                                : dailyEur > 0
+                                  ? 'text-emerald-400'
+                                  : dailyEur < 0
+                                    ? 'text-rose-400'
+                                    : 'text-zinc-400'
+                            }`}
+                          >
+                            {hasStaleOrNoPct
+                              ? '—'
+                              : `${formatEURGlobal(dailyEur, { showSign: true })} (${dailyPct! >= 0 ? '+' : ''}${dailyPct!.toFixed(2)} %)`}
+                          </div>
+                        )}
+                      </NavLink>
+                    );
+                  })
+                ) : (
+                  navSections[1].items
+                    .filter((item) => item.path !== '/dividendes')
+                    .map((item) => (
+                      <NavLink
+                        key={item.path}
+                        to={item.path}
+                        onClick={() => setIsSidebarOpen(false)}
+                        className={({ isActive }) =>
+                          `block px-3 py-2 rounded-lg border transition-colors ${
+                            isActive
+                              ? 'bg-zinc-900 text-zinc-100 border-emerald-500/40'
+                              : 'border-transparent text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100'
+                          }`
+                        }
+                      >
+                        <div className="flex items-center gap-2 text-xs font-medium">
+                          <item.icon className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                          <span className="truncate">{item.name}</span>
+                        </div>
+                        {item.amount !== undefined && item.amount > 0 && (
+                          <div className="pl-5.5 font-mono tabular-nums text-[13px] font-semibold text-zinc-100 mt-0.5">
+                            {formatEURGlobal(item.amount, { decimals: 2 })}
+                          </div>
+                        )}
+                      </NavLink>
+                    ))
+                )}
+
+                {/* Ligne non cotée Dividendes (zéro variation quotidienne) */}
+                <NavLink
+                  to="/dividendes"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `block px-3 py-2 rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 border-emerald-500/40 text-zinc-100'
+                        : 'border-transparent hover:bg-zinc-900/60 text-zinc-300'
+                    }`
+                  }
+                >
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <HandCoins className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                    <span>Dividendes</span>
+                  </div>
+                  {totals.currentYearDividends > 0 && (
+                    <div className="pl-5.5 font-mono tabular-nums text-[13px] font-semibold text-zinc-100 mt-0.5">
+                      {formatEURGlobal(totals.currentYearDividends, { decimals: 2 })}
+                    </div>
+                  )}
+                </NavLink>
+              </div>
+
+              {/* Suivi Familial & Outils */}
+              <div className="space-y-1">
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                  Suivi Familial &amp; Outils
+                </div>
+
+                <NavLink
+                  to="/pea-enfants"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `block px-3 py-2 rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 border-emerald-500/40 text-zinc-100'
+                        : 'border-transparent hover:bg-zinc-900/60 text-zinc-300'
+                    }`
+                  }
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-medium">
+                      <Users className="w-3.5 h-3.5 shrink-0 text-blue-400" aria-hidden="true" />
+                      <span>PEA Enfants</span>
+                    </span>
+                    <span className="text-[10px] text-zinc-400">Hors patr.</span>
+                  </div>
+                  {(isLiveLedgerActive || totals.childrenCombinedTotal > 0) && (
+                    <div className="pl-5.5 font-mono tabular-nums text-[13px] font-semibold text-zinc-100 mt-0.5">
+                      {formatEURGlobal(
+                        isLiveLedgerActive && liveLedger
+                          ? liveLedger.summary.familyChildren.totalValueEur
+                          : totals.childrenCombinedTotal,
+                        { decimals: 2 }
+                      )}
+                    </div>
+                  )}
+                  {isLiveLedgerActive && liveLedger && (
+                    <div
+                      className={`pl-5.5 font-mono tabular-nums text-[11px] mt-0.5 ${
+                        liveLedger.summary.familyChildren.dailyChangePct === null ||
+                        liveLedger.summary.familyChildren.accounts.some((a) => a.hasStaleQuote)
+                          ? 'text-zinc-400'
+                          : liveLedger.summary.familyChildren.dailyChangeEur > 0
+                            ? 'text-emerald-400'
+                            : liveLedger.summary.familyChildren.dailyChangeEur < 0
+                              ? 'text-rose-400'
+                              : 'text-zinc-400'
+                      }`}
+                    >
+                      {liveLedger.summary.familyChildren.dailyChangePct !== null &&
+                      !liveLedger.summary.familyChildren.accounts.some((a) => a.hasStaleQuote)
+                        ? `${formatEURGlobal(liveLedger.summary.familyChildren.dailyChangeEur, { showSign: true })} (${liveLedger.summary.familyChildren.dailyChangePct >= 0 ? '+' : ''}${liveLedger.summary.familyChildren.dailyChangePct.toFixed(2)} %)`
+                        : '—'}
+                    </div>
+                  )}
+                </NavLink>
+
+                <NavLink
+                  to="/sheets"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 border-emerald-500/40 text-emerald-400'
+                        : 'border-transparent text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100'
+                    }`
+                  }
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                  <span>Paramètres &amp; Sheets</span>
+                </NavLink>
+
+                <NavLink
+                  to="/ai-analysis"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 border-emerald-500/40 text-emerald-400'
+                        : 'border-transparent text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100'
+                    }`
+                  }
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                  <span>Analyse IA</span>
+                </NavLink>
+              </div>
+            </nav>
+
+          {/* Voyant permanent d'état de sauvegarde Google Sheets */}
+          {liveLedger && (
+            <div className="px-3.5 pb-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigate('/sheets?section=sync');
+                  setIsSidebarOpen(false);
+                }}
+                className={`w-full px-3 py-2 rounded-xl border text-left text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  liveLedger.syncState.status === 'ERROR'
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/20'
+                    : liveLedger.syncState.status === 'SYNCING'
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/20'
+                      : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/15'
+                }`}
+                title="Ouvrir le diagnostic de sauvegarde FinDash_Master"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {liveLedger.syncState.status === 'ERROR' ? (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                  ) : liveLedger.syncState.status === 'SYNCING' ? (
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0 text-amber-400 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                  )}
+                  <span className="truncate">
+                    {liveLedger.syncState.status === 'ERROR'
+                      ? `Sync en échec (${liveLedger.syncState.pendingCount} att.)`
+                      : liveLedger.syncState.status === 'SYNCING'
+                        ? 'Sauvegarde Sheets…'
+                        : formatSyncTimeHHMM(liveLedger.syncState.lastSuccessAt)
+                          ? `Sheets OK · ${formatSyncTimeHHMM(liveLedger.syncState.lastSuccessAt)}`
+                          : 'Sheets · Prêt'}
+                  </span>
+                </span>
+                <span className="text-[10px] underline shrink-0">Diag.</span>
+              </button>
+            </div>
+          )}
 
           {/* Sidebar Footer */}
           <div className="p-3.5 border-t border-zinc-800/80 space-y-2 shrink-0">
@@ -551,7 +1077,11 @@ export default function Layout() {
           onNavigateSheets={() => navigate('/sheets')}
         />
 
-        {saConfigured === false && !isGoogleConnected && !isGoogleLoading && totals.overviewTotal === 0 && (
+        {!isLiveLedgerActive &&
+          saConfigured === false &&
+          !isGoogleConnected &&
+          !isGoogleLoading &&
+          totals.overviewTotal === 0 && (
           <div className="px-4 sm:px-6 py-2.5 bg-zinc-900/90 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-3 text-xs">
             <span className="text-zinc-300">
               Classeur Google Sheets en accès privé (aucun Compte de Service local détecté). Connectez votre compte Google pour lire vos feuilles en direct.

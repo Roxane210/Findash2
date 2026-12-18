@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../config/marketDefaults';
 import {
+  apiFetch,
   fetchMultipleSheetsData,
   parseNumericString,
   parseNumberOrZero,
@@ -999,6 +1000,420 @@ export function computePortfolioTotalsFromInputs(params: FrontendPortfolioConsol
   };
 }
 
+interface LocalLedgerSummaryAccount {
+  id: string;
+  name: string;
+  type: 'STOCK_PORTFOLIO' | 'SAVINGS' | 'LIFE_INSURANCE' | 'CRYPTO' | 'CROWDFUNDING' | 'OTHER';
+  scope: 'household' | 'family_children';
+  locked: boolean;
+  currency: string;
+  status: 'active' | 'closed';
+  sheetTabName: string;
+}
+
+interface LocalLedgerSummaryResponse {
+  success: boolean;
+  dataSourceMode: 'sheets' | 'local_master';
+  marketData?: {
+    fxRates?: Record<string, number>;
+  };
+  ledger: {
+    accounts: LocalLedgerSummaryAccount[];
+    transactions: Array<{
+      id: string;
+      accountId: string;
+      universe: string;
+      date: string;
+      opType: string;
+      ticker?: string;
+      name?: string;
+      qty?: number;
+      price?: number;
+      totalAmount?: number;
+      currency: string;
+      fxRate?: number;
+    }>;
+    crowdfundingProjects: Array<{
+      id: string;
+      accountId: string;
+      name: string;
+      platform: string;
+      annualRate: number;
+      endDate: string;
+      remainingCapital: number;
+      status: 'ACTIVE' | 'REPAID';
+    }>;
+  };
+  summary: {
+    accountsById: Record<
+      string,
+      {
+        account: LocalLedgerSummaryAccount;
+        stocksValueEur: number;
+        cashOrigin: number;
+        cashEur: number;
+        totalValueEur: number;
+        latentGainEur: number;
+        positions: Array<{
+          accountId: string;
+          ticker: string;
+          name: string;
+          qty: number;
+          valueEur: number;
+        }>;
+        cryptoPositions: Array<{
+          symbol: string;
+          name: string;
+          qty: number;
+          valueEur: number;
+          latentGainEur: number | null;
+        }>;
+      }
+    >;
+    household: {
+      totalValueEur: number;
+      equitiesTotalEur: number;
+      cryptoTotalEur: number;
+      crowdfundingTotalEur: number;
+    };
+    familyChildren: {
+      totalValueEur: number;
+      cashEur: number;
+    };
+  };
+}
+
+function resolveLocalAccountPathForSearch(acc: LocalLedgerSummaryAccount): string {
+  switch (acc.id) {
+    case 'pea_principal':
+      return '/pea';
+    case 'pea_france':
+      return '/pea-france';
+    case 'pea_pme':
+      return '/pea-pme';
+    case 'cto':
+      return '/cto';
+    case 'revolut':
+      return '/revolut';
+    case 'crypto_main':
+      return '/crypto';
+    case 'crowdfunding_main':
+      return '/crowdfunding';
+    case 'pea_cassio':
+    case 'pea_orphee':
+      return '/pea-enfants';
+    default:
+      if (acc.type === 'CRYPTO') return '/crypto';
+      if (acc.type === 'CROWDFUNDING') return '/crowdfunding';
+      if (acc.type === 'STOCK_PORTFOLIO') return `/portfolio/${encodeURIComponent(acc.id)}`;
+      return '/portal?tab=HORS_BOURSE';
+  }
+}
+
+function buildPortfolioTotalsFromLocalLedger(params: {
+  payload: LocalLedgerSummaryResponse;
+  fiscalOverrides: EnvelopeFiscalOverridesMap;
+  advisorPreferences: AdvisorPreferences;
+  otherIncomes: OtherIncomeSource[];
+  independenceMilestones: IndependenceMilestone[];
+  retirementPreferences: RetirementTimelinePreferences;
+  savedRetirementScenarios: SavedRetirementScenario[];
+  cashReconciliationState: CashReconciliationState;
+  dataSourceMode: DataSourceMode;
+}): { nextPayload: Partial<PortfolioTotals>; searchItems: GlobalSearchItem[] } {
+  const { payload, fiscalOverrides } = params;
+  const nowDate = new Date();
+  const byId = payload.summary.accountsById;
+  const activeAccounts = payload.ledger.accounts.filter((a) => a.status === 'active');
+  const householdAccounts = activeAccounts.filter((a) => a.scope === 'household');
+  const fxRates = payload.marketData?.fxRates ?? {};
+
+  const peaPrincipal = byId['pea_principal'];
+  const peaFrance = byId['pea_france'];
+  const peaPme = byId['pea_pme'];
+  const cto = byId['cto'];
+  const revolut = byId['revolut'];
+  const peaCassio = byId['pea_cassio'];
+  const peaOrphee = byId['pea_orphee'];
+
+  const pockets = sanitizePeaCashPockets({
+    PEA: peaPrincipal?.cashEur ?? 0,
+    PEA_FRANCE: peaFrance?.cashEur ?? 0,
+    PEA_PME: peaPme?.cashEur ?? 0,
+    CTO: cto?.cashEur ?? 0,
+    REVOLUT: revolut?.cashEur ?? 0,
+    PEA_CASSIO: peaCassio?.cashEur ?? 0,
+    PEA_ORPHEE: peaOrphee?.cashEur ?? 0,
+  });
+
+  let householdBlockedCashAddedEur = 0;
+  let householdAvailableCashAddedEur = 0;
+  let consolidatedEquitiesPersonal = 0;
+  let cryptoLatentGain = 0;
+
+  for (const acc of householdAccounts) {
+    const val = byId[acc.id];
+    if (!val) continue;
+    if (acc.type === 'STOCK_PORTFOLIO') {
+      if (acc.locked) householdBlockedCashAddedEur += val.cashEur;
+      else householdAvailableCashAddedEur += val.cashEur;
+      if (acc.id !== 'pea_france') {
+        consolidatedEquitiesPersonal += val.totalValueEur;
+      }
+    } else if (acc.type === 'CRYPTO') {
+      cryptoLatentGain += Math.max(0, val.latentGainEur);
+    }
+  }
+
+  const peaTotal = round2(peaPrincipal?.stocksValueEur ?? 0);
+  const peaLatentGain = round2(peaPrincipal?.latentGainEur ?? 0);
+  const peaFranceStocksTotal = round2(peaFrance?.stocksValueEur ?? 0);
+  const peaFranceCash = round2(peaFrance?.cashEur ?? 0);
+  const peaFranceAccountTotal = round2(peaFrance?.totalValueEur ?? 0);
+  const peaFranceLatentGain = round2(peaFrance?.latentGainEur ?? 0);
+  const peaPmeTotal = round2(peaPme?.stocksValueEur ?? 0);
+  const peaPmeLatentGain = round2(peaPme?.latentGainEur ?? 0);
+  const ctoTotal = round2(cto?.stocksValueEur ?? 0);
+  const ctoLatentGain = round2(cto?.latentGainEur ?? 0);
+  const revolutTotal = round2(revolut?.stocksValueEur ?? 0);
+  const revolutLatentGain = round2(revolut?.latentGainEur ?? 0);
+
+  const peaCassioTotal = round2(peaCassio?.stocksValueEur ?? 0);
+  const peaCassioCash = round2(peaCassio?.cashEur ?? 0);
+  const peaCassioAccountTotal = round2(peaCassio?.totalValueEur ?? 0);
+  const peaOrpheeTotal = round2(peaOrphee?.stocksValueEur ?? 0);
+  const peaOrpheeCash = round2(peaOrphee?.cashEur ?? 0);
+  const peaOrpheeAccountTotal = round2(peaOrphee?.totalValueEur ?? 0);
+  const childrenPeaCashTotal = round2(payload.summary.familyChildren.cashEur);
+  const childrenCombinedTotal = round2(payload.summary.familyChildren.totalValueEur);
+
+  const nowTs = nowDate.getTime();
+  const calendarYear = nowDate.getFullYear();
+  const trailing12mStartTs = nowTs - 365 * 24 * 60 * 60 * 1000;
+  const trailing12mEndTs = nowTs + 24 * 60 * 60 * 1000;
+  const householdAccountIds = new Set(householdAccounts.map((a) => a.id));
+  let currentYearDividends = 0;
+  let trailing12mRaw = 0;
+
+  for (const tx of payload.ledger.transactions) {
+    if (
+      tx.universe !== 'BOURSE' ||
+      !householdAccountIds.has(tx.accountId) ||
+      (tx.opType !== 'DIVIDENDE' && tx.opType !== 'ROMPUS')
+    ) {
+      continue;
+    }
+    const rawOrigin = Math.abs(tx.totalAmount ?? (tx.qty ?? 0) * (tx.price ?? 0));
+    if (rawOrigin <= 0) continue;
+    const cur = (tx.currency || 'EUR').toUpperCase();
+    const fx = tx.fxRate && tx.fxRate > 0 ? tx.fxRate : fxRates[cur] || 1;
+    const amtEur = cur === 'EUR' ? rawOrigin : rawOrigin / fx;
+    const ts = new Date(`${tx.date}T12:00:00`).getTime();
+    const year = Number(tx.date.slice(0, 4));
+    if (year === calendarYear) {
+      currentYearDividends += amtEur;
+    }
+    if (Number.isFinite(ts) && ts >= trailing12mStartTs && ts <= trailing12mEndTs) {
+      trailing12mRaw += amtEur;
+    }
+  }
+
+  let crowdfundingAnnualInterestEur = 0;
+  let crowdfundingOverdueCount = 0;
+  const todayMidnight = new Date(nowDate.getTime());
+  todayMidnight.setHours(0, 0, 0, 0);
+
+  for (const proj of payload.ledger.crowdfundingProjects) {
+    if (proj.status !== 'ACTIVE' || proj.remainingCapital <= 0.005) continue;
+    if (proj.annualRate > 0 && proj.annualRate < 40) {
+      crowdfundingAnnualInterestEur += (proj.remainingCapital * proj.annualRate) / 100;
+    }
+    if (proj.endDate) {
+      const parsedEnd = parseFinancialDate(proj.endDate);
+      if (parsedEnd.year >= 2018 && parsedEnd.timestamp < todayMidnight.getTime()) {
+        crowdfundingOverdueCount += 1;
+      }
+    }
+  }
+
+  const peaProfile = computeEnvelopeFiscalProfile('PEA', peaTotal, peaLatentGain, fiscalOverrides, nowDate);
+  const peaFranceProfile = computeEnvelopeFiscalProfile(
+    'PEA_FRANCE',
+    peaFranceStocksTotal,
+    peaFranceLatentGain,
+    fiscalOverrides,
+    nowDate
+  );
+  const peaPmeProfile = computeEnvelopeFiscalProfile(
+    'PEA_PME',
+    peaPmeTotal,
+    peaPmeLatentGain,
+    fiscalOverrides,
+    nowDate
+  );
+  const ctoProfile = computeEnvelopeFiscalProfile('CTO', ctoTotal, ctoLatentGain, fiscalOverrides, nowDate);
+  const revProfile = computeEnvelopeFiscalProfile(
+    'REVOLUT',
+    revolutTotal,
+    revolutLatentGain,
+    fiscalOverrides,
+    nowDate
+  );
+  const cryptoTax = Math.max(0, cryptoLatentGain) * 0.3;
+  const estimatedLatentTaxTotal = round2(
+    peaProfile.estimatedTaxNow +
+      peaFranceProfile.estimatedTaxNow +
+      peaPmeProfile.estimatedTaxNow +
+      ctoProfile.estimatedTaxNow +
+      revProfile.estimatedTaxNow +
+      cryptoTax
+  );
+  const estimatedMaturityTaxSavingsTotal = round2(
+    peaProfile.taxSavingsAtMaturity +
+      peaFranceProfile.taxSavingsAtMaturity +
+      peaPmeProfile.taxSavingsAtMaturity
+  );
+
+  const overviewTotal = round2(payload.summary.household.totalValueEur);
+  const netOverviewTotal = Math.max(0, round2(overviewTotal - estimatedLatentTaxTotal));
+
+  const patrimoineSnapshotItems: SnapshotPatrimoineItem[] = householdAccounts.map((acc) => {
+    const val = byId[acc.id];
+    return {
+      name: acc.name,
+      value: round2(val?.totalValueEur ?? 0),
+      isBlocked: acc.locked,
+      type:
+        acc.type === 'STOCK_PORTFOLIO'
+          ? 'Bourse'
+          : acc.type === 'CRYPTO'
+            ? 'Crypto'
+            : acc.type === 'CROWDFUNDING'
+              ? 'Crowdfunding'
+              : acc.type === 'LIFE_INSURANCE'
+                ? 'Assurance Vie'
+                : 'Épargne',
+    };
+  });
+
+  const searchItems: GlobalSearchItem[] = [...STATIC_NAV_SEARCH_ITEMS];
+  for (const acc of activeAccounts) {
+    const val = byId[acc.id];
+    if (!val) continue;
+    const isChild = acc.scope === 'family_children';
+    const path = resolveLocalAccountPathForSearch(acc);
+    if (acc.type === 'STOCK_PORTFOLIO') {
+      val.positions.forEach((pos, idx) => {
+        searchItems.push({
+          id: `${acc.id}-${idx}-${pos.ticker}`,
+          title: pos.name || pos.ticker,
+          subtitle: isChild
+            ? `${acc.name} · Suivi familial hors patrimoine`
+            : `${acc.name} · ${pos.qty.toLocaleString('fr-FR')} titres`,
+          ticker: pos.ticker,
+          category: isChild ? 'Suivi Enfant' : 'Action & ETF',
+          path,
+          valueEur: pos.valueEur,
+          isFamilyChild: isChild,
+        });
+      });
+    } else if (acc.type === 'CRYPTO' && !isChild) {
+      val.cryptoPositions.forEach((cPos, idx) => {
+        if (cPos.valueEur > 0) {
+          searchItems.push({
+            id: `crypto-${idx}-${cPos.symbol}`,
+            title: cPos.name || cPos.symbol,
+            subtitle: acc.name,
+            ticker: cPos.symbol,
+            category: 'Crypto',
+            path: '/crypto',
+            valueEur: cPos.valueEur,
+          });
+        }
+      });
+    }
+  }
+  payload.ledger.crowdfundingProjects.forEach((proj, idx) => {
+    if (proj.status === 'ACTIVE' && proj.remainingCapital > 0) {
+      searchItems.push({
+        id: `cf-${idx}-${proj.id}`,
+        title: proj.name,
+        subtitle: `Crowdfunding · ${proj.platform}`,
+        category: 'Crowdfunding',
+        path: '/crowdfunding',
+        valueEur: proj.remainingCapital,
+      });
+    }
+  });
+
+  const blockedRounded = round2(householdBlockedCashAddedEur);
+  const availRounded = round2(householdAvailableCashAddedEur);
+
+  return {
+    searchItems,
+    nextPayload: {
+      overviewTotal,
+      netOverviewTotal,
+      estimatedLatentTaxTotal,
+      estimatedMaturityTaxSavingsTotal,
+      peaTotal,
+      peaLatentGain,
+      peaFranceAccountTotal,
+      peaFranceStocksTotal,
+      peaFranceCash,
+      peaFranceLatentGain,
+      ctoTotal,
+      ctoLatentGain,
+      peaPmeTotal,
+      peaPmeLatentGain,
+      revolutTotal,
+      revolutLatentGain,
+      consolidatedEquitiesPersonal: round2(consolidatedEquitiesPersonal),
+      consolidatedEquitiesHousehold: round2(payload.summary.household.equitiesTotalEur),
+      peaCassioTotal,
+      peaOrpheeTotal,
+      peaCassioAccountTotal,
+      peaOrpheeAccountTotal,
+      childrenCombinedTotal,
+      peaCashPockets: pockets,
+      personalPeaCashTotal: round2(pockets.PEA + pockets.PEA_PME + peaFranceCash),
+      householdBlockedCashAddedEur: blockedRounded,
+      householdAvailableCashAddedEur: availRounded,
+      householdTotalCashAddedEur: round2(blockedRounded + availRounded),
+      ctoCash: pockets.CTO,
+      revolutCash: pockets.REVOLUT,
+      peaFranceBlockedSurplus: 0,
+      effectivePeaFranceCash: peaFranceCash,
+      peaCassioCash,
+      peaOrpheeCash,
+      childrenPeaCashTotal,
+      cryptoTotal: round2(payload.summary.household.cryptoTotalEur),
+      cryptoLatentGain: round2(cryptoLatentGain),
+      crowdfundingTotal: round2(payload.summary.household.crowdfundingTotalEur),
+      crowdfundingAnnualInterestEur: round2(crowdfundingAnnualInterestEur),
+      crowdfundingOverdueCount,
+      currentYearDividends: round2(currentYearDividends),
+      trailing12MonthsDividends: round2(Math.max(trailing12mRaw, currentYearDividends)),
+      calendarYear,
+      dataSourceMode: params.dataSourceMode,
+      neutralizedPatrimoineDuplicates: [],
+      journalAnomalies: [],
+      patrimoineSnapshotItems,
+      advisorPreferences: params.advisorPreferences,
+      otherIncomes: params.otherIncomes,
+      independenceMilestones: params.independenceMilestones,
+      retirementPreferences: params.retirementPreferences,
+      savedRetirementScenarios: params.savedRetirementScenarios,
+      cashReconciliationState: params.cashReconciliationState,
+      pendingHouseholdDrifts: [],
+      pendingChildrenDrifts: [],
+      effectiveDriftBaselineIsoDate: '',
+      lastSyncedAt: nowDate,
+      isUsingCachedFallback: false,
+    },
+  };
+}
+
 export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [totals, setTotals] = useState<PortfolioTotals>(() => readInitialCachedTotals());
   const [isSyncing, setIsSyncing] = useState(false);
@@ -1009,7 +1424,60 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     async (force = false, options?: { syncServerSettings?: boolean }) => {
       const shouldSyncSettings = options?.syncServerSettings ?? force;
       try {
-        const [batchSheets, marketSummary, serverSettings] = await Promise.all([
+        const [localLedgerRes, serverSettings] = await Promise.all([
+          apiFetch('/api/ledger/summary')
+            .then(async (res) =>
+              res.ok ? ((await res.json()) as LocalLedgerSummaryResponse) : null
+            )
+            .catch(() => null),
+          shouldSyncSettings
+            ? fetchServerSettings({ emitEvents: false }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+
+        const activeDataSourceMode =
+          serverSettings?.dataSourceMode ?? loadLocalDataSourceMode();
+        const activeAdvisorPreferences =
+          serverSettings?.advisorPreferences ?? loadLocalAdvisorPreferences();
+        const activeOtherIncomes = serverSettings?.otherIncomes ?? loadLocalOtherIncomes();
+        const activeMilestones =
+          serverSettings?.independenceMilestones ?? loadLocalIndependenceMilestones();
+        const activeRetirementPrefs =
+          serverSettings?.retirementPreferences ?? loadLocalRetirementPreferences();
+        const activeSavedScenarios =
+          serverSettings?.savedRetirementScenarios ?? loadLocalSavedRetirementScenarios();
+        const activeReconciliationState =
+          serverSettings?.cashReconciliationState ?? loadLocalCashReconciliationState();
+        const fiscalOverrides = serverSettings?.fiscalOverrides ?? loadEnvelopeFiscalOverrides();
+
+        if (
+          localLedgerRes &&
+          localLedgerRes.success &&
+          (localLedgerRes.dataSourceMode === 'local_master' ||
+            localLedgerRes.ledger.accounts.length > 0)
+        ) {
+          const { nextPayload, searchItems } = buildPortfolioTotalsFromLocalLedger({
+            payload: localLedgerRes,
+            fiscalOverrides,
+            advisorPreferences: activeAdvisorPreferences,
+            otherIncomes: activeOtherIncomes,
+            independenceMilestones: activeMilestones,
+            retirementPreferences: activeRetirementPrefs,
+            savedRetirementScenarios: activeSavedScenarios,
+            cashReconciliationState: activeReconciliationState,
+            dataSourceMode: activeDataSourceMode,
+          });
+          persistTotalsSnapshot(nextPayload);
+          setTotals((prev) => ({
+            ...prev,
+            ...nextPayload,
+            searchIndex: searchItems,
+            isLoading: false,
+          }));
+          return;
+        }
+
+        const [batchSheets, marketSummary] = await Promise.all([
           fetchMultipleSheetsData(
             [
               'Patrimoine',
@@ -1028,9 +1496,6 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             force
           ),
           fetchMarketSummary().catch(() => getCachedMarketSummary()),
-          shouldSyncSettings
-            ? fetchServerSettings({ emitEvents: false }).catch(() => null)
-            : Promise.resolve(null),
         ]);
 
         const patrimoine = batchSheets['Patrimoine'] || [];
@@ -1059,22 +1524,8 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
             : {};
         const priceSnapshot = buildFrontendPriceSnapshot(marketSummary, stockQuotes);
 
-        const activeDataSourceMode =
-          serverSettings?.dataSourceMode ?? loadLocalDataSourceMode();
         const activePeaCashPockets =
           serverSettings?.peaCashPockets ?? loadLocalPeaCashPockets();
-        const activeAdvisorPreferences =
-          serverSettings?.advisorPreferences ?? loadLocalAdvisorPreferences();
-        const activeOtherIncomes = serverSettings?.otherIncomes ?? loadLocalOtherIncomes();
-        const activeMilestones =
-          serverSettings?.independenceMilestones ?? loadLocalIndependenceMilestones();
-        const activeRetirementPrefs =
-          serverSettings?.retirementPreferences ?? loadLocalRetirementPreferences();
-        const activeSavedScenarios =
-          serverSettings?.savedRetirementScenarios ?? loadLocalSavedRetirementScenarios();
-        const activeReconciliationState =
-          serverSettings?.cashReconciliationState ?? loadLocalCashReconciliationState();
-        const fiscalOverrides = serverSettings?.fiscalOverrides ?? loadEnvelopeFiscalOverrides();
 
         const extractedMovements = extractCashMovementsFromJournals({
           actionsPeaRows: peaDivs,
@@ -1211,14 +1662,20 @@ export const PortfolioTotalsProvider: React.FC<{ children: React.ReactNode }> = 
     const onConfigUpdated = () => {
       void calculateTotals(false, { syncServerSettings: false });
     };
+    const onLedgerUpdated = () => {
+      setSyncVersion((v) => v + 1);
+      void calculateTotals(false, { syncServerSettings: false });
+    };
     window.addEventListener(FISCAL_CONFIG_UPDATED_EVENT, onConfigUpdated);
     window.addEventListener(PEA_CASH_UPDATED_EVENT, onConfigUpdated);
     window.addEventListener(SETTINGS_UPDATED_EVENT, onConfigUpdated);
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
     return () => {
       unsub();
       window.removeEventListener(FISCAL_CONFIG_UPDATED_EVENT, onConfigUpdated);
       window.removeEventListener(PEA_CASH_UPDATED_EVENT, onConfigUpdated);
       window.removeEventListener(SETTINGS_UPDATED_EVENT, onConfigUpdated);
+      window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
     };
   }, [calculateTotals]);
 

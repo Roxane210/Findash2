@@ -40,6 +40,10 @@ export const dataSourceModeSchema = z.enum(['legacy_travail', 'journal_first']);
 export type DataSourceMode = z.infer<typeof dataSourceModeSchema>;
 export const DEFAULT_DATA_SOURCE_MODE: DataSourceMode = 'legacy_travail';
 
+export const ledgerSourceModeSchema = z.enum(['sheets', 'local_master']);
+export type LedgerSourceMode = z.infer<typeof ledgerSourceModeSchema>;
+export const DEFAULT_LEDGER_SOURCE_MODE: LedgerSourceMode = 'sheets';
+
 export const quotePrioritySchema = z.enum(['gf_first', 'yahoo_first']);
 export type QuotePriority = z.infer<typeof quotePrioritySchema>;
 export const DEFAULT_QUOTE_PRIORITY: QuotePriority = 'gf_first';
@@ -125,6 +129,8 @@ export const appSettingsSchema = z.object({
     ...DEFAULT_CASH_RECONCILIATION_STATE,
   }),
   dataSourceMode: dataSourceModeSchema.default(DEFAULT_DATA_SOURCE_MODE),
+  ledgerSourceMode: ledgerSourceModeSchema.default(DEFAULT_LEDGER_SOURCE_MODE),
+  localMasterMigratedAt: z.string().optional(),
   quotePriority: quotePrioritySchema.default(DEFAULT_QUOTE_PRIORITY),
   updatedAt: z
     .string()
@@ -143,6 +149,8 @@ export interface AppSettingsData {
   savedRetirementScenarios: SavedRetirementScenario[];
   cashReconciliationState: CashReconciliationState;
   dataSourceMode: DataSourceMode;
+  ledgerSourceMode: LedgerSourceMode;
+  localMasterMigratedAt?: string;
   quotePriority: QuotePriority;
   updatedAt: string;
 }
@@ -158,6 +166,8 @@ export interface AppSettingsPatch {
   savedRetirementScenarios?: SavedRetirementScenario[];
   cashReconciliationState?: Partial<CashReconciliationState>;
   dataSourceMode?: DataSourceMode;
+  ledgerSourceMode?: LedgerSourceMode;
+  localMasterMigratedAt?: string;
   quotePriority?: QuotePriority;
   updatedAt?: string;
 }
@@ -176,6 +186,7 @@ export const DEFAULT_APP_SETTINGS: AppSettingsData = {
     acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
   },
   dataSourceMode: DEFAULT_DATA_SOURCE_MODE,
+  ledgerSourceMode: DEFAULT_LEDGER_SOURCE_MODE,
   quotePriority: DEFAULT_QUOTE_PRIORITY,
   updatedAt: '1970-01-01T00:00:00.000Z',
 };
@@ -206,6 +217,7 @@ function cloneDefaultSettings(): AppSettingsData {
       acknowledgedIds: [...DEFAULT_CASH_RECONCILIATION_STATE.acknowledgedIds],
     },
     dataSourceMode: DEFAULT_DATA_SOURCE_MODE,
+    ledgerSourceMode: DEFAULT_LEDGER_SOURCE_MODE,
     quotePriority: DEFAULT_QUOTE_PRIORITY,
     updatedAt: DEFAULT_APP_SETTINGS.updatedAt,
   };
@@ -316,6 +328,20 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
     return cloneDefaultSettings();
   }
 
+  if (
+    parsedJson &&
+    typeof parsedJson === 'object' &&
+    !Array.isArray(parsedJson) &&
+    (parsedJson as Record<string, unknown>).dataSourceMode === 'local_master'
+  ) {
+    const rec = parsedJson as Record<string, unknown>;
+    parsedJson = {
+      ...rec,
+      dataSourceMode: 'journal_first',
+      ledgerSourceMode: 'local_master',
+    };
+  }
+
   const validation = appSettingsSchema.safeParse(parsedJson);
   if (!validation.success) {
     console.warn(
@@ -339,6 +365,10 @@ async function readSettingsFromDisk(): Promise<AppSettingsData> {
       acknowledgedIds: [...validation.data.cashReconciliationState.acknowledgedIds],
     },
     dataSourceMode: validation.data.dataSourceMode,
+    ledgerSourceMode: validation.data.ledgerSourceMode,
+    ...(validation.data.localMasterMigratedAt
+      ? { localMasterMigratedAt: validation.data.localMasterMigratedAt }
+      : {}),
     quotePriority: validation.data.quotePriority,
     updatedAt: validation.data.updatedAt,
   };
@@ -414,6 +444,12 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
       },
       dataSourceMode:
         patch.dataSourceMode !== undefined ? patch.dataSourceMode : current.dataSourceMode,
+      ledgerSourceMode:
+        patch.ledgerSourceMode !== undefined ? patch.ledgerSourceMode : current.ledgerSourceMode,
+      localMasterMigratedAt:
+        patch.localMasterMigratedAt !== undefined
+          ? patch.localMasterMigratedAt
+          : current.localMasterMigratedAt,
       quotePriority:
         patch.quotePriority !== undefined ? patch.quotePriority : current.quotePriority,
       updatedAt:
@@ -437,6 +473,10 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
         acknowledgedIds: [...validated.cashReconciliationState.acknowledgedIds],
       },
       dataSourceMode: validated.dataSourceMode,
+      ledgerSourceMode: validated.ledgerSourceMode,
+      ...(validated.localMasterMigratedAt
+        ? { localMasterMigratedAt: validated.localMasterMigratedAt }
+        : {}),
       quotePriority: validated.quotePriority,
       updatedAt: validated.updatedAt,
     };
@@ -451,4 +491,13 @@ export async function updateAppSettings(patch: AppSettingsPatch): Promise<AppSet
     () => undefined
   );
   return next;
+}
+
+export function getEffectiveDataSourceMode(
+  settings: AppSettingsData
+): 'legacy_travail' | 'journal_first' | 'local_master' {
+  if (settings.ledgerSourceMode === 'local_master') {
+    return 'local_master';
+  }
+  return settings.dataSourceMode;
 }

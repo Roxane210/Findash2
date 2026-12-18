@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { fetchSheetData, parseNumericString, parseFinancialDate } from '../services/googleSheets';
+import { apiFetch, fetchSheetData, parseNumericString, parseFinancialDate } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
@@ -37,7 +37,30 @@ import {
   Layers,
   ArrowUpRight,
   RefreshCw,
+  Plus,
 } from 'lucide-react';
+
+interface CrowdfundingLedgerSummaryPayload {
+  success: boolean;
+  dataSourceMode: 'sheets' | 'local_master';
+  ledger: {
+    accounts: Array<{ id: string }>;
+    crowdfundingProjects: Array<{
+      id: string;
+      accountId: string;
+      name: string;
+      platform: string;
+      initialAmount: number;
+      startDate: string;
+      annualRate: number;
+      endDate: string;
+      realizedInterest: number;
+      expectedInterest: number;
+      remainingCapital: number;
+      status: 'ACTIVE' | 'REPAID';
+    }>;
+  };
+}
 
 interface CrowdfundingProject {
   id: string;
@@ -82,6 +105,7 @@ export default function Crowdfunding() {
   const { isPrivate, taxMode } = usePrivacy();
   const { syncVersion } = usePortfolioTotals();
   const [rawData, setRawData] = useState<any[]>([]);
+  const [localProjects, setLocalProjects] = useState<CrowdfundingProject[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,6 +120,62 @@ export default function Crowdfunding() {
     setLoading(true);
     setError(null);
     try {
+      const localPayload = await apiFetch('/api/ledger/summary')
+        .then(async (res) =>
+          res.ok ? ((await res.json()) as CrowdfundingLedgerSummaryPayload) : null
+        )
+        .catch(() => null);
+
+      if (
+        localPayload &&
+        localPayload.success &&
+        (localPayload.dataSourceMode === 'local_master' ||
+          localPayload.ledger.accounts.length > 0)
+      ) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        const mapped: CrowdfundingProject[] = localPayload.ledger.crowdfundingProjects.map((p) => {
+          const dateDebutParsed = parseFrenchDate(p.startDate);
+          const dateFinParsed = parseFrenchDate(p.endDate);
+          const isCompleted = p.status === 'REPAID' || p.remainingCapital <= 0.005;
+          const valeurEncoreInvestie = isCompleted ? 0 : Math.max(0, p.remainingCapital);
+          const isDatePassed = dateFinParsed ? dateFinParsed.getTime() < today.getTime() : false;
+          const isOverdue = !isCompleted && isDatePassed && valeurEncoreInvestie > 0;
+          const daysOverdue =
+            isOverdue && dateFinParsed
+              ? Math.max(
+                  1,
+                  Math.floor((today.getTime() - dateFinParsed.getTime()) / (1000 * 60 * 60 * 24))
+                )
+              : 0;
+
+          return {
+            id: p.id,
+            nom: p.name,
+            compte: p.platform || 'Crowd',
+            investissementInitial: p.initialAmount,
+            dateDebut: p.startDate,
+            dateDebutParsed,
+            pourcentageAnnuel: p.annualRate,
+            dateFin: p.endDate,
+            dateFinParsed,
+            interetsRealises: p.realizedInterest,
+            interetsPrevus: p.expectedInterest,
+            valeurEncoreInvestie,
+            statut: isCompleted ? 'REPAID' : 'ACTIVE',
+            isCompleted,
+            isOverdue,
+            daysOverdue,
+          };
+        });
+
+        setLocalProjects(mapped);
+        setRawData([]);
+        return;
+      }
+
+      setLocalProjects(null);
       const sheetData = await fetchSheetData('Crowdfunding');
       setRawData(sheetData);
     } catch (err: any) {
@@ -109,8 +189,17 @@ export default function Crowdfunding() {
     loadData();
   }, [syncVersion]);
 
+  useEffect(() => {
+    const onLedgerUpdated = () => {
+      void loadData();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
+  }, []);
+
   // Parse and normalize project items
   const projects: CrowdfundingProject[] = useMemo(() => {
+    if (localProjects !== null) return localProjects;
     if (!rawData || rawData.length === 0) return [];
 
     return rawData
@@ -210,7 +299,12 @@ export default function Crowdfunding() {
         };
       })
       .filter((p): p is CrowdfundingProject => p !== null && p.investissementInitial > 0);
-  }, [rawData]);
+  }, [localProjects, rawData]);
+
+  const completedProjects = useMemo(
+    () => projects.filter((p) => p.isCompleted),
+    [projects]
+  );
 
   // Aggregate KPI metrics
   const metrics = useMemo(() => {
@@ -381,7 +475,7 @@ export default function Crowdfunding() {
     document.body.removeChild(link);
   };
 
-  if (loading && rawData.length === 0) {
+  if (loading && rawData.length === 0 && localProjects === null) {
     return <DashboardPageSkeleton rows={6} />;
   }
 
@@ -417,7 +511,15 @@ export default function Crowdfunding() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => navigate('/portal?tab=CROWDFUNDING')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Gérer dans le Portail</span>
+          </button>
           <button
             onClick={loadData}
             title="Actualiser les données"
@@ -858,6 +960,63 @@ export default function Crowdfunding() {
           </div>
         </CardContent>
       </Card>
+
+      {completedProjects.length > 0 && (
+        <Card className="bg-zinc-900/60 border-emerald-500/20 overflow-hidden">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base font-semibold text-white flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              Projets Remboursés ({completedProjects.length})
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Projets clôturés au statut REPAID (encours restant = 0,00 € · intérêts réalisés conservés)
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-zinc-950/60 border-y border-zinc-800 text-zinc-400">
+                  <tr>
+                    <th className="py-2.5 px-4 font-medium">Projet</th>
+                    <th className="py-2.5 px-3 font-medium">Plateforme / Compte</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Capital initial</th>
+                    <th className="py-2.5 px-3 font-medium">Échéance</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Intérêts réalisés</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Encours restant</th>
+                    <th className="py-2.5 px-4 font-medium text-center">Statut</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/60">
+                  {completedProjects.map((p) => (
+                    <tr key={p.id} className="hover:bg-zinc-800/30 transition-colors">
+                      <td className="py-2.5 px-4 font-medium text-zinc-100">{p.nom}</td>
+                      <td className="py-2.5 px-3 text-zinc-300">{p.compte}</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-300">
+                        {formatEUR(p.investissementInitial)}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono tabular-nums text-zinc-400">
+                        {p.dateFin || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-400">
+                        {formatEUR(p.interetsRealises, { showSign: true })}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-zinc-400">
+                        {formatEUR(0)}
+                      </td>
+                      <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                          Remboursé (REPAID)
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

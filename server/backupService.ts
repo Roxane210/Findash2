@@ -4,6 +4,13 @@ import path from 'node:path';
 import type { SheetRow } from '../src/services/financialParsers';
 import { getBackendBatchSheetsData } from './googleSheetsService';
 import { DEFAULT_APP_SETTINGS, getAppSettings, type AppSettingsData } from './settingsStore';
+import {
+  ledgerDataSchema,
+  readLedger,
+  replaceLedger,
+  resolveLedgerFilePath,
+} from './ledgerStore';
+import type { LedgerData } from './portfolioEngine';
 
 export const BACKUP_RETENTION_DAYS = 30;
 
@@ -101,6 +108,18 @@ export function isMonthlyAnchorFolder(folderName: string): boolean {
 
 export function isDailyBackupFolderName(folderName: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(folderName);
+}
+
+export function isPermanentArchiveName(name: string): boolean {
+  return name.startsWith('pre-migration-') || name.startsWith('pre-restore-');
+}
+
+export function resolveSyncStateFilePath(filePathOverride?: string): string {
+  const explicit = filePathOverride?.trim();
+  if (explicit) return path.resolve(explicit);
+  const envPath = process.env.SYNC_STATE_FILE_PATH?.trim();
+  if (envPath) return path.resolve(envPath);
+  return path.resolve(process.cwd(), 'data', 'findash-sync-state.json');
 }
 
 export function resolveBackupsRootDir(backupsDirOverride?: string): string {
@@ -278,14 +297,23 @@ export async function purgeOldBackups(
   }
 
   const dailyFolders = entries
-    .filter((e) => e.isDirectory() && isDailyBackupFolderName(e.name))
+    .filter(
+      (e) =>
+        e.isDirectory() &&
+        isDailyBackupFolderName(e.name) &&
+        !isPermanentArchiveName(e.name)
+    )
     .map((e) => e.name)
     .sort((a, b) => b.localeCompare(a));
 
   const purged: string[] = [];
   for (let i = 0; i < dailyFolders.length; i += 1) {
     const folderName = dailyFolders[i];
-    if (i < retentionDays || isMonthlyAnchorFolder(folderName)) {
+    if (
+      i < retentionDays ||
+      isMonthlyAnchorFolder(folderName) ||
+      isPermanentArchiveName(folderName)
+    ) {
       continue;
     }
     await fs.rm(path.join(rootDir, folderName), { recursive: true, force: true });
@@ -302,6 +330,8 @@ export interface RunBackupOptions {
   readonly sheets?: Record<string, SheetRow[]>;
   readonly settings?: AppSettingsData | (Partial<AppSettingsData> & Record<string, unknown>);
   readonly nowDate?: Date;
+  readonly ledgerFilePath?: string;
+  readonly syncStateFilePath?: string;
 }
 
 /**
@@ -378,6 +408,25 @@ export async function runBackupNow(options: RunBackupOptions = {}): Promise<Back
     path.join(folderPath, 'settings-public.json'),
     JSON.stringify(publicSettings, null, 2)
   );
+
+  // Inclusion de data/findash-ledger.json et data/findash-sync-state.json dans la sauvegarde quotidienne
+  const ledgerPath = resolveLedgerFilePath(options.ledgerFilePath);
+  const ledgerRaw = await fs.readFile(ledgerPath, 'utf8').catch(() => null);
+  if (ledgerRaw !== null) {
+    totalBytes += await atomicWriteFile(
+      path.join(folderPath, 'findash-ledger.json'),
+      ledgerRaw
+    );
+  }
+
+  const syncStatePath = resolveSyncStateFilePath(options.syncStateFilePath);
+  const syncStateRaw = await fs.readFile(syncStatePath, 'utf8').catch(() => null);
+  if (syncStateRaw !== null) {
+    totalBytes += await atomicWriteFile(
+      path.join(folderPath, 'findash-sync-state.json'),
+      syncStateRaw
+    );
+  }
 
   const purgedFolders = await purgeOldBackups(rootDir, BACKUP_RETENTION_DAYS);
 
@@ -500,5 +549,225 @@ export async function getBackupsStatus(options?: {
     lastBackupDate: backups[0]?.folderName ?? null,
     retentionDays: BACKUP_RETENTION_DAYS,
     backups,
+  };
+}
+
+export interface PermanentArchiveSummary {
+  readonly id: string;
+  readonly filename: string;
+  readonly filePath: string;
+  readonly kind: 'pre-migration' | 'pre-restore';
+  readonly createdAtIso: string;
+  readonly sizeBytes: number;
+  readonly isPermanent: true;
+}
+
+export interface LedgerBackupEntry {
+  readonly id: string;
+  readonly filename: string;
+  readonly kind: 'pre-migration' | 'pre-restore' | 'daily';
+  readonly isPermanent: boolean;
+  readonly isMonthlyAnchor: boolean;
+  readonly hasLedger: boolean;
+  readonly createdAtIso: string;
+  readonly sizeBytes: number;
+}
+
+export interface LedgerBackupOptions {
+  readonly backupsDir?: string;
+  readonly ledgerFilePath?: string;
+  readonly syncStateFilePath?: string;
+  readonly nowDate?: Date;
+}
+
+function validateSafeBackupId(backupId: string): string {
+  const clean = String(backupId || '').trim();
+  if (
+    !clean ||
+    clean.includes('..') ||
+    clean.includes('/') ||
+    clean.includes('\\') ||
+    !/^[a-zA-Z0-9._-]+$/.test(clean)
+  ) {
+    throw new Error(`Identifiant de sauvegarde invalide : ${backupId}`);
+  }
+  return clean;
+}
+
+/**
+ * Crée une archive locale permanente (`pre-migration-*` ou `pre-restore-*`)
+ * conservée indéfiniment hors purge automatique 30 jours.
+ */
+export async function createPermanentLedgerArchive(
+  kind: 'pre-migration' | 'pre-restore',
+  options: LedgerBackupOptions = {}
+): Promise<PermanentArchiveSummary> {
+  const nowDate = options.nowDate ?? testDepsOverride?.nowProvider?.() ?? new Date();
+  const createdAtIso = nowDate.toISOString();
+  const stamp = createdAtIso.replace(/[:.]/g, '-');
+  const rootDir = resolveBackupsRootDir(options.backupsDir);
+  const filename = `${kind}-${stamp}-${crypto.randomBytes(2).toString('hex')}.json`;
+  const filePath = path.join(rootDir, filename);
+
+  const ledger = await readLedger(options.ledgerFilePath);
+  const syncPath = resolveSyncStateFilePath(options.syncStateFilePath);
+  const syncRaw = await fs.readFile(syncPath, 'utf8').catch(() => null);
+  let syncState: unknown = null;
+  if (syncRaw) {
+    try {
+      syncState = JSON.parse(syncRaw);
+    } catch {
+      syncState = null;
+    }
+  }
+  const settingsData = testDepsOverride?.getSettings
+    ? await testDepsOverride.getSettings()
+    : await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
+
+  const payload = JSON.stringify(
+    {
+      version: 1,
+      kind,
+      createdAtIso,
+      ledger,
+      syncState,
+      settingsPublic: buildPublicSettingsBackup(settingsData),
+    },
+    null,
+    2
+  );
+
+  const sizeBytes = await atomicWriteFile(filePath, `${payload}\n`);
+  return {
+    id: filename,
+    filename,
+    filePath,
+    kind,
+    createdAtIso,
+    sizeBytes,
+    isPermanent: true,
+  };
+}
+
+/**
+ * Liste les archives permanentes (`pre-migration-*`, `pre-restore-*`) et les dossiers quotidiens.
+ */
+export async function listLedgerBackups(
+  options: { readonly backupsDir?: string } = {}
+): Promise<LedgerBackupEntry[]> {
+  const rootDir = resolveBackupsRootDir(options.backupsDir);
+  let entries;
+  try {
+    entries = await fs.readdir(rootDir, { withFileTypes: true });
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') return [];
+    throw err;
+  }
+
+  const results: LedgerBackupEntry[] = [];
+
+  for (const entry of entries) {
+    if (entry.isFile() && isPermanentArchiveName(entry.name) && entry.name.endsWith('.json')) {
+      const fullPath = path.join(rootDir, entry.name);
+      const st = await fs.stat(fullPath).catch(() => null);
+      results.push({
+        id: entry.name,
+        filename: entry.name,
+        kind: entry.name.startsWith('pre-migration-') ? 'pre-migration' : 'pre-restore',
+        isPermanent: true,
+        isMonthlyAnchor: false,
+        hasLedger: true,
+        createdAtIso: st ? st.mtime.toISOString() : new Date().toISOString(),
+        sizeBytes: st ? st.size : 0,
+      });
+    } else if (entry.isDirectory() && isDailyBackupFolderName(entry.name)) {
+      const folderPath = path.join(rootDir, entry.name);
+      const st = await fs.stat(folderPath).catch(() => null);
+      const hasLedger = await fileExists(path.join(folderPath, 'findash-ledger.json'));
+      const sizeBytes = await computeDirectoryBytes(folderPath);
+      results.push({
+        id: entry.name,
+        filename: entry.name,
+        kind: 'daily',
+        isPermanent: isMonthlyAnchorFolder(entry.name),
+        isMonthlyAnchor: isMonthlyAnchorFolder(entry.name),
+        hasLedger,
+        createdAtIso: st ? st.mtime.toISOString() : `${entry.name}T00:00:00.000Z`,
+        sizeBytes,
+      });
+    }
+  }
+
+  return results.sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso));
+}
+
+/**
+ * Restaure le Ledger local depuis une archive locale (permanente ou quotidienne)
+ * après création automatique d'une archive permanente `pre-restore-*` de l'état courant.
+ */
+export async function restoreLedgerFromBackup(
+  backupId: string,
+  options: LedgerBackupOptions = {}
+): Promise<{
+  readonly preRestoreArchive: PermanentArchiveSummary;
+  readonly restoredFrom: string;
+  readonly ledger: LedgerData;
+}> {
+  const safeId = validateSafeBackupId(backupId);
+  const rootDir = resolveBackupsRootDir(options.backupsDir);
+  const candidatePath = path.join(rootDir, safeId);
+
+  let rawLedgerText: string | null = null;
+  let restoredSyncState: unknown = null;
+
+  const st = await fs.stat(candidatePath).catch(() => null);
+  if (!st) {
+    throw new Error(`Archive de sauvegarde introuvable : ${safeId}`);
+  }
+
+  if (st.isFile() && isPermanentArchiveName(safeId)) {
+    const raw = await fs.readFile(candidatePath, 'utf8');
+    const parsed = JSON.parse(raw) as { ledger?: unknown; syncState?: unknown };
+    if (!parsed || typeof parsed !== 'object' || !parsed.ledger) {
+      throw new Error(`Archive permanente corrompue : ${safeId}`);
+    }
+    rawLedgerText = JSON.stringify(parsed.ledger);
+    restoredSyncState = parsed.syncState ?? null;
+  } else if (st.isDirectory() && isDailyBackupFolderName(safeId)) {
+    const ledgerInsideDir = path.join(candidatePath, 'findash-ledger.json');
+    rawLedgerText = await fs.readFile(ledgerInsideDir, 'utf8').catch(() => null);
+    if (!rawLedgerText) {
+      throw new Error(
+        `Le dossier quotidien ${safeId} ne contient pas de findash-ledger.json restaurable.`
+      );
+    }
+    const syncInsideDir = await fs
+      .readFile(path.join(candidatePath, 'findash-sync-state.json'), 'utf8')
+      .catch(() => null);
+    if (syncInsideDir) {
+      try {
+        restoredSyncState = JSON.parse(syncInsideDir);
+      } catch {
+        restoredSyncState = null;
+      }
+    }
+  } else {
+    throw new Error(`Format d'archive non supporté pour la restauration : ${safeId}`);
+  }
+
+  const validatedLedger = ledgerDataSchema.parse(JSON.parse(rawLedgerText)) as LedgerData;
+  const preRestoreArchive = await createPermanentLedgerArchive('pre-restore', options);
+  const savedLedger = await replaceLedger(validatedLedger, options.ledgerFilePath);
+
+  if (restoredSyncState && typeof restoredSyncState === 'object') {
+    const syncPath = resolveSyncStateFilePath(options.syncStateFilePath);
+    await atomicWriteFile(syncPath, `${JSON.stringify(restoredSyncState, null, 2)}\n`);
+  }
+
+  return {
+    preRestoreArchive,
+    restoredFrom: safeId,
+    ledger: savedLedger,
   };
 }

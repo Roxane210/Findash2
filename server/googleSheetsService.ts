@@ -5,11 +5,10 @@ import path from 'path';
 
 dotenv.config({ quiet: true });
 
-// Default Google Sheet ID (private sheet accessible via Service Account)
-export const DEFAULT_SPREADSHEET_ID = '1_lDxzDdHzklbWzuOyTNqdv4bu-M51XNIvzZBNqr9RzU';
+export const FIN_DASH_MASTER_SPREADSHEET_ID = '1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU';
 
-// The published fallback Google Sheets document ID (legacy CSV export)
-export const DEFAULT_PUBLISHED_SHEET_ID = '2PACX-1vTYsTEcfvPPz7TjOVhk6rpQq-yfgGN-FzrwzWruwrFOfdfizjlKJXBE4CMdoAf6KgEOcpqhm-RttHC1';
+// Classeur cible unique verrouillé sur FinDash_Master (v4.5.0)
+export const DEFAULT_SPREADSHEET_ID = FIN_DASH_MASTER_SPREADSHEET_ID;
 
 // Mapping of active sheet names to their respective GIDs (for CSV fallback)
 export const SHEET_GIDS: Record<string, string> = {
@@ -230,18 +229,33 @@ function loadServiceAccountCredentialsUncached(): ServiceAccountCredentials | nu
   return null;
 }
 
+export function assertFinDashMasterTarget(): string {
+  const configured = (
+    process.env.GOOGLE_SHEET_ID ||
+    process.env.SPREADSHEET_ID ||
+    FIN_DASH_MASTER_SPREADSHEET_ID
+  ).trim();
+  if (configured !== FIN_DASH_MASTER_SPREADSHEET_ID) {
+    throw new Error(
+      `Sécurité FinDash_Master : cible GOOGLE_SHEET_ID refusée (${configured}). Seul le classeur maître ${FIN_DASH_MASTER_SPREADSHEET_ID} est autorisé.`
+    );
+  }
+  return configured;
+}
+
 /**
  * Returns configuration status of Google Sheets Service Account.
  */
 export function getServiceAccountStatus() {
   const creds = getServiceAccountCredentials();
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID || process.env.SPREADSHEET_ID || DEFAULT_SPREADSHEET_ID;
+  const spreadsheetId = process.env.GOOGLE_SHEET_ID || process.env.SPREADSHEET_ID || FIN_DASH_MASTER_SPREADSHEET_ID;
 
   return {
     isConfigured: !!(creds?.client_email && creds?.private_key),
     clientEmail: creds?.client_email || null,
     projectId: creds?.project_id || null,
     spreadsheetId,
+    isMasterTargetLocked: spreadsheetId === FIN_DASH_MASTER_SPREADSHEET_ID,
     cachedSheetsCount: memoryCache.size,
     availableTabs: Object.keys(SHEET_GIDS),
     lastSyncedAt: lastBackendSyncIso,
@@ -362,12 +376,17 @@ async function fetchViaCsvFallback(sheetName: string): Promise<any[] | null> {
     return null;
   }
 
+  const publishedId = process.env.GOOGLE_PUBLISHED_SHEET_ID?.trim();
+  if (!publishedId) {
+    return null;
+  }
+
   const gid = SHEET_GIDS[sheetName];
   if (!gid) {
     return null;
   }
 
-  const url = `https://docs.google.com/spreadsheets/d/e/${DEFAULT_PUBLISHED_SHEET_ID}/pub?output=csv&gid=${gid}&_t=${Date.now()}`;
+  const url = `https://docs.google.com/spreadsheets/d/e/${publishedId}/pub?output=csv&gid=${gid}&_t=${Date.now()}`;
   const response = await fetch(url, {
     signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
   });
@@ -620,16 +639,12 @@ export async function appendBackendSheetRows(
   }
 
   const creds = getServiceAccountCredentials();
-  const spreadsheetId = process.env.GOOGLE_SHEET_ID || process.env.SPREADSHEET_ID || DEFAULT_SPREADSHEET_ID;
+  const spreadsheetId = assertFinDashMasterTarget();
 
   if (!creds?.client_email || !creds?.private_key) {
     throw new Error(
       "Le Compte de Service Google Sheets n'est pas configuré sur le serveur (clé GOOGLE_SERVICE_ACCOUNT_KEY absente)."
     );
-  }
-
-  if (!spreadsheetId || spreadsheetId.startsWith('2PACX-')) {
-    throw new Error("Identifiant de classeur Google Sheets privé invalide pour l'écriture API v4.");
   }
 
   const jwt = getSharedJwtClient(creds, 'https://www.googleapis.com/auth/spreadsheets');
@@ -677,6 +692,224 @@ export async function appendBackendSheetRows(
   return {
     updatedRows: json?.updates?.updatedRows ?? rows.length,
     updatedRange: json?.updates?.updatedRange ?? range,
+  };
+}
+
+async function getWriteAccessTokenAndTarget(): Promise<{ accessToken: string; spreadsheetId: string }> {
+  const spreadsheetId = assertFinDashMasterTarget();
+  const creds = getServiceAccountCredentials();
+  if (!creds?.client_email || !creds?.private_key) {
+    throw new Error(
+      "Le Compte de Service Google Sheets n'est pas configuré sur le serveur (clé GOOGLE_SERVICE_ACCOUNT_KEY absente)."
+    );
+  }
+  const jwt = getSharedJwtClient(creds, 'https://www.googleapis.com/auth/spreadsheets');
+  const tokenResponse = await jwt.getAccessToken();
+  const accessToken = tokenResponse?.token;
+  if (!accessToken) {
+    throw new Error("Impossible d'obtenir un jeton d'écriture Google Sheets via le Compte de Service.");
+  }
+  return { accessToken, spreadsheetId };
+}
+
+/**
+ * Vérifie que la cible est bien `FinDash_Master` et que le Compte de Service dispose d'un accès valide.
+ */
+export async function verifyFinDashMasterEditorAccess(): Promise<{
+  ok: boolean;
+  spreadsheetId: string;
+  title?: string;
+  existingTabs: string[];
+  error?: string;
+}> {
+  let spreadsheetId = '';
+  try {
+    spreadsheetId = assertFinDashMasterTarget();
+    const { accessToken } = await getWriteAccessTokenAndTarget();
+    const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=spreadsheetId,properties.title,sheets.properties.title`;
+    const response = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      return {
+        ok: false,
+        spreadsheetId,
+        existingTabs: [],
+        error: `Accès FinDash_Master refusé (HTTP ${response.status}) : ${errText.slice(0, 200)}`,
+      };
+    }
+    const json = (await response.json()) as {
+      properties?: { title?: string };
+      sheets?: Array<{ properties?: { title?: string } }>;
+    };
+    const existingTabs = (json.sheets ?? [])
+      .map((s) => s.properties?.title || '')
+      .filter(Boolean);
+    return {
+      ok: true,
+      spreadsheetId,
+      title: json.properties?.title,
+      existingTabs,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      spreadsheetId: spreadsheetId || (process.env.GOOGLE_SHEET_ID || FIN_DASH_MASTER_SPREADSHEET_ID),
+      existingTabs: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function listSpreadsheetTabNames(): Promise<string[]> {
+  const { accessToken, spreadsheetId } = await getWriteAccessTokenAndTarget();
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`;
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+  });
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Impossible de lister les onglets FinDash_Master (${response.status}): ${errText}`);
+  }
+  const json = (await response.json()) as {
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+  return (json.sheets ?? []).map((s) => s.properties?.title || '').filter(Boolean);
+}
+
+/**
+ * Crée un nouvel onglet dans `FinDash_Master` (idempotent si l'onglet existe déjà).
+ */
+export async function createSheetTab(
+  sheetName: string
+): Promise<{ created: boolean; sheetName: string }> {
+  const cleanName = String(sheetName || '').trim();
+  if (!cleanName) {
+    throw new Error("Le nom d'onglet Google Sheets ne peut pas être vide.");
+  }
+  const { accessToken, spreadsheetId } = await getWriteAccessTokenAndTarget();
+  const existing = await listSpreadsheetTabNames();
+  if (existing.some((t) => t.toLowerCase() === cleanName.toLowerCase())) {
+    return { created: false, sheetName: cleanName };
+  }
+
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      requests: [{ addSheet: { properties: { title: cleanName } } }],
+    }),
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Erreur création onglet "${cleanName}" (${response.status}): ${errText}`);
+  }
+  return { created: true, sheetName: cleanName };
+}
+
+/**
+ * Écrase une plage précise dans `FinDash_Master` sans jamais effacer l'onglet au préalable.
+ */
+export async function updateRange(
+  rangeA1: string,
+  values: (string | number | boolean)[][]
+): Promise<{ updatedRows: number; updatedRange: string }> {
+  const { accessToken, spreadsheetId } = await getWriteAccessTokenAndTarget();
+  if (!values || values.length === 0) {
+    return { updatedRows: 0, updatedRange: rangeA1 };
+  }
+
+  const sanitizedValues = values.map((row) => row.map((cell) => sanitizeSheetInputCell(cell)));
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    rangeA1
+  )}?valueInputOption=USER_ENTERED`;
+
+  const response = await fetch(url, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      majorDimension: 'ROWS',
+      values: sanitizedValues,
+    }),
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Erreur updateRange "${rangeA1}" (${response.status}): ${errText}`);
+  }
+
+  const json = (await response.json()) as {
+    updatedRows?: number;
+    updatedRange?: string;
+  };
+  lastBackendSyncIso = new Date().toISOString();
+  return {
+    updatedRows: json.updatedRows ?? values.length,
+    updatedRange: json.updatedRange ?? rangeA1,
+  };
+}
+
+/**
+ * Nettoie uniquement les lignes excédentaires après une écriture de plage (jamais d'effacement complet préalable).
+ */
+export async function clearTrailingRows(
+  sheetName: string,
+  startCol: string,
+  endCol: string,
+  fromRow: number,
+  endRow = 5000
+): Promise<{ clearedRange: string }> {
+  const { accessToken, spreadsheetId } = await getWriteAccessTokenAndTarget();
+  const safeFromRow = Math.max(2, Math.floor(fromRow));
+  const safeEndRow = Math.max(safeFromRow, Math.floor(endRow));
+  const escapedTab = `'${sheetName.replace(/'/g, "''")}'`;
+  const rangeA1 = `${escapedTab}!${startCol}${safeFromRow}:${endCol}${safeEndRow}`;
+
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
+    rangeA1
+  )}:clear`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({}),
+    signal: AbortSignal.timeout(EXTERNAL_FETCH_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Erreur clearTrailingRows "${rangeA1}" (${response.status}): ${errText}`);
+  }
+
+  const json = (await response.json()) as { clearedRange?: string };
+  memoryCache.delete(`sheet_${sheetName}`);
+  return {
+    clearedRange: json.clearedRange ?? rangeA1,
   };
 }
 

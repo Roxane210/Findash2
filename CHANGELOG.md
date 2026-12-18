@@ -6,6 +6,32 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.0] - 2026-12-18
+
+### ✨ Ajouté — Source de Vérité Locale, Portail de Saisie Unifié, Comptes Dynamiques & Harmonisation (#1 à #5)
+
+- **#1 Volet latéral enrichi & Voyant permanent Sheets (`src/components/Layout.tsx`)** :
+  - Affichage des montants exacts en euros (centimes conservés) sur l'ensemble des enveloppes, avec sous-ligne de variation quotidienne (`±X € (±Y %)`) uniquement sur les enveloppes cotées (`STOCK_PORTFOLIO`, `CRYPTO`), aucune fausse variation sur `Crowdfunding` ni `Dividendes`, ligne consolidée `PEA Enfants` dans *Suivi Familial & Outils*, accès direct **Portail de Saisie** (`/portal`) et **voyant permanent cliquable** d'état de sauvegarde vers `FinDash_Master` (Vert / Ambre / Rouge).
+- **#2 Poches de cash manuelles multidevises & Cohérence patrimoniale au centime près (`server/portfolioEngine.ts`, `src/pages/Overview.tsx`, `src/pages/History.tsx`)** :
+  - Suivi des poches de cash par journal dédié (`SOLDE_INITIAL`, `APPORT`, `RETRAIT`, `AJUSTEMENT`) dans la devise d'origine du compte, **jamais modifiées automatiquement** par les achats, ventes ou dividendes boursiers.
+  - Conversion en `€` au taux FX du jour et contribution strictement égale à `0 €` à la variation quotidienne (avec affichage `—` si valorisation veille `≤ 0 €`).
+  - Cohérence stricte au centime près (titres + cash) entre le volet latéral, `UnifiedPortfolioView`, `Overview.tsx` et *Bilan Vivant & Match Marché* (avec exclusion hermétique de `PEA_Cassio` / `PEA_Orphee` et lecture locale de `monthlySnapshots` dans `/history` sans appel Google Sheets).
+- **#3 Source de vérité locale atomique, Portail de Saisie Unifié, Réconciliation 2 niveaux & Backup Sheets sens unique** :
+  - Persistance locale atomique (`data/findash-ledger.json` + `data/findash-sync-state.json`) protégée par verrou séquentiel en mémoire et renommage atomique (`server/ledgerStore.ts`), sauvegardée sur 30 jours glissants avec protection permanente des archives `pre-migration-*` et `pre-restore-*` (`server/backupService.ts`).
+  - **Portail de Saisie Unifié** (`/portal`, `src/components/UnifiedEntryPortal.tsx`) : 4 onglets (**Bourse & ETF**, **Cryptomonnaies**, **Hors-Bourse & AV**, **Crowdfunding**) sur 3 colonnes, simulation PRU/stock/encours en direct (`POST /api/ledger/simulate`), montant total éditable sur Achat, contrôle chronologique bloquant tout stock négatif lors d'ajout/édition/suppression, note informative sur opération antérieure au dernier arrêté figé, et passage automatique Crowdfunding en statut `REPAID` à `0 €`.
+  - **Import initial & Réconciliation à 2 niveaux (`server/migrationService.ts`, `src/components/SettingsV450Panels.tsx`)** : import de `FinDash_Master` excluant exactement les 14 libellés doublons de `Patrimoine` (Annexe 2.4.A), respectant l'ordre antéchronologique `PEA_Cassio`/`PEA_Orphee`, les devises/FX `Revolut_action_data`, `Historique`/`Historique_Tableau` → `monthlySnapshots` et les 7 poches `peaCashPockets` conservées en archive dans `data/findash-settings.json` ; contrôle Niveau 1 (seuil `0,01` avec confirmation explicite requise au-delà) + Niveau 2 à jeu de cours identique, plus restauration manuelle de secours.
+  - **Réplication Google Sheets en sens unique (`server/sheetsBackupAdapter.ts`, `server/googleSheetsService.ts`, `server/snapshotCronService.ts`, `server.ts`)** : cible strictement verrouillée sur `FinDash_Master` (`1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`), vérification des droits Éditeur et rattrapage `startupCatchupSync()` au démarrage, écriture asynchrone regroupée (2,5 s) par **écrasement de plage suivi du nettoyage des seules lignes excédentaires** (jamais d'effacement préalable ; `Patrimoine` écrit uniquement sur `G:J`), journal des 20 dernières synchronisations et arrêtés mensuels générés localement dans `monthlySnapshots` avant réplication.
+- **#4 Cycle de vie dynamique des comptes (`server/apiRouter.ts`, `SettingsV450Panels.tsx`)** :
+  - Création d'enveloppes (`STOCK_PORTFOLIO`, `SAVINGS`, `LIFE_INSURANCE`, `CRYPTO`, `CROWDFUNDING`, `OTHER`) générant un `sheetTabName` nettoyé, unique insensible à la casse et verrouillé (nouvel onglet 11 colonnes dédié par portefeuille `#4`), édition limitée (*Nom*, *Bloqué*), clôture logique refusée en `409 Conflict` si titres ou solde ≠ `0`, filtre *« Afficher les comptes clos »* avec consultation en lecture seule et réouverture.
+- **#5 Unification complète des portefeuilles boursiers (`src/components/UnifiedPortfolioView.tsx`, `src/App.tsx`)** :
+  - Gabarit unique `LiveUnifiedPortfolioView` pour tous les portefeuilles existants et dynamiques (`/portfolio/:accountId`) avec sélecteur **Consolidé / PEA Cassio / PEA Orphée** sur `PEA Enfants`.
+
+### 🔧 Nettoyé & Refactoré (Audit #5)
+
+- Suppression des 7 anciens composants/pages portefeuilles dupliqués (`src/pages/PEA.tsx`, `src/pages/PEAFrance.tsx`, `src/pages/PEAPME.tsx`, `src/pages/CTO.tsx`, `src/pages/Revolut.tsx`, `src/pages/PEAEnfants.tsx`, `src/components/PortfolioPage.tsx`), suppression du mode maquette temporaire `?mock=v450` et de `src/mocks/v450MockData.ts` après extraction des types partagés dans `src/services/v450LedgerTypes.ts` (code-splitting Vite nettoyé sans avertissement d'import mixte).
+
+---
+
 ## [4.4.0] - 2026-12-14
 
 ### ✨ Ajouté — Lot 2 : Ergonomie « Lecture en 3 secondes », IA 2.0 & Refactoring modulaire

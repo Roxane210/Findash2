@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { fetchSheetData } from '../services/googleSheets';
+import { fetchSheetData, apiFetch } from '../services/googleSheets';
 import type { SheetRow } from '../services/financialParsers';
 import {
   fetchBenchmarks,
@@ -88,7 +88,93 @@ export interface AssetItem {
   typeRaw: string;
   isLiveSynced?: boolean;
   isSyntheticPeaCash?: boolean;
+  accountId?: string;
   raw: SheetRow;
+}
+
+interface OverviewLedgerSummaryPayload {
+  success: boolean;
+  dataSourceMode: 'sheets' | 'local_master';
+  ledger: {
+    accounts: Array<{
+      id: string;
+      name: string;
+      type: 'STOCK_PORTFOLIO' | 'SAVINGS' | 'LIFE_INSURANCE' | 'CRYPTO' | 'CROWDFUNDING' | 'OTHER';
+      scope: 'household' | 'family_children';
+      locked: boolean;
+      currency: string;
+      status: 'active' | 'closed';
+      sheetTabName: string;
+    }>;
+    crowdfundingProjects: Array<{
+      id: string;
+      accountId: string;
+      annualRate: number;
+      remainingCapital: number;
+      status: 'ACTIVE' | 'REPAID';
+    }>;
+    monthlySnapshots: Array<{
+      id: string;
+      date: string;
+      timestampStr?: string;
+      netWorthEur: number;
+    }>;
+  };
+  summary: {
+    accountsById: Record<
+      string,
+      {
+        account: {
+          id: string;
+          name: string;
+          type: string;
+          scope: 'household' | 'family_children';
+          locked: boolean;
+          currency: string;
+          status: 'active' | 'closed';
+        };
+        stocksValueEur: number;
+        cashOrigin: number;
+        cashEur: number;
+        totalValueEur: number;
+        dailyChangeEur: number;
+        dailyChangePct: number | null;
+        latentGainEur: number;
+        latentGainPct: number | null;
+        hasStaleQuote: boolean;
+      }
+    >;
+    household: {
+      totalValueEur: number;
+      equitiesTotalEur: number;
+      cryptoTotalEur: number;
+      crowdfundingTotalEur: number;
+      offMarketTotalEur: number;
+      dailyChangeEur: number;
+      dailyChangePct: number | null;
+      availableEur: number;
+      blockedEur: number;
+    };
+    familyChildren: {
+      totalValueEur: number;
+      stocksValueEur: number;
+      cashEur: number;
+    };
+  };
+}
+
+const CORE_BILAN_STOCK_IDS = new Set([
+  'pea_principal',
+  'pea_france',
+  'pea_pme',
+  'cto',
+  'revolut',
+]);
+
+function formatIsoDateToFrTimestamp(isoDate: string): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoDate;
+  return `${m[3]}/${m[2]}/${m[1]} 23:59:00`;
 }
 
 interface ChartCategorySlice {
@@ -314,6 +400,9 @@ export default function Overview() {
 
   const [heroHorizon, setHeroHorizon] = useState<HeroVariationHorizon>('LAST');
   const [historyRaw, setHistoryRaw] = useState<SheetRow[]>([]);
+  const [ledgerSummary, setLedgerSummary] = useState<OverviewLedgerSummaryPayload | null>(null);
+  const [freezingSnapshot, setFreezingSnapshot] = useState(false);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isSnapshotOpen, setIsSnapshotOpen] = useState(false);
@@ -439,11 +528,39 @@ export default function Overview() {
     setLoading(true);
     setError(null);
     try {
-      const historiqueData = await fetchSheetData('Historique').catch((err: unknown) => {
-        console.warn('Historique fetch error:', err);
-        return [] as SheetRow[];
-      });
-      setHistoryRaw(historiqueData || []);
+      let localPayload: OverviewLedgerSummaryPayload | null = null;
+      try {
+        const res = await apiFetch('/api/ledger/summary');
+        if (res.ok) {
+          const json = (await res.json()) as OverviewLedgerSummaryPayload;
+          if (
+            json.success &&
+            (json.dataSourceMode === 'local_master' || json.ledger.accounts.length > 0)
+          ) {
+            localPayload = json;
+          }
+        }
+      } catch {
+        // Fallback vers Google Sheets si endpoint indisponible
+      }
+
+      if (localPayload) {
+        setLedgerSummary(localPayload);
+        const localHistoryRows: SheetRow[] = [...localPayload.ledger.monthlySnapshots]
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .map((snap) => ({
+            Date: snap.timestampStr || formatIsoDateToFrTimestamp(snap.date),
+            'Total Patrimoine': snap.netWorthEur,
+          }));
+        setHistoryRaw(localHistoryRows);
+      } else {
+        setLedgerSummary(null);
+        const historiqueData = await fetchSheetData('Historique').catch((err: unknown) => {
+          console.warn('Historique fetch error:', err);
+          return [] as SheetRow[];
+        });
+        setHistoryRaw(historiqueData || []);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erreur lors du chargement des données';
       setError(msg);
@@ -456,13 +573,130 @@ export default function Overview() {
     void loadData();
   }, [loadData, syncVersion]);
 
+  useEffect(() => {
+    const onLedgerUpdated = () => {
+      void loadData();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
+  }, [loadData]);
+
+  const isLocalLedgerActive = Boolean(
+    ledgerSummary &&
+      (ledgerSummary.dataSourceMode === 'local_master' || ledgerSummary.ledger.accounts.length > 0)
+  );
+
+  const handleFreezeLocalSnapshot = useCallback(async () => {
+    setFreezingSnapshot(true);
+    setSnapshotNotice(null);
+    try {
+      const res = await apiFetch('/api/sheets/snapshot-cron-run', { method: 'POST' });
+      const json = (await res.json()) as { success?: boolean; error?: string; snapshotDate?: string };
+      if (!res.ok || json.success === false) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      await loadData();
+      window.dispatchEvent(new CustomEvent('findash:ledger-updated'));
+      setSnapshotNotice('Arrêté enregistré dans monthlySnapshots local (et répliqué vers FinDash_Master).');
+    } catch (err: unknown) {
+      setSnapshotNotice(
+        err instanceof Error ? err.message : 'Erreur lors de la création de l’arrêté local.'
+      );
+    } finally {
+      setFreezingSnapshot(false);
+    }
+  }, [loadData]);
+
   const LIVE_SYNCED_ENVELOPE_NAMES = useMemo(
     () => new Set(['PEA', 'PEA France', 'PEA-PME', 'CTO', 'Revolut', 'Crypto', 'Crowdfunding']),
     []
   );
 
-  // 1. Consommer directement les lignes canoniques unifiées de PortfolioTotalsContext (zéro recalcul parallèle)
+  // 1. Consommer soit le moteur unifié local (v4.5.0), soit les lignes canoniques de PortfolioTotalsContext
   const parsedItems: AssetItem[] = useMemo(() => {
+    if (isLocalLedgerActive && ledgerSummary) {
+      return ledgerSummary.ledger.accounts
+        .filter((acc) => acc.scope === 'household' && acc.status === 'active')
+        .map((acc) => {
+          const val = ledgerSummary.summary.accountsById[acc.id];
+          const amount = val?.totalValueEur ?? 0;
+          if (acc.type === 'STOCK_PORTFOLIO') {
+            return {
+              name: acc.name,
+              category: CATEGORY_CONFIG.bourse.label,
+              categoryKey: 'bourse' as PatrimoineCategoryKey,
+              value: amount,
+              originalValue: amount,
+              isBlocked: acc.locked,
+              isDebt: false,
+              typeRaw: acc.currency !== 'EUR' ? `Bourse (${acc.currency})` : 'Bourse',
+              isLiveSynced: true,
+              accountId: acc.id,
+              raw: {},
+            };
+          }
+          if (acc.type === 'CRYPTO') {
+            return {
+              name: acc.name,
+              category: CATEGORY_CONFIG.crypto.label,
+              categoryKey: 'crypto' as PatrimoineCategoryKey,
+              value: amount,
+              originalValue: amount,
+              isBlocked: acc.locked,
+              isDebt: false,
+              typeRaw: 'Cryptomonnaie',
+              isLiveSynced: true,
+              accountId: acc.id,
+              raw: {},
+            };
+          }
+          if (acc.type === 'CROWDFUNDING') {
+            return {
+              name: acc.name,
+              category: CATEGORY_CONFIG.crowdfunding.label,
+              categoryKey: 'crowdfunding' as PatrimoineCategoryKey,
+              value: amount,
+              originalValue: amount,
+              isBlocked: acc.locked,
+              isDebt: false,
+              typeRaw: 'Crowdfunding',
+              isLiveSynced: true,
+              accountId: acc.id,
+              raw: {},
+            };
+          }
+          const typeHint =
+            acc.type === 'LIFE_INSURANCE'
+              ? 'Assurance vie'
+              : acc.type === 'SAVINGS'
+                ? 'Épargne'
+                : 'Autre';
+          const detected = detectPatrimoineCategory(acc.name, typeHint, amount);
+          const isDebt = amount < 0 || detected.isDebt;
+          const catKey: PatrimoineCategoryKey = isDebt
+            ? 'passif'
+            : detected.categoryKey !== 'autre'
+              ? detected.categoryKey
+              : acc.type === 'SAVINGS' || acc.type === 'LIFE_INSURANCE'
+                ? 'epargne'
+                : 'autre';
+          const normalizedVal = isDebt ? -Math.abs(amount) : amount;
+          return {
+            name: acc.name,
+            category: (CATEGORY_CONFIG[catKey] || CATEGORY_CONFIG.autre).label,
+            categoryKey: catKey,
+            value: normalizedVal,
+            originalValue: amount,
+            isBlocked: acc.locked,
+            isDebt,
+            typeRaw: typeHint,
+            isLiveSynced: false,
+            accountId: acc.id,
+            raw: {},
+          };
+        });
+    }
+
     return patrimoineSnapshotItems.map((item) => {
       const detected = detectPatrimoineCategory(item.name, item.type, item.value);
       const isDebt = item.value < 0 || detected.isDebt;
@@ -488,7 +722,111 @@ export default function Overview() {
         raw: {},
       };
     });
-  }, [patrimoineSnapshotItems, LIVE_SYNCED_ENVELOPE_NAMES]);
+  }, [isLocalLedgerActive, ledgerSummary, patrimoineSnapshotItems, LIVE_SYNCED_ENVELOPE_NAMES]);
+
+  const effectiveOverviewTotal =
+    isLocalLedgerActive && ledgerSummary
+      ? ledgerSummary.summary.household.totalValueEur
+      : overviewTotal;
+
+  const effectiveConsolidatedEquities =
+    isLocalLedgerActive && ledgerSummary
+      ? ledgerSummary.summary.household.equitiesTotalEur
+      : consolidatedEquitiesHousehold;
+
+  const localCashStats = useMemo(() => {
+    if (!isLocalLedgerActive || !ledgerSummary) {
+      return {
+        blockedPeaCashEur: personalPeaCashTotal,
+        availableStockCashEur: householdAvailableCashAddedEur,
+        peaLockedStocksEur: peaTotal + peaPmeTotal + peaFranceStocksTotal,
+      };
+    }
+    let blockedPeaCashEur = 0;
+    let availableStockCashEur = 0;
+    let peaLockedStocksEur = 0;
+    for (const acc of ledgerSummary.ledger.accounts) {
+      if (acc.scope !== 'household' || acc.status !== 'active' || acc.type !== 'STOCK_PORTFOLIO') {
+        continue;
+      }
+      const val = ledgerSummary.summary.accountsById[acc.id];
+      if (!val) continue;
+      if (acc.locked) {
+        blockedPeaCashEur += val.cashEur;
+        peaLockedStocksEur += val.stocksValueEur;
+      } else {
+        availableStockCashEur += val.cashEur;
+      }
+    }
+    return {
+      blockedPeaCashEur: round2(blockedPeaCashEur),
+      availableStockCashEur: round2(availableStockCashEur),
+      peaLockedStocksEur: round2(peaLockedStocksEur),
+    };
+  }, [
+    isLocalLedgerActive,
+    ledgerSummary,
+    personalPeaCashTotal,
+    householdAvailableCashAddedEur,
+    peaTotal,
+    peaPmeTotal,
+    peaFranceStocksTotal,
+  ]);
+
+  const extraDynamicStockAccounts = useMemo(() => {
+    if (!isLocalLedgerActive || !ledgerSummary) return [];
+    return ledgerSummary.ledger.accounts
+      .filter(
+        (acc) =>
+          acc.scope === 'household' &&
+          acc.status === 'active' &&
+          acc.type === 'STOCK_PORTFOLIO' &&
+          !CORE_BILAN_STOCK_IDS.has(acc.id)
+      )
+      .map((acc) => ({
+        account: acc,
+        valuation: ledgerSummary.summary.accountsById[acc.id],
+      }))
+      .filter((entry) => Boolean(entry.valuation));
+  }, [isLocalLedgerActive, ledgerSummary]);
+
+  const effectiveChildren = useMemo(() => {
+    if (!isLocalLedgerActive || !ledgerSummary) {
+      return {
+        cassioStocks: peaCassioTotal,
+        cassioCash: peaCassioCash,
+        cassioTotal: peaCassioAccountTotal,
+        orpheeStocks: peaOrpheeTotal,
+        orpheeCash: peaOrpheeCash,
+        orpheeTotal: peaOrpheeAccountTotal,
+        combinedTotal: childrenCombinedTotal,
+        combinedCash: childrenPeaCashTotal,
+      };
+    }
+    const cassio = ledgerSummary.summary.accountsById['pea_cassio'];
+    const orphee = ledgerSummary.summary.accountsById['pea_orphee'];
+    return {
+      cassioStocks: cassio?.stocksValueEur ?? 0,
+      cassioCash: cassio?.cashEur ?? 0,
+      cassioTotal: cassio?.totalValueEur ?? 0,
+      orpheeStocks: orphee?.stocksValueEur ?? 0,
+      orpheeCash: orphee?.cashEur ?? 0,
+      orpheeTotal: orphee?.totalValueEur ?? 0,
+      combinedTotal: ledgerSummary.summary.familyChildren.totalValueEur,
+      combinedCash: ledgerSummary.summary.familyChildren.cashEur,
+    };
+  }, [
+    isLocalLedgerActive,
+    ledgerSummary,
+    peaCassioTotal,
+    peaCassioCash,
+    peaCassioAccountTotal,
+    peaOrpheeTotal,
+    peaOrpheeCash,
+    peaOrpheeAccountTotal,
+    childrenCombinedTotal,
+    childrenPeaCashTotal,
+  ]);
 
   const rawSheetTotalsByCategory = useMemo(() => {
     let epargne = 0;
@@ -517,9 +855,11 @@ export default function Overview() {
       .reduce((sum, i) => sum + Math.abs(i.value), 0);
     const computedNetWorth = grossFromItems - totalDebts;
     const netWorth =
-      overviewTotal > 0 ? round2(overviewTotal) : round2(computedNetWorth);
+      effectiveOverviewTotal > 0 ? round2(effectiveOverviewTotal) : round2(computedNetWorth);
     const grossAssets =
-      parsedItems.length === 0 && overviewTotal > 0 ? overviewTotal : round2(grossFromItems);
+      parsedItems.length === 0 && effectiveOverviewTotal > 0
+        ? effectiveOverviewTotal
+        : round2(grossFromItems);
 
     const availableTotal = round2(
       parsedItems
@@ -619,7 +959,7 @@ export default function Overview() {
       topHoldings,
       totalItems: parsedItems.length,
     };
-  }, [parsedItems, overviewTotal]);
+  }, [parsedItems, effectiveOverviewTotal]);
 
   const availableTypeOptions = useMemo(() => {
     return metrics.typeBreakdown.map((t) => ({
@@ -720,16 +1060,34 @@ export default function Overview() {
 
   const smartAlertsInput = useMemo<SmartAlertsInput>(() => {
     const annualDividends = Math.max(trailing12MonthsDividends, currentYearDividends);
+    const localCryptoEur =
+      isLocalLedgerActive && ledgerSummary
+        ? ledgerSummary.summary.household.cryptoTotalEur
+        : cryptoTotal;
+    const localPeaFranceCash =
+      isLocalLedgerActive && ledgerSummary
+        ? ledgerSummary.summary.accountsById['pea_france']?.cashEur ?? 0
+        : peaFranceCash;
+    const localPockets =
+      isLocalLedgerActive && ledgerSummary
+        ? {
+            PEA: ledgerSummary.summary.accountsById['pea_principal']?.cashEur ?? 0,
+            PEA_FRANCE: ledgerSummary.summary.accountsById['pea_france']?.cashEur ?? 0,
+            PEA_PME: ledgerSummary.summary.accountsById['pea_pme']?.cashEur ?? 0,
+            PEA_CASSIO: ledgerSummary.summary.accountsById['pea_cassio']?.cashEur ?? 0,
+            PEA_ORPHEE: ledgerSummary.summary.accountsById['pea_orphee']?.cashEur ?? 0,
+          }
+        : peaCashPockets;
     return {
-      peaCashPockets,
-      sheetReconciledPeaFranceCashEur: peaFranceCash,
+      peaCashPockets: localPockets,
+      sheetReconciledPeaFranceCashEur: localPeaFranceCash,
       monthlyIncomeContributionEur: advisorPreferences.defaultMonthlyIncomeContributionEur,
       estimatedMonthlyDividendsEur: annualDividends > 0 ? annualDividends / 12 : 0,
       eurUsdRate: marketSummary?.eurUsd?.rate ?? null,
       eurUsdChangePct: marketSummary?.eurUsd?.changePercent ?? null,
       grossPatrimoineEur: metrics.grossAssets,
-      consolidatedEquitiesHouseholdEur: consolidatedEquitiesHousehold,
-      cryptoTotalEur: cryptoTotal,
+      consolidatedEquitiesHouseholdEur: effectiveConsolidatedEquities,
+      cryptoTotalEur: localCryptoEur,
       crowdfundingOverdueCount,
       positions: householdEquityPositions,
       topHoldingName: topHolding?.name,
@@ -737,11 +1095,13 @@ export default function Overview() {
     };
   }, [
     advisorPreferences.defaultMonthlyIncomeContributionEur,
-    consolidatedEquitiesHousehold,
     crowdfundingOverdueCount,
     cryptoTotal,
     currentYearDividends,
+    effectiveConsolidatedEquities,
     householdEquityPositions,
+    isLocalLedgerActive,
+    ledgerSummary,
     marketSummary?.eurUsd?.changePercent,
     marketSummary?.eurUsd?.rate,
     metrics.grossAssets,
@@ -764,6 +1124,55 @@ export default function Overview() {
   }, [fiscalOverrides]);
 
   const bilanInput = useMemo<BuildBilanVivantInput>(() => {
+    if (isLocalLedgerActive && ledgerSummary) {
+      const byId = ledgerSummary.summary.accountsById;
+      const peaPrincipal = byId['pea_principal'];
+      const peaFrance = byId['pea_france'];
+      const peaPme = byId['pea_pme'];
+      const cto = byId['cto'];
+      const revolut = byId['revolut'];
+      const cryptoMain = byId['crypto_main'];
+      const cassio = byId['pea_cassio'];
+      const orphee = byId['pea_orphee'];
+
+      const cfInterest = ledgerSummary.ledger.crowdfundingProjects
+        .filter((p) => p.status === 'ACTIVE')
+        .reduce((sum, p) => sum + (p.remainingCapital * p.annualRate) / 100, 0);
+
+      return {
+        peaTotalEur: peaPrincipal?.stocksValueEur ?? 0,
+        peaLatentGainEur: peaPrincipal?.latentGainEur ?? 0,
+        peaFranceStocksEur: peaFrance?.stocksValueEur ?? 0,
+        peaFranceSheetCashEur: peaFrance?.cashEur ?? 0,
+        peaFranceAccountTotalEur: peaFrance?.totalValueEur ?? 0,
+        peaFranceLatentGainEur: peaFrance?.latentGainEur ?? 0,
+        peaPmeTotalEur: peaPme?.stocksValueEur ?? 0,
+        peaPmeLatentGainEur: peaPme?.latentGainEur ?? 0,
+        ctoTotalEur: cto?.totalValueEur ?? 0,
+        ctoLatentGainEur: cto?.latentGainEur ?? 0,
+        revolutTotalEur: revolut?.totalValueEur ?? 0,
+        revolutLatentGainEur: revolut?.latentGainEur ?? 0,
+        cryptoTotalEur: ledgerSummary.summary.household.cryptoTotalEur,
+        cryptoLatentGainEur: cryptoMain?.latentGainEur ?? 0,
+        crowdfundingTotalEur: ledgerSummary.summary.household.crowdfundingTotalEur,
+        crowdfundingAnnualInterestEur:
+          cfInterest > 0 ? round2(cfInterest) : crowdfundingAnnualInterestEur,
+        savingsTotalEur: rawSheetTotalsByCategory.epargne,
+        realEstateTotalEur: rawSheetTotalsByCategory.immobilier,
+        peaCashPockets: {
+          PEA: peaPrincipal?.cashEur ?? 0,
+          PEA_FRANCE: peaFrance?.cashEur ?? 0,
+          PEA_PME: peaPme?.cashEur ?? 0,
+          PEA_CASSIO: cassio?.cashEur ?? 0,
+          PEA_ORPHEE: orphee?.cashEur ?? 0,
+        },
+        grossPatrimoineEur: ledgerSummary.summary.household.totalValueEur,
+        pocketOverrides,
+        marketBenchmarks: benchmarks,
+        includeChildren: false,
+      };
+    }
+
     return {
       peaTotalEur: peaTotal,
       peaLatentGainEur: peaLatentGain,
@@ -798,6 +1207,8 @@ export default function Overview() {
     cryptoTotal,
     ctoLatentGain,
     ctoTotal,
+    isLocalLedgerActive,
+    ledgerSummary,
     metrics.grossAssets,
     overviewTotal,
     peaCashPockets,
@@ -834,18 +1245,20 @@ export default function Overview() {
   }, []);
 
   const peaShareOfEquitiesPct =
-    consolidatedEquitiesHousehold > 0
-      ? ((peaTotal + peaPmeTotal + peaFranceStocksTotal) / consolidatedEquitiesHousehold) * 100
+    effectiveConsolidatedEquities > 0
+      ? (localCashStats.peaLockedStocksEur / effectiveConsolidatedEquities) * 100
       : 0;
 
   const displayedNetWorth =
     taxMode === 'net'
-      ? netOverviewTotal > 0
-        ? netOverviewTotal
-        : Math.max(0, metrics.netWorth - estimatedLatentTaxTotal)
+      ? isLocalLedgerActive
+        ? Math.max(0, metrics.netWorth - estimatedLatentTaxTotal)
+        : netOverviewTotal > 0
+          ? netOverviewTotal
+          : Math.max(0, metrics.netWorth - estimatedLatentTaxTotal)
       : metrics.netWorth;
 
-  if ((loading || contextLoading) && overviewTotal === 0 && parsedItems.length === 0) {
+  if ((loading || contextLoading) && effectiveOverviewTotal === 0 && parsedItems.length === 0) {
     return <DashboardPageSkeleton rows={6} />;
   }
 
@@ -910,7 +1323,12 @@ export default function Overview() {
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
               Patrimoine Global
             </h1>
-            {isUsingCachedFallback ? (
+            {isLocalLedgerActive ? (
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                <CheckCircle2 className="w-3 h-3 mr-1 text-emerald-400" aria-hidden="true" />
+                Source de vérité locale
+              </span>
+            ) : isUsingCachedFallback ? (
               <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
                 <AlertCircle className="w-3 h-3 mr-1 text-amber-400" aria-hidden="true" />
                 Cache hors-ligne
@@ -930,12 +1348,23 @@ export default function Overview() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={() => setIsSnapshotOpen(true)}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap"
-            title="Enregistrer un relevé daté du patrimoine dans Google Sheets"
+            disabled={freezingSnapshot}
+            onClick={() => {
+              if (isLocalLedgerActive) {
+                void handleFreezeLocalSnapshot();
+              } else {
+                setIsSnapshotOpen(true);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-60"
+            title={
+              isLocalLedgerActive
+                ? 'Enregistrer un arrêté daté dans monthlySnapshots local et FinDash_Master'
+                : 'Enregistrer un relevé daté du patrimoine dans Google Sheets'
+            }
           >
             <Save className="w-4 h-4" aria-hidden="true" />
-            <span>Figer le patrimoine</span>
+            <span>{freezingSnapshot ? 'Enregistrement…' : 'Figer le patrimoine'}</span>
           </button>
 
           <Link
@@ -1017,8 +1446,9 @@ export default function Overview() {
               >
                 <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
                 <span>
-                  dont cash PEA bloqué : {formatEUR(personalPeaCashTotal)}
-                  {householdBlockedCashAddedEur > 0 &&
+                  dont cash PEA bloqué : {formatEUR(localCashStats.blockedPeaCashEur)}
+                  {!isLocalLedgerActive &&
+                    householdBlockedCashAddedEur > 0 &&
                     householdBlockedCashAddedEur !== personalPeaCashTotal && (
                       <span className="text-zinc-300">
                         {' '}
@@ -1027,16 +1457,18 @@ export default function Overview() {
                     )}
                 </span>
               </Link>
-              {householdAvailableCashAddedEur > 0 && (
+              {localCashStats.availableStockCashEur > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
                   <Link
                     to="/actions-globales"
                     className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/25 font-mono tabular-nums font-medium transition-colors"
-                    title="Espèces disponibles sur CTO et Revolut (hors Google Sheets)"
+                    title="Espèces disponibles sur CTO, Revolut et portefeuilles non bloqués"
                   >
                     <Unlock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                    <span>dont cash CTO/Revolut dispo : {formatEUR(householdAvailableCashAddedEur)}</span>
+                    <span>
+                      dont cash CTO/Revolut dispo : {formatEUR(localCashStats.availableStockCashEur)}
+                    </span>
                   </Link>
                 </>
               )}
@@ -1193,16 +1625,41 @@ export default function Overview() {
       {/* ====================================================================
           ÉTAGE 1b / 2 — Centre d'Action unifié (replié par défaut)
           ==================================================================== */}
+      {snapshotNotice && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center justify-between gap-2">
+          <span>{snapshotNotice}</span>
+          <button
+            type="button"
+            onClick={() => setSnapshotNotice(null)}
+            className="underline text-[11px] cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       <motion.div variants={itemVariants}>
         <OverviewActionCenter
-          isUsingCachedFallback={isUsingCachedFallback}
+          isUsingCachedFallback={isLocalLedgerActive ? false : isUsingCachedFallback}
           isLoading={loading}
-          onRetrySync={() => void forceSyncAll().then(() => loadData())}
-          dataSourceMode={dataSourceMode}
-          neutralizedPatrimoineDuplicates={neutralizedPatrimoineDuplicates}
-          pendingCashDriftsCount={pendingHouseholdDrifts.length + pendingChildrenDrifts.length}
+          onRetrySync={() =>
+            isLocalLedgerActive ? void loadData() : void forceSyncAll().then(() => loadData())
+          }
+          dataSourceMode={isLocalLedgerActive ? 'journal_first' : dataSourceMode}
+          neutralizedPatrimoineDuplicates={
+            isLocalLedgerActive ? [] : neutralizedPatrimoineDuplicates
+          }
+          pendingCashDriftsCount={
+            isLocalLedgerActive ? 0 : pendingHouseholdDrifts.length + pendingChildrenDrifts.length
+          }
           alertsInput={smartAlertsInput}
-          onOpenSnapshotModal={() => setIsSnapshotOpen(true)}
+          onOpenSnapshotModal={() => {
+            if (isLocalLedgerActive) {
+              void handleFreezeLocalSnapshot();
+            } else {
+              setIsSnapshotOpen(true);
+            }
+          }}
         />
       </motion.div>
 
@@ -1259,12 +1716,59 @@ export default function Overview() {
       {(overviewTab === 'synthese' || overviewTab === 'tout') && (
         <>
           {/* Bilan Vivant & Match Marché par poche */}
-          <motion.div variants={itemVariants}>
+          <motion.div variants={itemVariants} className="space-y-4">
             <BilanVivantTable
               bilanInput={bilanInput}
               benchmarksLoading={benchmarksLoading}
               onSelectCategory={handleSelectBilanCategory}
             />
+
+            {extraDynamicStockAccounts.length > 0 && (
+              <Card className="bg-zinc-900/60 border-emerald-500/20">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                    <span>
+                      Portefeuilles boursiers dynamiques ({extraDynamicStockAccounts.length})
+                    </span>
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Comptes créés dynamiquement intégrés au total Foyer ci-dessus (titres + cash).
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {extraDynamicStockAccounts.map(({ account, valuation }) => {
+                    const weightPct =
+                      metrics.grossAssets > 0
+                        ? (valuation.totalValueEur / metrics.grossAssets) * 100
+                        : 0;
+                    return (
+                      <Link
+                        key={account.id}
+                        to={`/portfolio/${encodeURIComponent(account.id)}`}
+                        className="p-3.5 rounded-xl bg-zinc-950/60 border border-white/10 hover:border-emerald-500/40 transition-colors space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-zinc-100 truncate">
+                            {account.name}
+                          </span>
+                          <span className="text-[11px] font-mono text-zinc-400">
+                            {weightPct.toFixed(1)} %
+                          </span>
+                        </div>
+                        <div className="text-base font-bold font-mono tabular-nums text-white">
+                          {formatEUR(valuation.totalValueEur)}
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                          <span>Titres : {formatEUR(valuation.stocksValueEur)}</span>
+                          <span>Cash : {formatEUR(valuation.cashEur)}</span>
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </CardContent>
+              </Card>
+            )}
           </motion.div>
 
           {/* Graphiques Principaux : Évolution Historique */}
@@ -1532,15 +2036,17 @@ export default function Overview() {
                     PEA Cassio
                   </span>
                   <span className="text-[11px] font-mono tabular-nums text-blue-400">
-                    Cash : {formatEUR(peaCassioCash)}
+                    Cash : {formatEUR(effectiveChildren.cassioCash)}
                   </span>
                 </div>
                 <div className="text-xl font-bold font-mono tabular-nums text-zinc-100">
-                  {formatEUR(peaCassioAccountTotal)}
+                  {formatEUR(effectiveChildren.cassioTotal)}
                 </div>
                 <div className="text-xs font-mono tabular-nums text-zinc-400 flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-                  <span>Titres : {formatEUR(peaCassioTotal)}</span>
-                  <span className="text-blue-400">Espèces : {formatEUR(peaCassioCash)}</span>
+                  <span>Titres : {formatEUR(effectiveChildren.cassioStocks)}</span>
+                  <span className="text-blue-400">
+                    Espèces : {formatEUR(effectiveChildren.cassioCash)}
+                  </span>
                 </div>
               </div>
 
@@ -1551,15 +2057,17 @@ export default function Overview() {
                     PEA Orphée
                   </span>
                   <span className="text-[11px] font-mono tabular-nums text-blue-400">
-                    Cash : {formatEUR(peaOrpheeCash)}
+                    Cash : {formatEUR(effectiveChildren.orpheeCash)}
                   </span>
                 </div>
                 <div className="text-xl font-bold font-mono tabular-nums text-zinc-100">
-                  {formatEUR(peaOrpheeAccountTotal)}
+                  {formatEUR(effectiveChildren.orpheeTotal)}
                 </div>
                 <div className="text-xs font-mono tabular-nums text-zinc-400 flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-                  <span>Titres : {formatEUR(peaOrpheeTotal)}</span>
-                  <span className="text-blue-400">Espèces : {formatEUR(peaOrpheeCash)}</span>
+                  <span>Titres : {formatEUR(effectiveChildren.orpheeStocks)}</span>
+                  <span className="text-blue-400">
+                    Espèces : {formatEUR(effectiveChildren.orpheeCash)}
+                  </span>
                 </div>
               </div>
 
@@ -1574,11 +2082,16 @@ export default function Overview() {
                   </span>
                 </div>
                 <div className="text-xl font-bold font-mono tabular-nums text-zinc-100">
-                  {formatEUR(childrenCombinedTotal)}
+                  {formatEUR(effectiveChildren.combinedTotal)}
                 </div>
                 <div className="text-xs font-mono tabular-nums text-zinc-400 flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-                  <span>Titres : {formatEUR(peaCassioTotal + peaOrpheeTotal)}</span>
-                  <span className="text-blue-400">Cash PEA : {formatEUR(childrenPeaCashTotal)}</span>
+                  <span>
+                    Titres :{' '}
+                    {formatEUR(effectiveChildren.cassioStocks + effectiveChildren.orpheeStocks)}
+                  </span>
+                  <span className="text-blue-400">
+                    Cash PEA : {formatEUR(effectiveChildren.combinedCash)}
+                  </span>
                 </div>
               </div>
             </div>
@@ -1955,13 +2468,21 @@ export default function Overview() {
                         if (item.isSyntheticPeaCash) {
                           navLink = '/ai-analysis?focus=versement';
                         } else if (item.categoryKey === 'bourse') {
-                          const lower = item.name.toLowerCase();
-                          if (lower.includes('revolut')) navLink = '/revolut';
-                          else if (lower.includes('cto')) navLink = '/cto';
-                          else if (lower.includes('pme')) navLink = '/pea-pme';
-                          else if (lower.includes('pea france') || lower.includes('pea_france'))
-                            navLink = '/pea-france';
-                          else navLink = '/pea';
+                          if (item.accountId === 'revolut') navLink = '/revolut';
+                          else if (item.accountId === 'cto') navLink = '/cto';
+                          else if (item.accountId === 'pea_pme') navLink = '/pea-pme';
+                          else if (item.accountId === 'pea_france') navLink = '/pea-france';
+                          else if (item.accountId === 'pea_principal') navLink = '/pea';
+                          else if (item.accountId) navLink = `/portfolio/${encodeURIComponent(item.accountId)}`;
+                          else {
+                            const lower = item.name.toLowerCase();
+                            if (lower.includes('revolut')) navLink = '/revolut';
+                            else if (lower.includes('cto')) navLink = '/cto';
+                            else if (lower.includes('pme')) navLink = '/pea-pme';
+                            else if (lower.includes('pea france') || lower.includes('pea_france'))
+                              navLink = '/pea-france';
+                            else navLink = '/pea';
+                          }
                         } else if (item.categoryKey === 'crypto') {
                           navLink = '/crypto';
                         } else if (item.categoryKey === 'crowdfunding') {
@@ -2078,7 +2599,7 @@ export default function Overview() {
       <SnapshotPatrimoineModal
         isOpen={isSnapshotOpen}
         onClose={() => setIsSnapshotOpen(false)}
-        netWorth={overviewTotal || metrics.netWorth}
+        netWorth={effectiveOverviewTotal || metrics.netWorth}
         items={patrimoineSnapshotItems}
         onSaved={() => void loadData()}
       />

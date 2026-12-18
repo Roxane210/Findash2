@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchSheetData } from '../services/googleSheets';
+import { apiFetch, fetchSheetData } from '../services/googleSheets';
 import {
   fetchMarketSummary,
   getCachedMarketSummary,
@@ -9,7 +9,9 @@ import {
   type MarketSummary,
 } from '../services/marketApi';
 import {
+  CRYPTO_METADATA,
   computeCryptoPortfolio,
+  type CryptoPosition,
   type LiveCryptoPriceOverride,
 } from '../services/cryptoCalculator';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -41,7 +43,51 @@ import {
   ShieldCheck,
   Zap,
   Info,
+  Plus,
 } from 'lucide-react';
+
+interface CryptoLedgerSummaryPayload {
+  success: boolean;
+  dataSourceMode: 'sheets' | 'local_master';
+  marketData?: { fxRates?: Record<string, number> };
+  ledger: {
+    accounts: Array<{
+      id: string;
+      type: string;
+      scope: 'household' | 'family_children';
+      status: 'active' | 'closed';
+    }>;
+  };
+  summary: {
+    accountsById: Record<
+      string,
+      {
+        cryptoPositions: Array<{
+          symbol: string;
+          name: string;
+          qty: number;
+          costEur: number;
+          cmpEur: number;
+          priceEur: number;
+          valueEur: number;
+          dailyChangeEur: number;
+          dailyChangePct: number | null;
+          latentGainEur: number | null;
+          latentGainPct: number | null;
+          isStaleQuote: boolean;
+        }>;
+      }
+    >;
+    household: {
+      cryptoTotalEur: number;
+    };
+  };
+}
+
+function round2Crypto(n: number): number {
+  const r = Math.round(n * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
+}
 
 function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolean }): string {
   return formatEURGlobal(val, options);
@@ -70,6 +116,13 @@ export default function Crypto() {
   const { syncVersion, dataSourceMode } = usePortfolioTotals();
   const [rawData, setRawData] = useState<Record<string, unknown>[]>([]);
   const [patrimoineData, setPatrimoineData] = useState<Record<string, unknown>[]>([]);
+  const [localCryptoState, setLocalCryptoState] = useState<{
+    positions: CryptoPosition[];
+    totalEUR: number;
+    totalUSD: number;
+    totalCostBasisEur: number | null;
+    eurUsdRate: number;
+  } | null>(null);
   const [marketSummary, setMarketSummary] = useState<MarketSummary | null>(() =>
     getCachedMarketSummary()
   );
@@ -86,6 +139,118 @@ export default function Crypto() {
     setLoading(true);
     setError(null);
     try {
+      const localPayload = await apiFetch('/api/ledger/summary')
+        .then(async (res) => (res.ok ? ((await res.json()) as CryptoLedgerSummaryPayload) : null))
+        .catch(() => null);
+
+      if (
+        localPayload &&
+        localPayload.success &&
+        (localPayload.dataSourceMode === 'local_master' ||
+          localPayload.ledger.accounts.length > 0)
+      ) {
+        const fxUsd =
+          localPayload.marketData?.fxRates?.USD ||
+          marketSummary?.eurUsd?.rate ||
+          1.08;
+        const cryptoAccounts = localPayload.ledger.accounts.filter(
+          (a) => a.scope === 'household' && a.status === 'active' && a.type === 'CRYPTO'
+        );
+        const mergedMap = new Map<
+          string,
+          {
+            symbol: string;
+            name: string;
+            qty: number;
+            costEur: number;
+            priceEur: number;
+            valueEur: number;
+            isStaleQuote: boolean;
+          }
+        >();
+
+        for (const acc of cryptoAccounts) {
+          const val = localPayload.summary.accountsById[acc.id];
+          if (!val) continue;
+          for (const cp of val.cryptoPositions) {
+            const sym = cp.symbol.toUpperCase();
+            const existing = mergedMap.get(sym);
+            if (existing) {
+              existing.qty += cp.qty;
+              existing.costEur += cp.costEur;
+              existing.valueEur += cp.valueEur;
+              existing.isStaleQuote = existing.isStaleQuote || cp.isStaleQuote;
+            } else {
+              mergedMap.set(sym, {
+                symbol: sym,
+                name: cp.name,
+                qty: cp.qty,
+                costEur: cp.costEur,
+                priceEur: cp.priceEur,
+                valueEur: cp.valueEur,
+                isStaleQuote: cp.isStaleQuote,
+              });
+            }
+          }
+        }
+
+        const totalEUR = round2Crypto(localPayload.summary.household.cryptoTotalEur);
+        const totalUSD = round2Crypto(totalEUR * fxUsd);
+        let costSum = 0;
+        let hasCost = false;
+
+        const positionsList: CryptoPosition[] = Array.from(mergedMap.values())
+          .map((item) => {
+            const meta = CRYPTO_METADATA[item.symbol];
+            const valEur = round2Crypto(item.valueEur);
+            const priceEur = item.priceEur;
+            const priceUsd = round2Crypto(priceEur * fxUsd);
+            const valUsd = round2Crypto(valEur * fxUsd);
+            const costBasisEur = item.costEur > 0 ? round2Crypto(item.costEur) : null;
+            if (costBasisEur !== null) {
+              costSum += costBasisEur;
+              hasCost = true;
+            }
+            const latentGainEur =
+              costBasisEur !== null ? round2Crypto(valEur - costBasisEur) : null;
+            const latentGainPct =
+              costBasisEur !== null && costBasisEur > 0 && latentGainEur !== null
+                ? round2Crypto((latentGainEur / costBasisEur) * 100)
+                : null;
+            return {
+              symbol: item.symbol,
+              name: meta?.name || item.name || item.symbol,
+              amount: item.qty,
+              priceUSD: priceUsd,
+              priceEUR: priceEur,
+              valueUSD: valUsd,
+              valueEUR: valEur,
+              costBasisEur,
+              latentGainEur,
+              latentGainPct,
+              isStaleQuote: item.isStaleQuote,
+              quoteSource: item.isStaleQuote ? ('disk_cache' as const) : ('live' as const),
+              share: totalEUR > 0 ? round2Crypto((valEur / totalEUR) * 100) : 0,
+              color: meta?.color || '#8b5cf6',
+              iconBg:
+                meta?.iconBg || 'bg-purple-500/10 text-purple-400 border-purple-500/20',
+            };
+          })
+          .sort((a, b) => b.valueEUR - a.valueEUR);
+
+        setLocalCryptoState({
+          positions: positionsList,
+          totalEUR,
+          totalUSD,
+          totalCostBasisEur: hasCost ? round2Crypto(costSum) : null,
+          eurUsdRate: fxUsd,
+        });
+        setRawData([]);
+        setPatrimoineData([]);
+        return;
+      }
+
+      setLocalCryptoState(null);
       const [cryptoSheet, patSheet, fetchedSummary] = await Promise.all([
         fetchSheetData('Crypto'),
         fetchSheetData('Patrimoine').catch(() => []),
@@ -109,6 +274,14 @@ export default function Crypto() {
     loadData();
   }, [syncVersion, dataSourceMode]);
 
+  useEffect(() => {
+    const onLedgerUpdated = () => {
+      void loadData();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
+  }, []);
+
   const liveCryptoQuotes = useMemo(() => {
     const map: Record<string, LiveCryptoPriceOverride> = {};
     if (!marketSummary?.crypto) return map;
@@ -127,17 +300,42 @@ export default function Crypto() {
     return map;
   }, [marketSummary]);
 
-  const { positions, totalEUR, totalUSD, totalCostBasisEur, eurUsdRate } = useMemo(
+  const sheetsCryptoComputation = useMemo(
     () =>
-      computeCryptoPortfolio({
-        rawData,
-        patrimoineData,
-        bannerEurUsdRate: marketSummary?.eurUsd?.rate ?? null,
-        liveCryptoQuotes,
-        usePatrimoineFallback: dataSourceMode === 'legacy_travail',
-      }),
-    [rawData, patrimoineData, marketSummary?.eurUsd?.rate, liveCryptoQuotes, dataSourceMode]
+      localCryptoState
+        ? null
+        : computeCryptoPortfolio({
+            rawData,
+            patrimoineData,
+            bannerEurUsdRate: marketSummary?.eurUsd?.rate ?? null,
+            liveCryptoQuotes,
+            usePatrimoineFallback: dataSourceMode === 'legacy_travail',
+          }),
+    [
+      localCryptoState,
+      rawData,
+      patrimoineData,
+      marketSummary?.eurUsd?.rate,
+      liveCryptoQuotes,
+      dataSourceMode,
+    ]
   );
+
+  const positions = localCryptoState
+    ? localCryptoState.positions
+    : sheetsCryptoComputation!.positions;
+  const totalEUR = localCryptoState
+    ? localCryptoState.totalEUR
+    : sheetsCryptoComputation!.totalEUR;
+  const totalUSD = localCryptoState
+    ? localCryptoState.totalUSD
+    : sheetsCryptoComputation!.totalUSD;
+  const totalCostBasisEur = localCryptoState
+    ? localCryptoState.totalCostBasisEur
+    : sheetsCryptoComputation!.totalCostBasisEur;
+  const eurUsdRate = localCryptoState
+    ? localCryptoState.eurUsdRate
+    : sheetsCryptoComputation!.eurUsdRate;
 
   const heldPositions = useMemo(
     () => positions.filter((p) => p.amount > 0 || p.valueEUR > 0),
@@ -178,7 +376,7 @@ export default function Crypto() {
   const displayedTotalEUR = taxMode === 'net' ? netTotalEUR : totalEUR;
   const displayedTotalUSD = taxMode === 'net' ? netTotalEUR * eurUsdRate : totalUSD;
 
-  if (loading && rawData.length === 0) {
+  if (loading && rawData.length === 0 && !localCryptoState) {
     return <DashboardPageSkeleton rows={3} />;
   }
 
@@ -223,6 +421,14 @@ export default function Crypto() {
         </div>
 
         <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => navigate('/portal?tab=CRYPTO')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Saisir / Gérer dans le Portail</span>
+          </button>
           <button
             onClick={loadData}
             title="Actualiser les cours"

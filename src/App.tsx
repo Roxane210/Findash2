@@ -4,7 +4,16 @@
  */
 
 import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
+import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { PrivacyProvider } from './context/PrivacyContext';
 import { UiPreferencesProvider } from './context/UiPreferencesContext';
 import { PortfolioTotalsProvider } from './context/PortfolioTotalsContext';
@@ -16,21 +25,67 @@ import Overview from './pages/Overview';
 import { DashboardPageSkeleton } from './components/ui/Skeleton';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
-const PEA = lazy(() => import('./pages/PEA'));
+import type { MockOpType, MockTransaction } from './services/v450LedgerTypes';
+import type { PortalTabId } from './components/UnifiedEntryPortal';
+
 const DividendsPEA = lazy(() => import('./pages/DividendsPEA'));
-const CTO = lazy(() => import('./pages/CTO'));
-const Revolut = lazy(() => import('./pages/Revolut'));
-const PEAPME = lazy(() => import('./pages/PEAPME'));
 const Crypto = lazy(() => import('./pages/Crypto'));
 const Crowdfunding = lazy(() => import('./pages/Crowdfunding'));
 const AIAnalysis = lazy(() => import('./pages/AIAnalysis'));
 const History = lazy(() => import('./pages/History'));
 const GoogleSheetsWorkspace = lazy(() => import('./pages/GoogleSheetsWorkspace'));
 const ActionsConsolidees = lazy(() => import('./pages/ActionsConsolidees'));
-const PEAFrance = lazy(() => import('./pages/PEAFrance'));
-const PEAEnfants = lazy(() => import('./pages/PEAEnfants'));
 const Echeancier = lazy(() => import('./pages/Echeancier'));
 const TrajectoireRetraite = lazy(() => import('./pages/TrajectoireRetraite'));
+const LiveUnifiedPortfolioView = lazy(() =>
+  import('./components/UnifiedPortfolioView').then((m) => ({
+    default: m.LiveUnifiedPortfolioView,
+  }))
+);
+const LiveUnifiedEntryPortal = lazy(() =>
+  import('./components/UnifiedEntryPortal').then((m) => ({
+    default: m.LiveUnifiedEntryPortal,
+  }))
+);
+
+function DynamicPortfolioRoute() {
+  const { accountId } = useParams<{ accountId: string }>();
+  return <LiveUnifiedPortfolioView accountId={accountId || 'pea_principal'} />;
+}
+
+interface PortalLocationState {
+  tab?: PortalTabId;
+  accountId?: string;
+  opType?: MockOpType;
+  editingTransaction?: MockTransaction | null;
+}
+
+function UnifiedPortalRoute() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const state = (location.state as PortalLocationState | null) ?? null;
+
+  const rawTab = state?.tab ?? searchParams.get('tab');
+  const initialTab: PortalTabId =
+    rawTab === 'CRYPTO' || rawTab === 'HORS_BOURSE' || rawTab === 'CROWDFUNDING'
+      ? rawTab
+      : 'BOURSE';
+  const initialAccountId = state?.accountId ?? searchParams.get('accountId') ?? undefined;
+  const initialOpType =
+    (state?.opType ?? (searchParams.get('opType') as MockOpType | null)) || undefined;
+
+  return (
+    <LiveUnifiedEntryPortal
+      initialTab={initialTab}
+      initialAccountId={initialAccountId}
+      initialOpType={initialOpType}
+      editingTransaction={state?.editingTransaction ?? null}
+      onCancelEdit={() => navigate('/portal', { replace: true, state: null })}
+      onNavigateSettingsAccounts={() => navigate('/sheets?section=accounts')}
+    />
+  );
+}
 
 function AuthenticatedWorkspace() {
   const { isLoading, authEnabled, isAuthenticated, isPreviewLocked } = useAppAuth();
@@ -59,21 +114,26 @@ function AuthenticatedWorkspace() {
               <Routes>
                 <Route path="/" element={<Layout />}>
                   <Route index element={<Overview />} />
+                  <Route path="portal" element={<UnifiedPortalRoute />} />
                   <Route path="trajectoire" element={<TrajectoireRetraite />} />
                   <Route path="actions-globales" element={<ActionsConsolidees />} />
                   <Route path="echeancier" element={<Echeancier />} />
                   <Route path="history" element={<History />} />
                   <Route path="historique" element={<History />} />
-                  <Route path="pea" element={<PEA />} />
-                  <Route path="pea-france" element={<PEAFrance />} />
-                  <Route path="pea-enfants" element={<PEAEnfants />} />
+                  <Route path="pea" element={<LiveUnifiedPortfolioView accountId="pea_principal" />} />
+                  <Route path="pea-france" element={<LiveUnifiedPortfolioView accountId="pea_france" />} />
+                  <Route
+                    path="pea-enfants"
+                    element={<LiveUnifiedPortfolioView accountId="pea_enfants_consolidated" />}
+                  />
                   <Route path="dividendes-pea" element={<DividendsPEA />} />
                   <Route path="dividendes" element={<DividendsPEA />} />
-                  <Route path="cto" element={<CTO />} />
-                  <Route path="revolut" element={<Revolut />} />
-                  <Route path="revolut-actions" element={<Revolut />} />
-                  <Route path="actions-revolut" element={<Revolut />} />
-                  <Route path="pea-pme" element={<PEAPME />} />
+                  <Route path="cto" element={<LiveUnifiedPortfolioView accountId="cto" />} />
+                  <Route path="revolut" element={<LiveUnifiedPortfolioView accountId="revolut" />} />
+                  <Route path="revolut-actions" element={<LiveUnifiedPortfolioView accountId="revolut" />} />
+                  <Route path="actions-revolut" element={<LiveUnifiedPortfolioView accountId="revolut" />} />
+                  <Route path="pea-pme" element={<LiveUnifiedPortfolioView accountId="pea_pme" />} />
+                  <Route path="portfolio/:accountId" element={<DynamicPortfolioRoute />} />
                   <Route path="crypto" element={<Crypto />} />
                   <Route path="crowdfunding" element={<Crowdfunding />} />
                   <Route path="ai-analysis" element={<AIAnalysis />} />

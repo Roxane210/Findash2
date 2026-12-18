@@ -7,8 +7,13 @@ import {
   TrendingDown,
   AlertCircle,
   Globe2,
+  Wallet,
+  Lock,
+  Unlock,
+  Plus,
 } from 'lucide-react';
 import {
+  apiFetch,
   fetchMultipleSheetsData,
 } from '../services/googleSheets';
 import {
@@ -56,7 +61,7 @@ const NextContributionSimulatorCard = lazy(
 );
 
 interface BrokerHoldingSlice {
-  envelope: 'PEA Principal' | 'PEA France' | 'PEA-PME' | 'CTO' | 'Revolut';
+  envelope: string;
   regime: FiscalRegime;
   path: string;
   shares: number;
@@ -69,6 +74,98 @@ interface BrokerHoldingSlice {
   quoteSource?: StockQuote['source'] | 'travail';
   quoteAsOfIso?: string;
   isStaleQuote?: boolean;
+}
+
+interface ActionsLedgerSummaryPayload {
+  success: boolean;
+  dataSourceMode: 'sheets' | 'local_master';
+  marketData?: { fxRates?: Record<string, number> };
+  ledger: {
+    accounts: Array<{
+      id: string;
+      name: string;
+      type: string;
+      scope: 'household' | 'family_children';
+      locked: boolean;
+      currency: string;
+      status: 'active' | 'closed';
+    }>;
+    transactions: Array<{
+      id: string;
+      accountId: string;
+      universe: string;
+      date: string;
+      opType: string;
+      ticker?: string;
+      name?: string;
+      qty?: number;
+      price?: number;
+      totalAmount?: number;
+      currency: string;
+      fxRate?: number;
+    }>;
+  };
+  summary: {
+    accountsById: Record<
+      string,
+      {
+        stocksValueEur: number;
+        cashOrigin: number;
+        cashEur: number;
+        totalValueEur: number;
+        positions: Array<{
+          accountId: string;
+          ticker: string;
+          name: string;
+          tickerYahoo: string;
+          currency: string;
+          qty: number;
+          costEur: number;
+          currentPriceOrigin: number;
+          valueEur: number;
+          dailyChangeEur: number;
+          dailyChangePct: number | null;
+          isStaleQuote: boolean;
+        }>;
+      }
+    >;
+    household: {
+      equitiesTotalEur: number;
+    };
+  };
+}
+
+interface LocalConsolidatedCashAccount {
+  id: string;
+  name: string;
+  path: string;
+  locked: boolean;
+  currency: string;
+  cashEur: number;
+  stocksValueEur: number;
+  totalValueEur: number;
+}
+
+function resolveEquitiesAccountPath(accountId: string): string {
+  switch (accountId) {
+    case 'pea_principal':
+      return '/pea';
+    case 'pea_france':
+      return '/pea-france';
+    case 'pea_pme':
+      return '/pea-pme';
+    case 'cto':
+      return '/cto';
+    case 'revolut':
+      return '/revolut';
+    default:
+      return `/portfolio/${encodeURIComponent(accountId)}`;
+  }
+}
+
+function round2Local(value: number): number {
+  const r = Math.round(value * 100) / 100;
+  return Object.is(r, -0) ? 0 : r;
 }
 
 interface ConsolidatedHolding {
@@ -156,6 +253,18 @@ export default function ActionsConsolidees() {
   const [fiscalOverrides, setFiscalOverrides] = useState<EnvelopeFiscalOverridesMap>(() =>
     loadEnvelopeFiscalOverrides()
   );
+  const [localLedgerCashSummary, setLocalLedgerCashSummary] = useState<{
+    active: boolean;
+    householdAccounts: LocalConsolidatedCashAccount[];
+    householdEquitiesTotalEur: number;
+  } | null>(null);
+  const [ledgerTick, setLedgerTick] = useState(0);
+
+  useEffect(() => {
+    const onLedgerUpdated = () => setLedgerTick((t) => t + 1);
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
+  }, []);
 
   useEffect(() => {
     const onFiscalUpdate = () => setFiscalOverrides(loadEnvelopeFiscalOverrides());
@@ -188,8 +297,144 @@ export default function ActionsConsolidees() {
   useEffect(() => {
     let mounted = true;
     const loadAll = async () => {
-      if (rawHoldings.length === 0) setLoading(true);
+      if (rawHoldings.length === 0 && !localLedgerCashSummary?.active) setLoading(true);
       try {
+        const localPayload = await apiFetch('/api/ledger/summary')
+          .then(async (res) =>
+            res.ok ? ((await res.json()) as ActionsLedgerSummaryPayload) : null
+          )
+          .catch(() => null);
+
+        if (
+          localPayload &&
+          localPayload.success &&
+          (localPayload.dataSourceMode === 'local_master' ||
+            localPayload.ledger.accounts.length > 0)
+        ) {
+          const stockAccounts = localPayload.ledger.accounts.filter(
+            (acc) =>
+              acc.scope === 'household' &&
+              acc.status === 'active' &&
+              acc.type === 'STOCK_PORTFOLIO'
+          );
+          const stockAccountById = new Map<
+            string,
+            ActionsLedgerSummaryPayload['ledger']['accounts'][number]
+          >(stockAccounts.map((a) => [a.id, a]));
+          const collected: BrokerHoldingSliceAndMeta[] = [];
+          const cashAccounts: LocalConsolidatedCashAccount[] = [];
+
+          for (const acc of stockAccounts) {
+            const val = localPayload.summary.accountsById[acc.id];
+            if (!val) continue;
+            const path = resolveEquitiesAccountPath(acc.id);
+            const regime: FiscalRegime = acc.locked ? 'PEA' : 'CTO_PFU';
+            cashAccounts.push({
+              id: acc.id,
+              name: acc.name,
+              path,
+              locked: acc.locked,
+              currency: acc.currency,
+              cashEur: round2Local(val.cashEur),
+              stocksValueEur: round2Local(val.stocksValueEur),
+              totalValueEur: round2Local(val.totalValueEur),
+            });
+
+            for (const pos of val.positions) {
+              if (pos.qty <= 0.0001 && pos.valueEur <= 0) continue;
+              const isUsd = pos.currency.toUpperCase() === 'USD';
+              collected.push({
+                envelope: acc.name,
+                regime,
+                path,
+                rawTicker: pos.ticker,
+                rawName: pos.name,
+                shares: pos.qty,
+                valueEur: pos.valueEur,
+                investedEur: pos.costEur > 0 ? pos.costEur : pos.valueEur,
+                dayChangeEur: pos.isStaleQuote ? 0 : pos.dailyChangeEur,
+                dayChangePct: pos.isStaleQuote ? 0 : (pos.dailyChangePct ?? 0),
+                valueOriginalCurrency: isUsd ? pos.qty * pos.currentPriceOrigin : undefined,
+                currency: isUsd ? 'USD' : 'EUR',
+                quoteSource: pos.isStaleQuote ? 'disk_cache' : 'yahoo',
+                isStaleQuote: pos.isStaleQuote,
+              });
+            }
+          }
+
+          const groupedTx: Record<string, AssetTransactionItem[]> = {};
+          const persFlows: CashflowEntry[] = [];
+          const spouseFlows: CashflowEntry[] = [];
+          const fxRates = localPayload.marketData?.fxRates ?? {};
+
+          for (const tx of localPayload.ledger.transactions) {
+            if (tx.universe !== 'BOURSE') continue;
+            const acc = stockAccountById.get(tx.accountId);
+            if (!acc) continue;
+            const cur = (tx.currency || acc.currency || 'EUR').toUpperCase();
+            const fx = tx.fxRate && tx.fxRate > 0 ? tx.fxRate : fxRates[cur] || 1;
+            const rawTotal = tx.totalAmount ?? (tx.qty ?? 0) * (tx.price ?? 0);
+            const totalEur = cur === 'EUR' ? rawTotal : rawTotal / fx;
+            const unitEur =
+              typeof tx.price === 'number' && tx.price > 0
+                ? cur === 'EUR'
+                  ? tx.price
+                  : tx.price / fx
+                : undefined;
+
+            if (tx.ticker || tx.name) {
+              const cls = classifyEquityAsset(
+                tx.ticker || tx.name || '',
+                tx.name || tx.ticker || '',
+                cur
+              );
+              if (!groupedTx[cls.canonicalKey]) groupedTx[cls.canonicalKey] = [];
+              groupedTx[cls.canonicalKey].push({
+                date: tx.date,
+                type: tx.opType,
+                quantity: tx.qty && tx.qty > 0 ? tx.qty : undefined,
+                unitPrice: unitEur,
+                totalEur: round2Local(totalEur),
+                envelope: acc.name,
+              });
+            }
+
+            const ts = new Date(`${tx.date}T12:00:00`).getTime();
+            if (!Number.isFinite(ts) || totalEur <= 0) continue;
+            const targetFlows = acc.id === 'pea_france' ? spouseFlows : persFlows;
+            if (tx.opType === 'ACHAT' || tx.opType === 'SOLDE_INITIAL') {
+              targetFlows.push({ date: ts, amount: -round2Local(totalEur) });
+            } else if (
+              tx.opType === 'VENTE' ||
+              tx.opType === 'DIVIDENDE' ||
+              tx.opType === 'ROMPUS'
+            ) {
+              targetFlows.push({ date: ts, amount: round2Local(totalEur) });
+            }
+          }
+
+          if (mounted) {
+            setEurUsdRate(fxRates.USD || DEFAULT_EUR_USD_FALLBACK_RATE);
+            setRawHoldings(collected);
+            setTxByCanonicalKey(groupedTx);
+            setRealizedYtdTaxableEur(0);
+            setCashflowsPersonal(persFlows);
+            setCashflowsSpouse(spouseFlows);
+            setLocalLedgerCashSummary({
+              active: true,
+              householdAccounts: cashAccounts,
+              householdEquitiesTotalEur: round2Local(
+                localPayload.summary.household.equitiesTotalEur
+              ),
+            });
+          }
+          return;
+        }
+
+        if (mounted) {
+          setLocalLedgerCashSummary(null);
+        }
+
         const [sheets, marketSum] = await Promise.all([
           fetchMultipleSheetsData(
             [
@@ -481,7 +726,7 @@ export default function ActionsConsolidees() {
     return () => {
       mounted = false;
     };
-  }, [syncVersion, dataSourceMode]);
+  }, [syncVersion, dataSourceMode, ledgerTick]);
 
   const {
     consolidatedList,
@@ -599,17 +844,19 @@ export default function ActionsConsolidees() {
 
     list.sort((a, b) => b.totalValueEur - a.totalValueEur);
 
-    const ENVELOPE_TO_FISCAL_KEY: Record<BrokerHoldingSlice['envelope'], EnvelopeFiscalKey> = {
+    const ENVELOPE_TO_FISCAL_KEY: Record<string, EnvelopeFiscalKey> = {
       'PEA Principal': 'PEA',
       'PEA France': 'PEA_FRANCE',
       'PEA-PME': 'PEA_PME',
       CTO: 'CTO',
       Revolut: 'REVOLUT',
+      'Revolut Actions': 'REVOLUT',
     };
 
     let totalEstimatedTax = 0;
     Object.entries(envTotals).forEach(([envName, env]) => {
-      const fKey = ENVELOPE_TO_FISCAL_KEY[envName as BrokerHoldingSlice['envelope']] || 'CTO';
+      const fKey =
+        ENVELOPE_TO_FISCAL_KEY[envName] || (env.regime === 'PEA' ? 'PEA' : 'CTO');
       totalEstimatedTax += computeEnvelopeFiscalProfile(
         fKey,
         env.gross,
@@ -750,11 +997,29 @@ export default function ActionsConsolidees() {
     });
   }, [consolidatedList, searchQuery, typeFilter]);
 
-  if (loading && rawHoldings.length === 0) {
+  if (loading && rawHoldings.length === 0 && !localLedgerCashSummary?.active) {
     return <DashboardPageSkeleton rows={8} />;
   }
 
-  const displayedTotal = taxMode === 'net' ? totalNetEur : totalGrossEur;
+  const activeLocalAccounts = localLedgerCashSummary?.active
+    ? localLedgerCashSummary.householdAccounts.filter(
+        (acc) => includeSpousePea || acc.id !== 'pea_france'
+      )
+    : [];
+  const activeLocalCashEur = localLedgerCashSummary?.active
+    ? round2Local(activeLocalAccounts.reduce((s, a) => s + a.cashEur, 0))
+    : 0;
+  const activeLocalTotalWithCashEur = localLedgerCashSummary?.active
+    ? round2Local(activeLocalAccounts.reduce((s, a) => s + a.totalValueEur, 0))
+    : 0;
+
+  const displayedTotal = localLedgerCashSummary?.active
+    ? taxMode === 'net'
+      ? round2Local(totalNetEur + activeLocalCashEur)
+      : activeLocalTotalWithCashEur
+    : taxMode === 'net'
+      ? totalNetEur
+      : totalGrossEur;
   const displayedGain = taxMode === 'net' ? totalLatentGainNet : totalLatentGainGross;
   const gainPct = totalInvestedEur > 0 ? (displayedGain / totalInvestedEur) * 100 : 0;
   const top10 = consolidatedList.slice(0, 10);
@@ -769,7 +1034,21 @@ export default function ActionsConsolidees() {
             <span>Toutes mes Actions & ETF</span>
           </h1>
           <p className="text-sm text-zinc-400 mt-1">
-            Vue consolidée multi-courtiers ({includeSpousePea ? 'PEA · PEA France · PEA-PME · CTO · Revolut' : 'PEA · PEA-PME · CTO · Revolut'}) · Comptes enfants exclus
+            {localLedgerCashSummary?.active ? (
+              <>
+                Vue consolidée multi-courtiers (
+                {activeLocalAccounts.map((a) => a.name).join(' · ') || 'Portefeuilles foyer'}) ·
+                Titres + Cash · Comptes enfants exclus
+              </>
+            ) : (
+              <>
+                Vue consolidée multi-courtiers (
+                {includeSpousePea
+                  ? 'PEA · PEA France · PEA-PME · CTO · Revolut'
+                  : 'PEA · PEA-PME · CTO · Revolut'}
+                ) · Comptes enfants exclus
+              </>
+            )}
           </p>
         </div>
 
@@ -795,8 +1074,50 @@ export default function ActionsConsolidees() {
         </div>
       </div>
 
-      {/* Synthèse des Poches Cash Actions & ETF (toujours visible en haut de page) */}
-      <EnvelopeCashBanner mode="consolidated" includeSpousePea={includeSpousePea} />
+      {/* Synthèse des Poches Cash Actions & ETF */}
+      {localLedgerCashSummary?.active ? (
+        <div className="rounded-xl bg-zinc-900/70 border border-zinc-800/80 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+              <Wallet className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+              <span>Poches de cash boursières ({activeLocalAccounts.length} comptes)</span>
+              <span className="font-mono tabular-nums text-emerald-300">
+                Total : {formatEURGlobal(activeLocalCashEur)}
+              </span>
+            </div>
+            <Link
+              to="/portal?tab=BOURSE&opType=APPORT"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-medium"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              Mouvement Cash dans le Portail
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+            {activeLocalAccounts.map((acc) => (
+              <Link
+                key={acc.id}
+                to={acc.path}
+                className="p-2.5 rounded-lg bg-zinc-950/60 border border-zinc-800 hover:border-emerald-500/40 transition-colors flex items-center justify-between gap-2 text-xs"
+              >
+                <span className="flex items-center gap-1.5 min-w-0 text-zinc-200 font-medium truncate">
+                  {acc.locked ? (
+                    <Lock className="w-3 h-3 text-blue-400 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Unlock className="w-3 h-3 text-emerald-400 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{acc.name}</span>
+                </span>
+                <span className="font-mono tabular-nums text-zinc-100 font-semibold shrink-0">
+                  {formatEURGlobal(acc.cashEur)}
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <EnvelopeCashBanner mode="consolidated" includeSpousePea={includeSpousePea} />
+      )}
 
       {/* Pouls du jour consolidé (barres % + double jauge vs MSCI World / S&P 500 / CAC 40) */}
       <PortfolioDailyPulseCard
@@ -846,7 +1167,9 @@ export default function ActionsConsolidees() {
             {formatEURGlobal(displayedTotal)}
           </div>
           <div className="text-xs text-zinc-500 font-mono tabular-nums">
-            {consolidatedList.length} lignes uniques · PRU : {formatEURGlobal(totalInvestedEur)}
+            {localLedgerCashSummary?.active
+              ? `Titres : ${formatEURGlobal(totalGrossEur)} · Cash : ${formatEURGlobal(activeLocalCashEur)} · ${consolidatedList.length} lignes · PRU : ${formatEURGlobal(totalInvestedEur)}`
+              : `${consolidatedList.length} lignes uniques · PRU : ${formatEURGlobal(totalInvestedEur)}`}
           </div>
         </div>
 

@@ -12,6 +12,14 @@ import {
 import { getMarketSummary, getStockQuotes, type StockQuote } from './marketService';
 import { sendWebhookNotification } from './notificationService';
 import { DEFAULT_APP_SETTINGS, getAppSettings } from './settingsStore';
+import { appendMonthlySnapshot, readLedger } from './ledgerStore';
+import {
+  computeUnifiedPatrimoineSummary,
+  type MonthlySnapshot,
+  type ValuationMarketData,
+} from './portfolioEngine';
+import { enqueueTabsForSync, type SheetsBackupAdapterDeps } from './sheetsBackupAdapter';
+import { readQuotesDiskCache } from './quotesCacheStore';
 import {
   buildCanonicalSnapshotRows,
   consolidatePatrimoinePortfolio,
@@ -260,6 +268,137 @@ export function computeCronSnapshotPayload(
   };
 }
 
+export interface LocalMonthlySnapshotOptions {
+  readonly nowDate?: Date;
+  readonly allowSameDayDuplicate?: boolean;
+  readonly ledgerFilePath?: string;
+  readonly syncStateFilePath?: string;
+  readonly quotesCacheFilePath?: string;
+  readonly marketData?: ValuationMarketData;
+  readonly enqueueSync?: typeof enqueueTabsForSync;
+  readonly adapterDeps?: SheetsBackupAdapterDeps;
+}
+
+/**
+ * Génère localement un nouvel arrêté mensuel dans `data/findash-ledger.json` (`monthlySnapshots`)
+ * à partir de `portfolioEngine.ts` (sans lire Google Sheets) puis met en file `Historique`
+ * et `Historique_Tableau` pour réplication asynchrone vers `FinDash_Master`.
+ */
+export async function generateLocalMonthlySnapshot(
+  options: LocalMonthlySnapshotOptions = {}
+): Promise<{
+  executed: boolean;
+  skippedDuplicate?: boolean;
+  netWorthEur?: number;
+  tableRowsAdded?: number;
+  timestamp?: string;
+  message: string;
+  snapshot?: MonthlySnapshot;
+}> {
+  const nowDate = options.nowDate ?? new Date();
+  const paris = getParisParts(nowDate);
+  const [dayPart, monthPart, yearPart] = paris.dateFr.split('/');
+  const isoDate = `${yearPart}-${monthPart}-${dayPart}`;
+
+  const ledger = await readLedger(options.ledgerFilePath);
+  if (ledger.monthlySnapshots.some((s) => s.date === isoDate)) {
+    const msg = `Arrêté local déjà figé pour le ${paris.dateFr} (aucune réécriture rétroactive).`;
+    statusState.lastStatus = 'skipped_duplicate';
+    statusState.lastMessage = msg;
+    statusState.lastRunAt = nowDate.toISOString();
+    return { executed: false, skippedDuplicate: true, message: msg };
+  }
+
+  let marketData = options.marketData;
+  if (!marketData) {
+    const [summary, cache] = await Promise.all([
+      getMarketSummary().catch(() => null),
+      readQuotesDiskCache(options.quotesCacheFilePath).catch(() => null),
+    ]);
+    const quotes: ValuationMarketData['quotes'] = {};
+    if (cache) {
+      for (const [k, q] of Object.entries(cache.quotes) as Array<
+        [string, { price: number; currency?: string; change?: number; asOfIso?: string }]
+      >) {
+        if (!q || typeof q.price !== 'number') continue;
+        quotes[k] = {
+          price: q.price,
+          currency: q.currency,
+          change: q.change,
+          asOfIso: q.asOfIso,
+        };
+      }
+    }
+    const crypto: ValuationMarketData['crypto'] = {};
+    if (summary?.crypto) {
+      for (const [sym, q] of Object.entries(summary.crypto) as Array<
+        [string, { priceEur: number; priceUsd?: number; change24h?: number }]
+      >) {
+        if (q && typeof q.priceEur === 'number') {
+          crypto[sym.toUpperCase()] = {
+            priceEur: q.priceEur,
+            priceUsd: q.priceUsd,
+            change24hPct: q.change24h,
+          };
+        }
+      }
+    }
+    marketData = {
+      quotes,
+      fxRates: {
+        EUR: 1,
+        USD: summary?.eurUsd?.rate && summary.eurUsd.rate > 0 ? summary.eurUsd.rate : 1.08,
+      },
+      crypto,
+    };
+  }
+
+  const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+  const lines = summary.household.bilanVivantEnvelopes.map((env) => ({
+    name: env.account.name,
+    valueEur: env.totalValueEur,
+    isBlocked: env.account.locked,
+    type: env.account.type,
+    accountId: env.account.id,
+  }));
+
+  const snapshot: MonthlySnapshot = {
+    id: `snap_local_${isoDate}`,
+    date: isoDate,
+    timestampStr: paris.timestampStr,
+    netWorthEur: summary.household.totalValueEur,
+    grossAssetsEur: summary.household.totalValueEur,
+    totalDebtsEur: 0,
+    availableEur: summary.household.availableEur,
+    blockedEur: summary.household.blockedEur,
+    lines,
+    source: 'local',
+  };
+
+  await appendMonthlySnapshot(snapshot, options.ledgerFilePath);
+  const enqueueFn = options.enqueueSync ?? enqueueTabsForSync;
+  await enqueueFn(['Historique', 'Historique_Tableau'], {
+    ledgerFilePath: options.ledgerFilePath,
+    syncStateFilePath: options.syncStateFilePath,
+    quotesCacheFilePath: options.quotesCacheFilePath,
+    ...(options.adapterDeps ?? {}),
+  });
+
+  const msg = `Arrêté local enregistré dans monthlySnapshots (${snapshot.netWorthEur.toLocaleString('fr-FR')} €) et mis en file FinDash_Master.`;
+  statusState.lastStatus = 'success';
+  statusState.lastMessage = msg;
+  statusState.lastRunAt = nowDate.toISOString();
+
+  return {
+    executed: true,
+    netWorthEur: snapshot.netWorthEur,
+    tableRowsAdded: lines.length,
+    timestamp: paris.timestampStr,
+    message: msg,
+    snapshot,
+  };
+}
+
 /**
  * Exécute un arrêté automatique complet vers Google Sheets (Historique + Historique_Tableau)
  * avec garde anti-doublon journalier et notification Webhook optionnelle.
@@ -277,6 +416,24 @@ export async function triggerAutoSnapshotNow(options?: {
 }> {
   if (isRunningJob) {
     return { executed: false, message: 'Une tâche de snapshot est déjà en cours.' };
+  }
+
+  const appSettingsPre = await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
+  if (appSettingsPre.ledgerSourceMode === 'local_master') {
+    isRunningJob = true;
+    try {
+      return await generateLocalMonthlySnapshot({
+        allowSameDayDuplicate: options?.allowSameDayDuplicate,
+      });
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : "Erreur lors de l'arrêté local";
+      statusState.lastStatus = 'error';
+      statusState.lastMessage = errMsg;
+      statusState.lastRunAt = new Date().toISOString();
+      return { executed: false, message: errMsg };
+    } finally {
+      isRunningJob = false;
+    }
   }
 
   const saStatus = getServiceAccountStatus();

@@ -1,0 +1,491 @@
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  PATRIMOINE_EXCLUDED_LABELS,
+  buildTwoLevelReconciliationReport,
+  commitMigration,
+  importSheetsToLedger,
+  isExcludedPatrimoineLabel,
+  previewMigration,
+} from '../migrationService';
+import {
+  createPermanentLedgerArchive,
+  listLedgerBackups,
+  purgeOldBackups,
+  restoreLedgerFromBackup,
+  runBackupNow,
+} from '../backupService';
+import { LedgerConflictError, createAccount, readLedger, resetLedgerCacheForTests } from '../ledgerStore';
+import { getAppSettings, updateAppSettings } from '../settingsStore';
+import { apiRouter, setMigrationV450DepsForTests } from '../apiRouter';
+import { asEurAmount } from '../../src/services/peaCashDomain';
+import type { SheetRow } from '../../src/services/financialParsers';
+import type { ValuationMarketData } from '../portfolioEngine';
+
+function buildFixtureSheets(): Record<string, SheetRow[]> {
+  return {
+    'Actions PEA': [
+      {
+        Date: '2026-04-10',
+        Type: 'Buy',
+        Ticker: 'CW8',
+        Nom: 'Amundi MSCI World',
+        Qté: 10,
+        Prix: 450,
+        Frais: 5,
+        'Coût total': 4505,
+        'Ticker Yahoo': 'CW8.PA',
+      },
+    ],
+    Actions_CTO_PEA_PME: [
+      {
+        Date: '2026-05-12',
+        Type: 'Buy',
+        Compte: 'PEA_PME',
+        Ticker: 'VCT',
+        Nom: 'Vicat',
+        Qté: 20,
+        Prix: 35,
+        Frais: 0,
+        'Coût total': 700,
+      },
+      {
+        Date: '2026-05-15',
+        Type: 'Buy',
+        Compte: 'Ordinaire',
+        Ticker: 'ASML',
+        Nom: 'ASML',
+        Qté: 2,
+        Prix: 650,
+        Frais: 0,
+        'Coût total': 1300,
+      },
+    ],
+    PEA_France: [
+      {
+        Date: '2026-06-01',
+        Type: 'Buy',
+        Ticker: 'PE500',
+        Nom: 'Amundi S&P 500 PEA',
+        Qté: 50,
+        Prix: 40,
+        Frais: 0,
+        'Coût total': 2000,
+      },
+    ],
+    // Ordre antéchronologique : plus récent en ligne 2 (index 0)
+    PEA_Cassio: [
+      {
+        Date: '15 juin 2026',
+        Symbole: 'CW8 Amundi World',
+        Type: 'Vente',
+        Cours: 500,
+        Qté: 2,
+        Total: 1000,
+      },
+      {
+        Date: '10 mars 2026',
+        Symbole: 'CW8 Amundi World',
+        Type: 'Achat',
+        Cours: 450,
+        Qté: 6,
+        Total: 2700,
+      },
+    ],
+    PEA_Orphee: [
+      {
+        Date: '20 mai 2026',
+        Symbole: 'CW8 Amundi World',
+        Type: 'Achat',
+        Cours: 470,
+        Qté: 4,
+        Total: 1880,
+      },
+    ],
+    Revolut_action_data: [
+      {
+        Date: '22/07/2026',
+        Ticker: 'AAPL',
+        Type: 'BUY - MARKET',
+        Qté: 5,
+        Prix: 'USD 200.00',
+        Total: 'USD 1000.00',
+        Devise: 'USD',
+        'Taux FX': '1.08',
+        'Timestamp ISO': '2026-07-22T15:30:00Z',
+      },
+    ],
+    Crypto: [
+      {
+        Symbole: 'BTC',
+        Qté: 0.2,
+        "Coût d'achat EUR": 10000,
+      },
+    ],
+    Crowdfunding: [
+      {
+        'Nom projet': 'Résidence Alpha',
+        'Plateforme/Compte': 'Raizers',
+        'Capital initial': 3000,
+        'Date début': '2025-02-01',
+        'Taux décimal': 0.1,
+        'Date fin': '2027-02-01',
+        'Intérêts réalisés': 300,
+        'Intérêts prévus': 600,
+        'Encours restant': 3000,
+      },
+      {
+        'Nom projet': 'Villa Beta',
+        'Plateforme/Compte': 'ClubFunding',
+        'Capital initial': 2000,
+        'Date début': '2024-01-01',
+        'Taux décimal': 0.09,
+        'Date fin': '2026-01-01',
+        'Intérêts réalisés': 360,
+        'Intérêts prévus': 360,
+        'Encours restant': 0,
+      },
+    ],
+    Patrimoine: [
+      // Les 14 libellés exacts à exclure (Annexe 2.4.A)
+      ...PATRIMOINE_EXCLUDED_LABELS.map((label) => ({
+        Nom: label.toUpperCase(),
+        'Valeur EUR': 9999,
+        Bloqué: 'TRUE',
+        Type: 'Doublon',
+      })),
+      // Vrais comptes hors-bourse à conserver
+      { Nom: 'Livret A', 'Valeur EUR': 22950, Bloqué: 'FALSE', Type: 'Livret' },
+      { Nom: 'Assurance Vie Linxea', 'Valeur EUR': 45800, Bloqué: 'TRUE', Type: 'Assurance Vie' },
+    ],
+    Historique: [
+      { Date: '30/11/2026 23:55:00', Patrimoine: 185000.5 },
+    ],
+    Historique_Tableau: [
+      {
+        Date: '30/11/2026 23:55:00',
+        Nom: 'PEA Principal',
+        'Valeur EUR': 116250.5,
+        Bloqué: 'TRUE',
+        Type: 'PEA',
+      },
+      {
+        Date: '30/11/2026 23:55:00',
+        Nom: 'Assurance Vie Linxea',
+        'Valeur EUR': 45800,
+        Bloqué: 'TRUE',
+        Type: 'Assurance Vie',
+      },
+    ],
+    Cotations_GF: [],
+  };
+}
+
+function buildFixtureMarketData(): ValuationMarketData {
+  return {
+    fxRates: { EUR: 1, USD: 1.08 },
+    quotes: {
+      'CW8.PA': { price: 540, currency: 'EUR', change: 4 },
+      VCT: { price: 40, currency: 'EUR', change: 0.5 },
+      ASML: { price: 700, currency: 'EUR', change: 5 },
+      PE500: { price: 46, currency: 'EUR', change: 0.2 },
+      AAPL: { price: 240, currency: 'USD', change: 2 },
+    },
+    crypto: {
+      BTC: { priceEur: 90000, change24hPct: 1.5 },
+    },
+  };
+}
+
+async function startTestHttpServer() {
+  const app = express();
+  app.use(express.json());
+  app.use('/api', apiRouter);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('Port HTTP invalide.');
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}/api`,
+    close: () =>
+      new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux & Sauvegardes', () => {
+  const origSettings = process.env.SETTINGS_FILE_PATH;
+  const origLedger = process.env.LEDGER_FILE_PATH;
+  const origSync = process.env.SYNC_STATE_FILE_PATH;
+  const origBackups = process.env.BACKUPS_DIR;
+  const origPwd = process.env.APP_PASSWORD;
+
+  let tempDir = '';
+  let backupsDir = '';
+  let ledgerPath = '';
+  let syncPath = '';
+  let settingsPath = '';
+
+  beforeEach(async () => {
+    resetLedgerCacheForTests();
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'findash-j3-test-'));
+    backupsDir = path.join(tempDir, 'backups');
+    ledgerPath = path.join(tempDir, 'findash-ledger.json');
+    syncPath = path.join(tempDir, 'findash-sync-state.json');
+    settingsPath = path.join(tempDir, 'findash-settings.json');
+    process.env.SETTINGS_FILE_PATH = settingsPath;
+    process.env.LEDGER_FILE_PATH = ledgerPath;
+    process.env.SYNC_STATE_FILE_PATH = syncPath;
+    process.env.BACKUPS_DIR = backupsDir;
+    delete process.env.APP_PASSWORD;
+    setMigrationV450DepsForTests(null);
+  });
+
+  afterEach(async () => {
+    setMigrationV450DepsForTests(null);
+    resetLedgerCacheForTests();
+    if (origSettings === undefined) delete process.env.SETTINGS_FILE_PATH;
+    else process.env.SETTINGS_FILE_PATH = origSettings;
+    if (origLedger === undefined) delete process.env.LEDGER_FILE_PATH;
+    else process.env.LEDGER_FILE_PATH = origLedger;
+    if (origSync === undefined) delete process.env.SYNC_STATE_FILE_PATH;
+    else process.env.SYNC_STATE_FILE_PATH = origSync;
+    if (origBackups === undefined) delete process.env.BACKUPS_DIR;
+    else process.env.BACKUPS_DIR = origBackups;
+    if (origPwd === undefined) delete process.env.APP_PASSWORD;
+    else process.env.APP_PASSWORD = origPwd;
+    await fs.rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('importe FinDash_Master en excluant exactement les 14 doublons Patrimoine, en respectant PEA_Cassio antéchronologique, Revolut USD/FX, Historique et 7 peaCashPockets', () => {
+    assert.equal(PATRIMOINE_EXCLUDED_LABELS.length, 14);
+    assert.equal(isExcludedPatrimoineLabel('  Invested   Actions Revolut '), true);
+    assert.equal(isExcludedPatrimoineLabel('Livret A'), false);
+
+    const pockets = {
+      PEA: asEurAmount(4210),
+      PEA_FRANCE: asEurAmount(1850),
+      PEA_PME: asEurAmount(1062.1),
+      CTO: asEurAmount(1462.25),
+      REVOLUT: asEurAmount(1350),
+      PEA_CASSIO: asEurAmount(420),
+      PEA_ORPHEE: asEurAmount(380),
+    };
+
+    const { ledger, stats } = importSheetsToLedger({
+      sheets: buildFixtureSheets(),
+      peaCashPockets: pockets,
+      nowDate: new Date('2026-12-18T12:00:00.000Z'),
+    });
+
+    assert.equal(stats.excludedPatrimoineCount, 14);
+    assert.equal(stats.offMarketCount, 2);
+    assert.equal(stats.crowdfundingCount, 2);
+    assert.equal(stats.monthlySnapshotsCount, 1);
+
+    // PEA_Cassio : Achat 6 puis Vente 2 -> reste 4 (si l'ordre antéchronologique n'était pas inversé, Vente passerait avant Achat)
+    const cassioTxs = ledger.transactions.filter(
+      (t) => t.accountId === 'pea_cassio' && t.universe === 'BOURSE'
+    );
+    assert.equal(cassioTxs[0].opType, 'ACHAT');
+    assert.equal(cassioTxs[0].date, '2026-03-10');
+    assert.equal(cassioTxs[1].opType, 'VENTE');
+    assert.equal(cassioTxs[1].date, '2026-06-15');
+
+    // Revolut USD + FX conservés
+    const revTx = ledger.transactions.find((t) => t.accountId === 'revolut' && t.universe === 'BOURSE');
+    assert.equal(revTx?.currency, 'USD');
+    assert.equal(revTx?.fxRate, 1.08);
+    assert.equal(revTx?.totalAmount, 1000);
+
+    // Historique -> monthlySnapshots
+    assert.equal(ledger.monthlySnapshots[0].date, '2026-11-30');
+    assert.equal(ledger.monthlySnapshots[0].netWorthEur, 185000.5);
+    assert.equal(ledger.monthlySnapshots[0].lines.length, 2);
+
+    // Crowdfunding REPAID
+    const cfRepaid = ledger.crowdfundingProjects.find((p) => p.name === 'Villa Beta');
+    assert.equal(cfRepaid?.status, 'REPAID');
+  });
+
+  it('sauvegarde findash-ledger.json et findash-sync-state.json sur 30 jours et protège indéfiniment pre-migration-* et pre-restore-*', async () => {
+    await createAccount(
+      { id: 'pea_p', name: 'PEA', type: 'STOCK_PORTFOLIO', scope: 'household', locked: true },
+      ledgerPath
+    );
+    await fs.writeFile(syncPath, JSON.stringify({ status: 'SYNCED', pendingTabs: [] }), 'utf8');
+
+    const preMig = await createPermanentLedgerArchive('pre-migration', {
+      backupsDir,
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      nowDate: new Date('2026-01-01T10:00:00.000Z'),
+    });
+
+    // Création de 35 dossiers quotidiens pour déclencher la purge 30j
+    for (let day = 1; day <= 35; day += 1) {
+      const d = new Date(Date.UTC(2026, 10, day));
+      const folderName = d.toISOString().slice(0, 10);
+      await fs.mkdir(path.join(backupsDir, folderName), { recursive: true });
+    }
+
+    const dailyRes = await runBackupNow({
+      backupsDir,
+      sheets: buildFixtureSheets(),
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      nowDate: new Date('2026-12-18T10:00:00.000Z'),
+    });
+
+    assert.ok(dailyRes.purgedFolders.length >= 5);
+
+    const hasLedgerInDaily = await fs
+      .stat(path.join(dailyRes.folderPath, 'findash-ledger.json'))
+      .then(() => true)
+      .catch(() => false);
+    const hasSyncInDaily = await fs
+      .stat(path.join(dailyRes.folderPath, 'findash-sync-state.json'))
+      .then(() => true)
+      .catch(() => false);
+    assert.equal(hasLedgerInDaily, true);
+    assert.equal(hasSyncInDaily, true);
+
+    // Archive permanente toujours intacte après purgeOldBackups
+    await purgeOldBackups(backupsDir, 30);
+    const archives = await listLedgerBackups({ backupsDir });
+    assert.ok(archives.some((a) => a.filename === preMig.filename && a.isPermanent));
+
+    // Restauration crée pre-restore-* puis restaure le ledger
+    const restoreRes = await restoreLedgerFromBackup(preMig.filename, {
+      backupsDir,
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      nowDate: new Date('2026-12-18T11:00:00.000Z'),
+    });
+    assert.equal(restoreRes.preRestoreArchive.kind, 'pre-restore');
+    const afterArchives = await listLedgerBackups({ backupsDir });
+    assert.ok(afterArchives.some((a) => a.filename === restoreRes.preRestoreArchive.filename));
+  });
+
+  it('produit la réconciliation à 2 niveaux, bloque un écart > 0,01 sans confirmation, conserve peaCashPockets et expose les routes REST', async () => {
+    const initialPockets = {
+      PEA: asEurAmount(4210),
+      PEA_FRANCE: asEurAmount(1850),
+      PEA_PME: asEurAmount(1062.1),
+      CTO: asEurAmount(1462.25),
+      REVOLUT: asEurAmount(1350),
+      PEA_CASSIO: asEurAmount(420),
+      PEA_ORPHEE: asEurAmount(380),
+    };
+    await updateAppSettings({ peaCashPockets: initialPockets });
+
+    const sheets = buildFixtureSheets();
+    const marketData = buildFixtureMarketData();
+
+    // Test direct preview + commit avec écart > 0,01
+    await assert.rejects(
+      () =>
+        commitMigration({
+          backupsDir,
+          ledgerFilePath: ledgerPath,
+          syncStateFilePath: syncPath,
+          fetchSheets: async () => sheets,
+          marketData,
+          referenceOverridesByAccount: {
+            revolut: { ledgerMetricValue: 2349.58 }, // écart +0.42 vs 2350.00 (1000 + 1350)
+          },
+          acknowledgeDiscrepancies: false,
+        }),
+      (err: unknown) => err instanceof LedgerConflictError && err.statusCode === 409
+    );
+
+    // Test via routes HTTP REST
+    setMigrationV450DepsForTests({
+      backupsDir,
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      fetchSheets: async () => sheets,
+      marketData,
+      nowDate: new Date('2026-12-18T14:00:00.000Z'),
+    });
+
+    const srv = await startTestHttpServer();
+    try {
+      // 1. Preview
+      const prevRes = await fetch(`${srv.baseUrl}/migration/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshSheets: false }),
+      });
+      assert.equal(prevRes.status, 200);
+      const prevJson = (await prevRes.json()) as {
+        success: boolean;
+        preMigrationArchive: { filename: string; isPermanent: boolean };
+        report: ReturnType<typeof buildTwoLevelReconciliationReport>;
+      };
+      assert.equal(prevJson.success, true);
+      assert.equal(prevJson.preMigrationArchive.isPermanent, true);
+      assert.equal(prevJson.report.level1.hasDiscrepanciesAboveTolerance, false);
+      assert.equal(prevJson.report.level2.totalDiffEur, 0);
+
+      // 2. Commit
+      const commitRes = await fetch(`${srv.baseUrl}/migration/commit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ acknowledgeDiscrepancies: true }),
+      });
+      assert.equal(commitRes.status, 200);
+      const commitJson = (await commitRes.json()) as { dataSourceMode: string };
+      assert.equal(commitJson.dataSourceMode, 'local_master');
+
+      // Vérifie que peaCashPockets reste conservé en archive dans findash-settings.json
+      const settingsAfter = await getAppSettings();
+      assert.equal(settingsAfter.ledgerSourceMode, 'local_master');
+      assert.equal(settingsAfter.peaCashPockets.PEA, 4210);
+      assert.equal(settingsAfter.peaCashPockets.REVOLUT, 1350);
+
+      // Vérifie que le Ledger local a bien persisté les comptes
+      const savedLedger = await readLedger(ledgerPath);
+      assert.ok(savedLedger.accounts.some((a) => a.id === 'pea_principal'));
+
+      // 3. Liste backups
+      const bkRes = await fetch(`${srv.baseUrl}/backups`);
+      assert.equal(bkRes.status, 200);
+      const bkJson = (await bkRes.json()) as { backups: Array<{ id: string }> };
+      assert.ok(bkJson.backups.length >= 1);
+
+      // 4. Restore sans confirm: true -> 400
+      const badRestore = await fetch(`${srv.baseUrl}/backups/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: 'local', backupId: bkJson.backups[0].id }),
+      });
+      assert.equal(badRestore.status, 400);
+
+      // 5. Restore valide -> crée pre-restore-* et restaure
+      const okRestore = await fetch(`${srv.baseUrl}/backups/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: 'local',
+          backupId: bkJson.backups[0].id,
+          confirm: true,
+        }),
+      });
+      assert.equal(okRestore.status, 200);
+      const okRestoreJson = (await okRestore.json()) as {
+        success: boolean;
+        preRestoreArchive: { kind: string };
+      };
+      assert.equal(okRestoreJson.success, true);
+      assert.equal(okRestoreJson.preRestoreArchive.kind, 'pre-restore');
+    } finally {
+      await srv.close();
+    }
+  });
+});
