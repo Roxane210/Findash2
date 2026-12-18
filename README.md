@@ -1,6 +1,21 @@
-# FinDash (Appli-Patrimoine) — v4.3.0
+# FinDash (Appli-Patrimoine) — v4.4.0
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), conçue pour consolider, analyser, simuler la fiscalité et archiver en temps réel l'ensemble d'un patrimoine financier multi-comptes à partir du classeur unique autonome **`FinDash_Master`** (**12 onglets**, avec tolérance legacy `OPTIONAL_LEGACY_SHEETS`).
+
+### ✨ Nouveautés v4.4.0 — Lot 2 : Centre d'Action 3s, Barre épurée & IA 2.0
+
+Dans le prolongement de **v4.3.1** et selon le suivi de version [`CHANGELOG.md`](./CHANGELOG.md) :
+
+1. **Centre d'Action unifié sur `/` (`OverviewActionCenter.tsx`, `actionCenterDomain.ts`)** :
+   - Regroupement des 5 bandeaux empilés (Cache hors-ligne, Doublons `journal_first`, Routine du 5, Radar Cash et Signaux clés du mois) dans un accordéon natif `<details>` replié par défaut (**« À traiter ce mois-ci »**) avec pastilles de synthèse, ramenant la Carte Héros et le Bilan Vivant au-dessus de la ligne de flottaison.
+2. **Barre supérieure épurée & Navigation mobile 5 accès (`MarketTicker.tsx`, `Layout.tsx`)** :
+   - Regroupement de *Profil Gemini*, *Affichage (Thème & Densité)* et *Sources Google Sheets* dans un menu popover natif unique **« Paramètres »**, et barre basse mobile à 5 raccourcis (**Synthèse · Actions · Versement · Retraite · Menu**).
+3. **IA 2.0 : Streaming SSE, Google Search Grounding & Historique NAS (`server/routes/geminiRoutes.ts`, `server/aiHistoryStore.ts`, `AiHistoryPanel.tsx`)** :
+   - Streaming temps réel sur le Chat et l'Audit Action Retraite avec bouton **« Arrêter »**, recherche web Google Search opt-in avec sources vérifiées, rendu Markdown sécurisé 100 % JSX et historique IA persisté sur NAS (`/app/data/findash-ai-history.json`) avec comparateur **« Prévu vs Achats réels »**.
+
+### ✨ Sécurité & Correctifs v4.3.1 — Durcissement NAS/Docker & Données au repos
+
+- Persistance Docker dédiée (`findash_data:/app/data`), authentification fail-closed en production, anti-CSRF (`Origin` / `Sec-Fetch-Site`), chiffrement **AES-256-GCM** des clés API Gemini sur disque et neutralisation des formules tableur dans les exports CSV / Google Sheets.
 
 ### ✨ Nouveautés v4.3.0 — Classeur Unique `FinDash_Master` (12 onglets), Moteur `journal-first`, Shadow Check & Sauvegarde 3-2-1
 
