@@ -385,6 +385,38 @@ describe('Jalon 5 — API REST CRUD /api/accounts/* & /api/ledger/*', () => {
       assert.equal(summaryJson.success, true);
       // PEA Test (4 * 650 = 2600) + Livret Test (12500) + CF soldé (0) = 15100
       assert.equal(summaryJson.summary.household.totalValueEur, 15100);
+
+      // 7. PATCH /api/ledger/position-symbol (passage d'un ticker à un code ISIN)
+      const symRes = await fetch(`${srv.baseUrl}/ledger/position-symbol`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountId: 'pea_test',
+          ticker: 'MC',
+          tickerYahoo: 'FR0000121014',
+        }),
+      });
+      assert.equal(symRes.status, 200);
+      const symJson = (await symRes.json()) as {
+        success: boolean;
+        tickerYahoo: string;
+        updatedCount: number;
+      };
+      assert.equal(symJson.success, true);
+      assert.equal(symJson.tickerYahoo, 'FR0000121014');
+      assert.equal(symJson.updatedCount, 2);
+
+      // Position inexistante -> 404
+      const notFoundSym = await fetch(`${srv.baseUrl}/ledger/position-symbol`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountId: 'pea_test',
+          ticker: 'INCONNU',
+          tickerYahoo: 'LU1646360971',
+        }),
+      });
+      assert.equal(notFoundSym.status, 404);
     } finally {
       await srv.close();
     }

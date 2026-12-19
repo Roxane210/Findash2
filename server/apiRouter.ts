@@ -9,6 +9,7 @@ import {
   getBenchmarkSeries,
   clearMarketCache,
   resolveMarketDataForLedger,
+  resolveQuoteSymbolPreview,
   type MarketSummary,
   type StockQuote,
 } from './marketService';
@@ -46,6 +47,7 @@ import {
   reopenAccount,
   updateAccount,
   updateCrowdfundingProject,
+  updatePositionQuoteSymbol,
   updateTransaction,
   upsertOffMarketBalance,
 } from './ledgerStore';
@@ -318,6 +320,16 @@ const updateCrowdfundingBodySchema = z.object({
   remainingCapital: z.number().finite().nonnegative().optional(),
   realizedInterest: z.number().finite().nonnegative().optional(),
   status: z.enum(['ACTIVE', 'REPAID']).optional(),
+});
+
+const resolveSymbolBodySchema = z.object({
+  query: z.string().trim().min(1).max(40),
+});
+
+const updatePositionSymbolBodySchema = z.object({
+  accountId: z.string().trim().min(1).max(80),
+  ticker: z.string().trim().min(1).max(40),
+  tickerYahoo: z.string().trim().min(1).max(40),
 });
 
 async function resolveLedgerMarketData(
@@ -1856,6 +1868,45 @@ apiRouter.delete('/ledger/crowdfunding/:id', async (req: Request, res: Response)
     res.json({ success: true, project });
   } catch (error: unknown) {
     return handleLedgerError(res, error, 'Erreur lors de la suppression du projet Crowdfunding.');
+  }
+});
+
+apiRouter.post('/market/resolve-symbol', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, resolveSymbolBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const preview = await resolveQuoteSymbolPreview(bodyData.query, {
+      quotesCacheFilePath: ledgerApiTestDeps?.quotesCacheFilePath,
+    });
+    res.json({ success: true, ...preview });
+  } catch (error: unknown) {
+    console.error('API POST /market/resolve-symbol error:', error);
+    res.status(500).json({
+      success: false,
+      error: getErrorMessage(error, 'Erreur lors de la résolution du ticker / code ISIN.'),
+    });
+  }
+});
+
+apiRouter.patch('/ledger/position-symbol', async (req: Request, res: Response) => {
+  try {
+    const bodyData = validateOrRespond(res, updatePositionSymbolBodySchema, req.body ?? {});
+    if (!bodyData) return;
+    const result = await updatePositionQuoteSymbol(
+      bodyData.accountId,
+      bodyData.ticker,
+      bodyData.tickerYahoo,
+      ledgerApiTestDeps?.ledgerFilePath
+    );
+    clearMarketCache();
+    await queueSyncTabsSafely([result.sheetTabName]);
+    res.json({ success: true, ...result });
+  } catch (error: unknown) {
+    return handleLedgerError(
+      res,
+      error,
+      'Erreur lors de la mise à jour du ticker de cotation / code ISIN.'
+    );
   }
 });
 

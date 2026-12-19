@@ -434,8 +434,140 @@ export interface GetStockQuotesOptions {
   readonly cacheFilePath?: string;
   readonly lastKnownPrices?: Record<string, number>;
   readonly yahooFetcher?: (yahooSymbol: string) => Promise<any>;
+  readonly yahooSearchFetcher?: (query: string) => Promise<any>;
   readonly skipMemoryCache?: boolean;
   readonly now?: Date;
+}
+
+const ISIN_REGEX = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+
+export function isIsinCode(raw: string): boolean {
+  return ISIN_REGEX.test(String(raw || '').trim().toUpperCase());
+}
+
+export interface IsinResolutionResult {
+  readonly isin: string;
+  readonly symbol: string;
+  readonly name?: string;
+  readonly exchange?: string;
+  readonly source: 'yahoo_search' | 'fallback';
+}
+
+const KNOWN_ISIN_YAHOO_FALLBACKS: Readonly<
+  Record<string, { symbol: string; name: string; exchange: string }>
+> = {
+  LU1646360971: {
+    symbol: 'MFE.PA',
+    name: 'Amundi Core MSCI EMU UCITS ETF Dist',
+    exchange: 'PAR',
+  },
+};
+
+const ISIN_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const isinResolutionCache = new Map<
+  string,
+  { result: IsinResolutionResult | null; timestamp: number }
+>();
+
+function scoreYahooSearchQuote(q: {
+  symbol?: string;
+  quoteType?: string;
+  exchange?: string;
+  exchDisp?: string;
+}): number {
+  const sym = String(q.symbol || '').trim().toUpperCase();
+  if (!sym) return -1;
+  const qType = String(q.quoteType || '').toUpperCase();
+  let score = 0;
+  if (qType === 'ETF' || qType === 'EQUITY' || qType === 'MUTUALFUND') score += 50;
+  if (sym.endsWith('.PA') || q.exchange === 'PAR') score += 100;
+  else if (sym.endsWith('.AS') || q.exchange === 'AMS') score += 70;
+  else if (sym.endsWith('.DE') || sym.endsWith('.MI') || sym.endsWith('.BR')) score += 60;
+  else if (sym.endsWith('.SW') || sym.endsWith('.L')) score += 40;
+  else if (!sym.includes('.')) score += 30;
+  return score;
+}
+
+/**
+ * Résout un code ISIN (12 caractères, ex. `LU1646360971`) vers son ticker Yahoo Finance
+ * (privilégie Euronext Paris `.PA`, puis les places européennes EUR) avec cache 24h.
+ */
+export async function resolveIsinToYahooSymbol(
+  rawIsin: string,
+  options?: {
+    readonly searchFetcher?: (query: string) => Promise<any>;
+    readonly skipCache?: boolean;
+  }
+): Promise<IsinResolutionResult | null> {
+  const isin = String(rawIsin || '').trim().toUpperCase();
+  if (!isIsinCode(isin)) return null;
+
+  const now = Date.now();
+  if (!options?.skipCache) {
+    const cached = isinResolutionCache.get(isin);
+    if (cached && now - cached.timestamp < ISIN_CACHE_TTL_MS) {
+      return cached.result;
+    }
+  }
+
+  const doSearch =
+    options?.searchFetcher ??
+    ((query: string) =>
+      fetchJson(
+        `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=8&newsCount=0`
+      ));
+
+  try {
+    const json: any = await doSearch(isin);
+    const quotes: Array<{
+      symbol?: string;
+      shortname?: string;
+      longname?: string;
+      quoteType?: string;
+      exchange?: string;
+      exchDisp?: string;
+    }> = Array.isArray(json?.quotes) ? json.quotes : [];
+
+    const ranked = quotes
+      .filter((q) => typeof q?.symbol === 'string' && q.symbol.trim().length > 0)
+      .map((q) => ({ q, score: scoreYahooSearchQuote(q) }))
+      .filter((entry) => entry.score >= 0)
+      .sort((a, b) => b.score - a.score);
+
+    if (ranked.length > 0) {
+      const best = ranked[0].q;
+      const resolved: IsinResolutionResult = {
+        isin,
+        symbol: String(best.symbol).trim().toUpperCase(),
+        name: best.longname || best.shortname,
+        exchange: best.exchDisp || best.exchange,
+        source: 'yahoo_search',
+      };
+      if (!options?.skipCache) {
+        isinResolutionCache.set(isin, { result: resolved, timestamp: now });
+      }
+      return resolved;
+    }
+  } catch (err: any) {
+    console.warn(`[MarketService] Échec résolution ISIN ${isin} via Yahoo Search:`, err?.message);
+  }
+
+  const fallback = KNOWN_ISIN_YAHOO_FALLBACKS[isin];
+  if (fallback) {
+    const resolved: IsinResolutionResult = {
+      isin,
+      symbol: fallback.symbol,
+      name: fallback.name,
+      exchange: fallback.exchange,
+      source: 'fallback',
+    };
+    if (!options?.skipCache) {
+      isinResolutionCache.set(isin, { result: resolved, timestamp: now });
+    }
+    return resolved;
+  }
+
+  return null;
 }
 
 export function clearMarketCache(): number {
@@ -443,6 +575,7 @@ export function clearMarketCache(): number {
   for (const key of keys) {
     delete cache[key];
   }
+  isinResolutionCache.clear();
   return keys.length;
 }
 
@@ -462,6 +595,7 @@ function mapTickerToYahooDefault(sym: string): string {
   if (upper === 'BRK.B' || upper === 'BRK/B') return 'BRK-B';
   if (upper === 'DXSA') return 'DXSA.DE';
   if (upper === 'EXSG') return 'EXSG.DE';
+  if (upper === 'EPA:EMU' || upper === 'EMU.PA' || upper === 'LU1646360971') return 'MFE.PA';
   if (upper === 'EPA:FDJ' || upper === 'FDJ.PA' || upper === 'EPA:FDJU' || upper === 'FDJU.PA') {
     return 'FDJU.PA';
   }
@@ -618,7 +752,17 @@ export async function getStockQuotes(
 
   const tryYahooFinance = async (sym: string): Promise<StockQuote | null> => {
     const override = findCotationsGfOverride(parsedGf, sym);
-    const yahooTicker = override?.tickerYahoo || mapTickerToYahooDefault(sym);
+    let yahooTicker = override?.tickerYahoo || mapTickerToYahooDefault(sym);
+
+    if (isIsinCode(yahooTicker)) {
+      const resolvedIsin = await resolveIsinToYahooSymbol(yahooTicker, {
+        searchFetcher: options?.yahooSearchFetcher,
+        skipCache: options?.skipMemoryCache,
+      });
+      if (resolvedIsin?.symbol) {
+        yahooTicker = resolvedIsin.symbol;
+      }
+    }
 
     try {
       const json = await yahooFetch(yahooTicker);
@@ -1294,5 +1438,65 @@ export async function resolveMarketDataForLedger(
     quotes,
     fxRates,
     crypto,
+  };
+}
+
+export interface QuoteSymbolPreviewResult {
+  readonly input: string;
+  readonly isIsin: boolean;
+  readonly resolvedSymbol: string;
+  readonly name?: string;
+  readonly exchange?: string;
+  readonly quote: StockQuote | null;
+}
+
+/**
+ * Teste et résout un code ISIN (ex. `LU1646360971`) ou un ticker Yahoo/Google Finance
+ * (ex. `MFE.PA`, `EPA:AI`, `AAPL`) et retourne sa cotation en direct.
+ */
+export async function resolveQuoteSymbolPreview(
+  rawQuery: string,
+  options?: {
+    readonly quotesCacheFilePath?: string;
+    readonly yahooFetcher?: (yahooSymbol: string) => Promise<any>;
+    readonly yahooSearchFetcher?: (query: string) => Promise<any>;
+  }
+): Promise<QuoteSymbolPreviewResult> {
+  const input = String(rawQuery || '').trim().toUpperCase();
+  const isIsin = isIsinCode(input);
+  let resolvedSymbol = input;
+  let name: string | undefined;
+  let exchange: string | undefined;
+
+  if (isIsin) {
+    const res = await resolveIsinToYahooSymbol(input, {
+      searchFetcher: options?.yahooSearchFetcher,
+      skipCache: true,
+    });
+    if (res?.symbol) {
+      resolvedSymbol = res.symbol;
+      name = res.name;
+      exchange = res.exchange;
+    }
+  } else {
+    resolvedSymbol = mapTickerToYahooDefault(input);
+  }
+
+  const quotesMap = await getStockQuotes([resolvedSymbol], {
+    skipMemoryCache: true,
+    cacheFilePath: options?.quotesCacheFilePath,
+    yahooFetcher: options?.yahooFetcher,
+    yahooSearchFetcher: options?.yahooSearchFetcher,
+  }).catch(() => ({} as Record<string, StockQuote>));
+
+  const quote = quotesMap[resolvedSymbol] ?? Object.values(quotesMap)[0] ?? null;
+
+  return {
+    input,
+    isIsin,
+    resolvedSymbol,
+    name: quote?.name || name,
+    exchange,
+    quote,
   };
 }

@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.5.3
+# Guide d'utilisation FinDash v4.5.4
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.5.3** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto, pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.5.4** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
 
 ---
 
@@ -25,6 +25,7 @@ Tous les portefeuilles boursiers (existants et créés dynamiquement) utilisent 
 - **En-tête & KPIs en €** : *Valorisation totale* (`Titres + Cash`), *Valeur des titres*, *Poche de cash*, *Variation du jour* et *Plus-value latente*. Pour un compte en devise étrangère (ex. `Revolut` en `USD`), la devise et le taux FX sont indiqués sous le montant.
 - **Poche de cash manuelle** : la poche de cash est suivie par son propre journal de mouvements (`SOLDE_INITIAL`, `APPORT`, `RETRAIT`, `AJUSTEMENT`) dans la devise du compte. Elle **n'est jamais modifiée automatiquement** lors d'un achat, d'une vente ou d'un dividende boursier. Utilisez le bouton **« Déposer / Ajuster Cash »** ou **« Ajuster le solde »** pour la mettre à jour.
 - **PEA Enfants (`/pea-enfants`)** : un sélecteur en haut de la vue permet de basculer entre **Consolidé**, **PEA Cassio** et **PEA Orphée**.
+- **Corriger un ticker non reconnu par code ISIN ou ticker Yahoo** : sur chaque ligne du tableau *Positions détenues*, cliquez sur **« Corriger ISIN / ticker »** (mis en avant en ambre si la valeur est en `Cache`) ou **« ISIN / ticker »**. Saisissez un **code ISIN à 12 caractères** (ex. `LU1646360971`) ou un **ticker Yahoo Finance** (ex. `MFE.PA`), cliquez sur **Tester** pour vérifier le cours en direct, puis sur **Enregistrer et actualiser**. Vos quantités, votre PRU et votre historique d'opérations restent inchangés.
 - **Modifier ou supprimer une opération** : les boutons **Modifier** et **Supprimer** dans le journal contrôlent la chronologie avant d'appliquer l'action et bloquent toute opération qui rendrait un stock négatif.
 
 ---

@@ -6,13 +6,16 @@ import {
   ArrowRight,
   ArrowUpRight,
   CalendarClock,
+  CheckCircle2,
   Coins,
   Edit3,
   Info,
+  Loader2,
   Lock,
   Minus,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   Unlock,
@@ -50,6 +53,21 @@ export type ServerPositionItem = MockPosition & {
   dailyChangePct?: number | null;
 };
 
+export interface QuoteSymbolPreviewResult {
+  input: string;
+  isIsin: boolean;
+  resolvedSymbol: string | null;
+  name?: string;
+  exchange?: string;
+  quote: {
+    price: number;
+    change: number;
+    changePercent: number;
+    currency: string;
+    name?: string;
+  } | null;
+}
+
 export interface UnifiedPortfolioViewProps {
   state: V450MockState;
   selectedAccountId: string;
@@ -57,6 +75,11 @@ export interface UnifiedPortfolioViewProps {
   onOpenPortalForNewOp: (accountId: string, presetOpType?: MockOpType) => void;
   onEditTransaction: (tx: MockTransaction) => void;
   onDeleteTransaction: (txId: string) => void;
+  onUpdatePositionSymbol?: (payload: {
+    accountId: string;
+    ticker: string;
+    tickerYahoo: string;
+  }) => Promise<void>;
   fxRatesOverride?: Record<string, number>;
   lastFrozenSnapshotDate?: string | null;
   serverMetricsOverride?: MockAccountMetrics | null;
@@ -156,6 +179,7 @@ export const UnifiedPortfolioView: React.FC<UnifiedPortfolioViewProps> = ({
   onOpenPortalForNewOp,
   onEditTransaction,
   onDeleteTransaction,
+  onUpdatePositionSymbol,
   fxRatesOverride,
   lastFrozenSnapshotDate,
   serverMetricsOverride,
@@ -167,6 +191,101 @@ export const UnifiedPortfolioView: React.FC<UnifiedPortfolioViewProps> = ({
   const [journalFilter, setJournalFilter] = useState<JournalFilter>('ALL');
   const [childrenTab, setChildrenTab] = useState<ChildrenMode>('pea_enfants_consolidated');
   const [pendingDeleteTx, setPendingDeleteTxState] = useState<MockTransaction | null>(null);
+  const [editingSymbolPos, setEditingSymbolPos] = useState<ServerPositionItem | null>(null);
+  const [symbolInput, setSymbolInput] = useState('');
+  const [symbolPreview, setSymbolPreview] = useState<QuoteSymbolPreviewResult | null>(null);
+  const [symbolTestLoading, setSymbolTestLoading] = useState(false);
+  const [symbolTestError, setSymbolTestError] = useState<string | null>(null);
+  const [symbolSaveLoading, setSymbolSaveLoading] = useState(false);
+  const [symbolSaveError, setSymbolSaveError] = useState<string | null>(null);
+
+  const openSymbolEditor = useCallback((pos: ServerPositionItem) => {
+    setEditingSymbolPos(pos);
+    setSymbolInput(pos.tickerYahoo || pos.ticker);
+    setSymbolPreview(null);
+    setSymbolTestError(null);
+    setSymbolSaveError(null);
+  }, []);
+
+  const closeSymbolEditor = useCallback(() => {
+    if (symbolSaveLoading) return;
+    setEditingSymbolPos(null);
+    setSymbolPreview(null);
+    setSymbolTestError(null);
+    setSymbolSaveError(null);
+  }, [symbolSaveLoading]);
+
+  const handleTestSymbol = useCallback(async () => {
+    const trimmed = symbolInput.trim().toUpperCase();
+    if (!trimmed) {
+      setSymbolTestError('Saisissez un code ISIN (ex. LU1646360971) ou un ticker Yahoo (ex. MFE.PA).');
+      return;
+    }
+    setSymbolTestLoading(true);
+    setSymbolTestError(null);
+    setSymbolPreview(null);
+    try {
+      const res = await apiFetch('/api/market/resolve-symbol', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: trimmed }),
+      });
+      const json = (await res.json()) as {
+        success?: boolean;
+        error?: string;
+        resolution?: QuoteSymbolPreviewResult;
+      };
+      if (!res.ok || !json.success || !json.resolution) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      setSymbolPreview(json.resolution);
+      if (!json.resolution.quote) {
+        setSymbolTestError(
+          json.resolution.isIsin
+            ? `Code ISIN ${trimmed} non trouvé sur Yahoo Finance. Essayez un ticker Yahoo direct (ex. MFE.PA).`
+            : `Aucune cotation trouvée pour « ${trimmed} ». Vérifiez le suffixe de place (ex. .PA pour Paris) ou utilisez le code ISIN.`
+        );
+      }
+    } catch (err: unknown) {
+      setSymbolTestError(
+        err instanceof Error ? err.message : 'Erreur lors du test de cotation en direct.'
+      );
+    } finally {
+      setSymbolTestLoading(false);
+    }
+  }, [symbolInput]);
+
+  const handleSaveSymbol = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!editingSymbolPos || !onUpdatePositionSymbol) return;
+      const trimmed = symbolInput.trim().toUpperCase();
+      if (!trimmed) {
+        setSymbolSaveError('Le code ISIN ou ticker Yahoo ne peut pas être vide.');
+        return;
+      }
+      setSymbolSaveLoading(true);
+      setSymbolSaveError(null);
+      try {
+        await onUpdatePositionSymbol({
+          accountId: editingSymbolPos.accountId,
+          ticker: editingSymbolPos.ticker,
+          tickerYahoo: trimmed,
+        });
+        setEditingSymbolPos(null);
+        setSymbolPreview(null);
+      } catch (err: unknown) {
+        setSymbolSaveError(
+          err instanceof Error
+            ? err.message
+            : 'Impossible de mettre à jour le symbole de cotation.'
+        );
+      } finally {
+        setSymbolSaveLoading(false);
+      }
+    },
+    [editingSymbolPos, onUpdatePositionSymbol, symbolInput]
+  );
 
   const setPendingDeleteTx = useCallback(
     (tx: MockTransaction | null) => {
@@ -649,8 +768,25 @@ export const UnifiedPortfolioView: React.FC<UnifiedPortfolioViewProps> = ({
                         <tr key={pos.id} className="hover:bg-zinc-800/40 transition-colors">
                           <td className="py-3 px-4">
                             <div className="font-medium text-zinc-100">{pos.name}</div>
-                            <div className="text-[11px] font-mono text-zinc-400">
-                              {pos.ticker} · <span className="text-zinc-500">{pos.tickerYahoo}</span>
+                            <div className="flex items-center flex-wrap gap-1.5 text-[11px] font-mono text-zinc-400 mt-0.5">
+                              <span>{pos.ticker}</span>
+                              <span>·</span>
+                              <span className="text-zinc-500">{pos.tickerYahoo}</span>
+                              {onUpdatePositionSymbol && (
+                                <button
+                                  type="button"
+                                  onClick={() => openSymbolEditor(pos)}
+                                  title="Modifier le ticker Yahoo ou le code ISIN utilisé pour la cotation"
+                                  className={
+                                    pos.isStaleQuote
+                                      ? 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[10px] font-sans font-medium cursor-pointer transition-colors'
+                                      : 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-zinc-800/70 hover:bg-zinc-700/80 border border-zinc-700/70 text-zinc-300 text-[10px] font-sans cursor-pointer transition-colors'
+                                  }
+                                >
+                                  <Edit3 className="w-2.5 h-2.5" aria-hidden="true" />
+                                  {pos.isStaleQuote ? 'Corriger ISIN / ticker' : 'ISIN / ticker'}
+                                </button>
+                              )}
                             </div>
                           </td>
                           {effectiveViewId === 'pea_enfants_consolidated' && (
@@ -962,6 +1098,156 @@ export const UnifiedPortfolioView: React.FC<UnifiedPortfolioViewProps> = ({
               </button>
             </div>
           </div>
+        )}
+      </NativeDialog>
+
+      {/* Modale native d'édition du code ISIN ou ticker Yahoo de cotation */}
+      <NativeDialog
+        open={editingSymbolPos !== null}
+        onClose={closeSymbolEditor}
+        ariaLabelledBy="edit-symbol-dialog-title"
+        lightDismiss={false}
+        className="w-full max-w-lg rounded-2xl border border-zinc-800 bg-zinc-900 p-0 text-zinc-100 shadow-2xl"
+      >
+        {editingSymbolPos && (
+          <form onSubmit={handleSaveSymbol} className="p-6 space-y-4">
+            <div className="space-y-1">
+              <h1 id="edit-symbol-dialog-title" className="text-base font-semibold text-zinc-100">
+                Code ISIN ou ticker de cotation
+              </h1>
+              <p className="text-xs text-zinc-400">
+                <span className="font-medium text-zinc-200">{editingSymbolPos.name}</span> · Ticker
+                comptable : <span className="font-mono text-zinc-300">{editingSymbolPos.ticker}</span>
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label
+                htmlFor="position-quote-symbol-input"
+                className="block text-xs font-medium text-zinc-300"
+              >
+                Code ISIN (12 caractères) ou ticker Yahoo Finance
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="position-quote-symbol-input"
+                  type="text"
+                  autoFocus
+                  value={symbolInput}
+                  onChange={(e) => {
+                    setSymbolInput(e.target.value);
+                    setSymbolTestError(null);
+                    setSymbolSaveError(null);
+                  }}
+                  placeholder="Ex. LU1646360971 ou MFE.PA"
+                  className="flex-1 rounded-xl bg-zinc-950 border border-zinc-700 focus:border-emerald-500 focus:outline-none px-3 py-2 text-sm font-mono uppercase text-zinc-100"
+                />
+                <button
+                  type="button"
+                  disabled={symbolTestLoading || !symbolInput.trim()}
+                  onClick={() => void handleTestSymbol()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 border border-zinc-700 text-xs font-medium text-zinc-100 cursor-pointer shrink-0"
+                >
+                  {symbolTestLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  Tester
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Un code ISIN (ex. <span className="font-mono text-zinc-300">LU1646360971</span>) est
+                résolu automatiquement vers sa place principale Yahoo Finance (Euronext Paris{' '}
+                <span className="font-mono text-zinc-300">.PA</span> en priorité). Votre historique
+                d&apos;achats et votre PRU restent inchangés.
+              </p>
+            </div>
+
+            {symbolPreview?.quote && (
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Cotation reconnue</span>
+                  </div>
+                  <span className="font-mono text-emerald-200 font-semibold">
+                    {symbolPreview.quote.price.toLocaleString('fr-FR', {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 4,
+                    })}{' '}
+                    {symbolPreview.quote.currency}
+                    {' · '}
+                    {symbolPreview.quote.changePercent >= 0 ? '+' : ''}
+                    {symbolPreview.quote.changePercent.toFixed(2)} %
+                  </span>
+                </div>
+                <div className="text-zinc-300">
+                  {symbolPreview.name || symbolPreview.quote.name || editingSymbolPos.name}
+                </div>
+                {symbolPreview.resolvedSymbol && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                    <span>
+                      Symbole Yahoo résolu :{' '}
+                      <span className="font-mono text-zinc-200">
+                        {symbolPreview.resolvedSymbol}
+                      </span>
+                      {symbolPreview.exchange ? ` (${symbolPreview.exchange})` : ''}
+                    </span>
+                    {symbolPreview.isIsin &&
+                      symbolPreview.resolvedSymbol !== symbolInput.trim().toUpperCase() && (
+                        <button
+                          type="button"
+                          onClick={() => setSymbolInput(symbolPreview.resolvedSymbol || '')}
+                          className="text-emerald-300 hover:underline cursor-pointer"
+                        >
+                          Utiliser {symbolPreview.resolvedSymbol}
+                        </button>
+                      )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {symbolTestError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{symbolTestError}</span>
+              </div>
+            )}
+
+            {symbolSaveError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{symbolSaveError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800/80">
+              <button
+                type="button"
+                disabled={symbolSaveLoading}
+                onClick={closeSymbolEditor}
+                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={symbolSaveLoading || !symbolInput.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed text-zinc-950 text-xs font-semibold cursor-pointer"
+              >
+                {symbolSaveLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                Enregistrer et actualiser
+              </button>
+            </div>
+          </form>
         )}
       </NativeDialog>
     </div>
@@ -1320,6 +1606,24 @@ export const LiveUnifiedPortfolioView: React.FC<LiveUnifiedPortfolioViewProps> =
     [loadSummary]
   );
 
+  const handleUpdatePositionSymbol = useCallback(
+    async (payload: { accountId: string; ticker: string; tickerYahoo: string }) => {
+      setErrorMsg(null);
+      const res = await apiFetch('/api/ledger/position-symbol', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as { success?: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      await loadSummary();
+      window.dispatchEvent(new CustomEvent('findash:ledger-updated'));
+    },
+    [loadSummary]
+  );
+
   if (loading && !payload) {
     return <DashboardPageSkeleton rows={5} />;
   }
@@ -1423,6 +1727,7 @@ export const LiveUnifiedPortfolioView: React.FC<LiveUnifiedPortfolioViewProps> =
           })
         }
         onDeleteTransaction={handleDeleteTransaction}
+        onUpdatePositionSymbol={handleUpdatePositionSymbol}
         fxRatesOverride={payload?.marketData?.fxRates}
         lastFrozenSnapshotDate={payload?.lastFrozenSnapshotDate ?? null}
         serverMetricsOverride={serverMetricsOverride}

@@ -990,7 +990,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                       />
                       <input
                         type="text"
-                        placeholder="Ticker Yahoo (ex. ESE.PA)"
+                        placeholder="Ticker Yahoo ou code ISIN (ex. ESE.PA ou LU1646360971)"
                         value={newTickerYahoo}
                         onChange={(e) => setNewTickerYahoo(e.target.value)}
                         className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 text-zinc-100 font-mono"

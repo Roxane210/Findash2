@@ -6,6 +6,21 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.4] - 2026-12-19
+
+### ✨ Ajouté — Résolution automatique par code ISIN & Éditeur ISIN / Ticker sur chaque position
+
+- **Résolution automatique des codes ISIN dans le moteur de cotations (`server/marketService.ts`)** :
+  - Détection native des codes ISIN à 12 caractères (`^[A-Z]{2}[A-Z0-9]{9}\d$`, ex. `LU1646360971`) via l'API de recherche Yahoo Finance, avec priorité à Euronext Paris (`.PA`) puis aux places européennes (`.AS`, `.DE`, `.MI`, `.BR`), mise en cache mémoire 24 h et repli immédiat pour **`EPA:EMU` / `EMU.PA` / `LU1646360971` → `MFE.PA`** (*Amundi Core MSCI EMU UCITS ETF Dist* dans PEA France).
+- **API de test en direct et de mise à jour du symbole de cotation (`server/ledgerStore.ts`, `server/apiRouter.ts`)** :
+  - `POST /api/market/resolve-symbol` : teste un code ISIN ou ticker Yahoo en direct et renvoie le symbole résolu, le nom du titre, la place et le cours actuel.
+  - `PATCH /api/ledger/position-symbol` : met à jour atomiquement `tickerYahoo` sur toutes les opérations `BOURSE` d'une position sans modifier les quantités, le PRU ni l'historique, puis invalide le cache marché et met en file la sauvegarde Google Sheets.
+- **Éditeur libre-service « ISIN / ticker » dans chaque portefeuille (`src/components/UnifiedPortfolioView.tsx`, `src/components/UnifiedEntryPortal.tsx`)** :
+  - Bouton **« Corriger ISIN / ticker »** (mis en avant en ambre dès qu'un titre est en `Cache`) ou **« ISIN / ticker »** sur chaque ligne de *Positions détenues*, ouvrant une modale `<dialog>` native (`NativeDialog`) avec bouton **Tester** en direct avant enregistrement.
+  - Le champ `Ticker Yahoo` du Portail de Saisie accepte et indique désormais également la saisie directe d'un code ISIN.
+
+---
+
 ## [4.5.3] - 2026-12-19
 
 ### 🐛 Corrigé — Import `CTO` / `PEA-PME` & en-têtes `Crowdfunding`

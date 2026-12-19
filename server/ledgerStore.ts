@@ -744,6 +744,68 @@ export async function upsertOffMarketBalance(
   }, filePathOverride);
 }
 
+export async function updatePositionQuoteSymbol(
+  accountId: string,
+  ticker: string,
+  tickerYahoo: string,
+  filePathOverride?: string
+): Promise<{
+  accountId: string;
+  ticker: string;
+  tickerYahoo: string;
+  updatedCount: number;
+  sheetTabName: string;
+}> {
+  const normTicker = ticker.trim().toUpperCase();
+  const cleanYahoo = tickerYahoo.trim().toUpperCase();
+  if (!normTicker) {
+    throw new LedgerValidationError('Le ticker de la position est obligatoire.');
+  }
+  if (!cleanYahoo) {
+    throw new LedgerValidationError('Le ticker Yahoo ou code ISIN est obligatoire.');
+  }
+
+  return enqueueLedgerMutation((current) => {
+    const account = current.accounts.find((a) => a.id === accountId);
+    if (!account) {
+      throw new LedgerNotFoundError(`Compte introuvable : ${accountId}`);
+    }
+
+    let updatedCount = 0;
+    const nextTransactions = current.transactions.map((tx) => {
+      if (
+        tx.accountId === accountId &&
+        tx.universe === 'BOURSE' &&
+        (tx.ticker || '').trim().toUpperCase() === normTicker
+      ) {
+        updatedCount += 1;
+        return {
+          ...tx,
+          tickerYahoo: cleanYahoo,
+        };
+      }
+      return tx;
+    });
+
+    if (updatedCount === 0) {
+      throw new LedgerNotFoundError(
+        `Aucune opération boursière trouvée pour ${normTicker} dans ${account.name}.`
+      );
+    }
+
+    return {
+      next: { ...current, transactions: nextTransactions },
+      result: {
+        accountId,
+        ticker: normTicker,
+        tickerYahoo: cleanYahoo,
+        updatedCount,
+        sheetTabName: account.sheetTabName,
+      },
+    };
+  }, filePathOverride);
+}
+
 export interface CreateCrowdfundingInput {
   id?: string;
   accountId: string;

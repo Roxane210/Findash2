@@ -9,6 +9,8 @@ import {
   clearMarketCache,
   getCryptoMarketData,
   getStockQuotes,
+  isIsinCode,
+  resolveIsinToYahooSymbol,
 } from '../server/marketService';
 import {
   findCotationsGfOverride,
@@ -335,5 +337,113 @@ describe('Lot 2 Jalon 3 — Cotations Hybrides Cotations_GF, Cascade 4 niveaux &
     assert.equal(outageCrypto.BTC.isStale, true);
     assert.equal(outageCrypto.ETH.priceEur, 3240);
     assert.equal(outageCrypto.SOL.priceEur, 212.5);
+  });
+
+  it('résout automatiquement un code ISIN (ex. LU1646360971 → MFE.PA) et mappe EPA:EMU dans getStockQuotes', async () => {
+    clearMarketCache();
+    const cachePath = await makeTempCachePath();
+
+    assert.equal(isIsinCode('LU1646360971'), true);
+    assert.equal(isIsinCode('fr0000120073'), true);
+    assert.equal(isIsinCode('EPA:EMU'), false);
+    assert.equal(isIsinCode('MFE.PA'), false);
+
+    // 1. La recherche Yahoo renvoie plusieurs places européennes : Euronext Paris (.PA) doit être prioritaire
+    const mockSearchFetcher = async (query: string) => {
+      assert.equal(query, 'LU1646360971');
+      return {
+        quotes: [
+          { symbol: 'LMVF.DE', quoteType: 'ETF', exchange: 'GER', longname: 'Amundi Core MSCI EMU' },
+          { symbol: 'MFE.PA', quoteType: 'ETF', exchange: 'PAR', longname: 'Amundi Core MSCI EMU UCITS ETF Dist' },
+          { symbol: 'EMU.MI', quoteType: 'ETF', exchange: 'MIL', longname: 'Amundi Core MSCI EMU' },
+        ],
+      };
+    };
+
+    const resolved = await resolveIsinToYahooSymbol('LU1646360971', {
+      searchFetcher: mockSearchFetcher,
+      skipCache: true,
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.symbol, 'MFE.PA');
+    assert.equal(resolved.exchange, 'PAR');
+
+    // 2. En cas d'échec réseau de la recherche Yahoo, le repli connu LU1646360971 -> MFE.PA fonctionne
+    const fallbackResolved = await resolveIsinToYahooSymbol('LU1646360971', {
+      searchFetcher: async () => {
+        throw new Error('Search unreachable');
+      },
+      skipCache: true,
+    });
+    assert.ok(fallbackResolved);
+    assert.equal(fallbackResolved.symbol, 'MFE.PA');
+
+    // 3. getStockQuotes accepte directement un ISIN connu (LU1646360971), un ISIN résolu dynamiquement (FR0000120073) et EPA:EMU
+    const fetchedYahooSymbols: string[] = [];
+    const quotes = await getStockQuotes(['LU1646360971', 'EPA:EMU', 'FR0000120073'], {
+      quotePriority: 'yahoo_first',
+      cotationsGfRows: [],
+      cacheFilePath: cachePath,
+      skipMemoryCache: true,
+      yahooSearchFetcher: async (query) => {
+        if (query === 'FR0000120073') {
+          return {
+            quotes: [{ symbol: 'AI.PA', quoteType: 'EQUITY', exchange: 'PAR', longname: 'Air Liquide' }],
+          };
+        }
+        return mockSearchFetcher(query);
+      },
+      yahooFetcher: async (yahooSym) => {
+        fetchedYahooSymbols.push(yahooSym);
+        if (yahooSym === 'AI.PA') {
+          return {
+            chart: {
+              result: [
+                {
+                  meta: {
+                    regularMarketPrice: 182.18,
+                    previousClose: 181.44,
+                    regularMarketChange: 0.74,
+                    regularMarketChangePercent: 0.41,
+                    currency: 'EUR',
+                    shortName: 'Air Liquide',
+                    regularMarketTime: Math.floor(Date.now() / 1000),
+                  },
+                },
+              ],
+            },
+          };
+        }
+        assert.equal(yahooSym, 'MFE.PA');
+        return {
+          chart: {
+            result: [
+              {
+                meta: {
+                  regularMarketPrice: 82.45,
+                  previousClose: 81.5,
+                  regularMarketChange: 0.95,
+                  regularMarketChangePercent: 1.17,
+                  currency: 'EUR',
+                  shortName: 'Amundi Core MSCI EMU UCITS ETF Dist',
+                  regularMarketTime: Math.floor(Date.now() / 1000),
+                },
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    assert.deepEqual(fetchedYahooSymbols.sort(), ['AI.PA', 'MFE.PA', 'MFE.PA']);
+    assert.equal(quotes['LU1646360971'].price, 82.45);
+    assert.equal(quotes['LU1646360971'].source, 'yahoo');
+    assert.equal(quotes['LU1646360971'].isStale, false);
+    assert.equal(quotes['EPA:EMU'].price, 82.45);
+    assert.equal(quotes['EPA:EMU'].source, 'yahoo');
+    assert.equal(quotes['EPA:EMU'].isStale, false);
+    assert.equal(quotes['FR0000120073'].price, 182.18);
+    assert.equal(quotes['FR0000120073'].source, 'yahoo');
+    assert.equal(quotes['FR0000120073'].isStale, false);
   });
 });
