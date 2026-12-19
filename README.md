@@ -1,8 +1,10 @@
-# FinDash (Appli-Patrimoine) — v4.5.4
+# FinDash (Appli-Patrimoine) — v4.5.5
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### ✨ Évolutions & Correctifs v4.5.1–v4.5.4 — Import complet `FinDash_Master`, Cotations live & ISIN, Pilotage manuel Crowdfunding
+### ✨ Évolutions & Correctifs v4.5.1–v4.5.5 — Import complet `FinDash_Master`, Cotations live & ISIN, Comptes Hors-Bourse USD & Pilotage manuel Crowdfunding
+
+- **Comptes Hors-Bourse nativement en USD (`server/portfolioEngine.ts`, `server/ledgerStore.ts`, `server/apiRouter.ts`, `src/components/UnifiedEntryPortal.tsx`, `src/components/Layout.tsx`)** : case à cocher **« Compte nativement en USD ($) »** dans l'onglet *Hors-Bourse & AV* (ex. **UNFCU**, **Cash USD**) permettant la saisie directe en dollars, la conversion dynamique en **€** au taux EUR/USD du jour et le double affichage **EUR + USD** avec badge `USD` dans le volet latéral.
 
 - **Résolution automatique par code ISIN & Éditeur par position (`server/marketService.ts`, `server/ledgerStore.ts`, `server/apiRouter.ts`, `src/components/UnifiedPortfolioView.tsx`)** : tout code ISIN (ex. `LU1646360971` → `MFE.PA`, y compris alias automatique pour `EPA:EMU`) est désormais résolu en direct sur Yahoo Finance (Euronext Paris `.PA` prioritaire). Chaque position boursière dispose d'un bouton **« ISIN / ticker »** (mis en évidence en ambre lorsque la valeur est en `Cache`) avec test de cotation en direct avant enregistrement.
 

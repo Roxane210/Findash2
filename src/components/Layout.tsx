@@ -52,7 +52,7 @@ const GuideModal = lazy(() =>
 );
 const GeminiConfigModal = lazy(() => import('./GeminiConfigModal'));
 import { APP_VERSION } from '../config/appVersion';
-import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
+import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { useAppAuth } from '../context/AppAuthContext';
 import { useGoogleAuth } from '../context/GoogleAuthContext';
@@ -86,6 +86,7 @@ interface LiveLayoutLedgerState {
       string,
       {
         totalValueEur: number;
+        cashOrigin?: number;
         dailyChangeEur: number;
         dailyChangePct: number | null;
         hasStaleQuote: boolean;
@@ -823,6 +824,13 @@ export default function Layout() {
                         <div className="pl-5.5 font-mono tabular-nums text-[13px] font-semibold text-zinc-100 mt-0.5">
                           {formatEURGlobal(amountEur, { decimals: 2 })}
                         </div>
+                        {!isQuoted && acc.currency !== 'EUR' && val?.cashOrigin !== undefined && (
+                          <div className="pl-5.5 font-mono tabular-nums text-[11px] text-amber-300/90 mt-0.5">
+                            {acc.currency === 'USD'
+                              ? formatUSDGlobal(val.cashOrigin, { decimals: 2 })
+                              : `${val.cashOrigin.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${acc.currency}`}
+                          </div>
+                        )}
                         {isQuoted && (
                           <div
                             className={`pl-5.5 font-mono tabular-nums text-[11px] mt-0.5 ${

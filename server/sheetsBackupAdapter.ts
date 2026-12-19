@@ -16,6 +16,7 @@ import { isExcludedPatrimoineLabel } from './migrationService';
 import {
   computeCashPocketOrigin,
   computeCryptoAccountValuation,
+  computeOffMarketAccountValuation,
   normalizeCrowdfundingProject,
   round2,
   sortBourseTransactions,
@@ -630,7 +631,7 @@ export function buildSheetTabExportPayload(
         !isExcludedPatrimoineLabel(a.name)
     );
     const rows = offMarketAccounts.map((acc) => {
-      const bal = ledger.offMarketBalances.find((b) => b.accountId === acc.id);
+      const val = computeOffMarketAccountValuation(ledger, acc, marketData);
       const typeLabel =
         acc.type === 'LIFE_INSURANCE'
           ? 'Assurance Vie'
@@ -639,7 +640,7 @@ export function buildSheetTabExportPayload(
             : 'Autre';
       return [
         acc.name,
-        round2(bal?.balanceEur ?? 0),
+        round2(val.totalValueEur),
         acc.locked ? 'TRUE' : 'FALSE',
         typeLabel,
       ];
@@ -697,9 +698,7 @@ export function buildSheetTabExportPayload(
         acc.type === 'STOCK_PORTFOLIO'
           ? computeCashPocketOrigin(ledger.transactions, acc.id)
           : acc.type === 'SAVINGS' || acc.type === 'LIFE_INSURANCE' || acc.type === 'OTHER'
-            ? round2(
-                ledger.offMarketBalances.find((b) => b.accountId === acc.id)?.balanceEur ?? 0
-              )
+            ? round2(computeOffMarketAccountValuation(ledger, acc, marketData).cashOrigin)
             : 0;
       return [
         acc.id,

@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.5.4
+# Guide d'utilisation FinDash v4.5.5
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.5.4** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.5.5** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
 
 ---
 
@@ -9,7 +9,7 @@ Ce guide décrit les parcours quotidiens dans **FinDash v4.5.4** depuis le passa
 Le volet latéral affiche vos enveloppes avec leurs **montants exacts en euros (€)** :
 
 - **Enveloppes cotées** (*PEA Principal, PEA France, PEA-PME, CTO, Revolut Actions, nouveaux portefeuilles boursiers, Crypto*) : affichent en sous-ligne la **variation quotidienne** (`±X € (±Y %)`) en vert, rouge ou neutre (`—` si la cotation est en cache local ou si la valorisation de la veille est ≤ `0 €`).
-- **Enveloppes non cotées** (*Crowdfunding, Dividendes*) : n'affichent aucune variation quotidienne fictive.
+- **Enveloppes non cotées** (*Crowdfunding, Dividendes, Épargne, Assurance Vie, Autres*) : n'affichent aucune variation quotidienne fictive. Les comptes hors-bourse tenus nativement en **USD** (ex. *UNFCU*, *Cash USD*) affichent un badge **`USD`**, leur **montant converti en €** au taux EUR/USD du jour et leur **solde natif en $** en sous-ligne.
 - **PEA Enfants** (*Cassio & Orphée*) : apparaît consolidé dans la section *Suivi Familial & Outils* avec la mention `Hors patr.` — ses montants ne s'ajoutent jamais au **Patrimoine Foyer** ni à *Bilan Vivant & Match Marché*.
 - **Voyant permanent Google Sheets** (en bas du volet) :
   - **Vert** (`Sheets OK` / `Sheets · Prêt`) : sauvegarde à jour.
@@ -40,7 +40,7 @@ Accessible directement depuis le bouton **« Portail de Saisie »** du volet lat
    - La colonne 3 affiche l'aperçu avant/après (quantité, PRU, poche de cash) et bloque l'enregistrement en cas de stock négatif.
    - Si la date saisie précède le dernier arrêté mensuel figé, une note informative rappelle que le Ledger actuel est mis à jour sans réécrire les arrêtés passés.
 2. **Cryptomonnaies** : saisie `BUY_DCA`, `SELL_CMP` (contrôle anti-solde négatif) ou `SET_BALANCE`, avec calcul du CMP en `€`.
-3. **Hors-Bourse & Assurance Vie** : mise à jour du dernier solde connu en `€` et de sa date pour les comptes Épargne, Assurance Vie et Autres.
+3. **Hors-Bourse & Assurance Vie** : mise à jour du dernier solde connu et de sa date pour les comptes Épargne, Assurance Vie et Autres. Pour un compte tenu en dollars (ex. **UNFCU** ou **Cash USD**), cochez **« Compte nativement en USD ($) »** : vous saisissez directement le solde en **USD**, FinDash affiche l'équivalent en **€** au taux EUR/USD en direct, le consolide en **€** dans votre Patrimoine Foyer et affiche les deux devises dans le volet latéral.
 4. **Crowdfunding Immobilier (`/crowdfunding` & `/portal`)** :
    - Sur la page **Crowdfunding**, un **Calendrier des échéances & clôtures prévues** regroupe les opérations en dépassement d'échéance puis les clôtures prévues mois par mois (capital et intérêts attendus).
    - Cliquez sur **Modifier** sur n'importe quelle position (en cours, en retard ou déjà clôturée) pour **proroger la nouvelle date prévue de remboursement** (`+3 mois`, `+6 mois`, `+12 mois` ou date libre), **saisir les intérêts / dividendes payés** (en direct ou par ajout d'un versement) et **décider vous-même** de laisser la position **En cours** ou de la marquer **Fermée / Remboursée (`REPAID`)**. Aucune position n'est jamais fermée automatiquement à sa date d'échéance.

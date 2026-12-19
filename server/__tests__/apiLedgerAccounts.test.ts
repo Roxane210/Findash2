@@ -417,6 +417,46 @@ describe('Jalon 5 — API REST CRUD /api/accounts/* & /api/ledger/*', () => {
         }),
       });
       assert.equal(notFoundSym.status, 404);
+
+      // 8. PUT /api/ledger/off-market/:accountId en USD natif -> conversion live EUR + conservation solde USD
+      const usdOffRes = await fetch(`${srv.baseUrl}/ledger/off-market/livret_test`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currency: 'USD',
+          balanceOrigin: 10800,
+          updatedAt: '2026-12-19',
+        }),
+      });
+      assert.equal(usdOffRes.status, 200);
+      const usdOffJson = (await usdOffRes.json()) as {
+        success: boolean;
+        balance: { balanceEur: number; balanceOrigin?: number; currency?: string };
+      };
+      assert.equal(usdOffJson.success, true);
+      assert.equal(usdOffJson.balance.currency, 'USD');
+      assert.equal(usdOffJson.balance.balanceOrigin, 10800);
+      // 10800 USD / 1.08 (fxRates.USD) = 10000 EUR
+      assert.equal(usdOffJson.balance.balanceEur, 10000);
+
+      const summaryAfterUsd = await fetch(`${srv.baseUrl}/ledger/summary`);
+      assert.equal(summaryAfterUsd.status, 200);
+      const summaryAfterUsdJson = (await summaryAfterUsd.json()) as {
+        success: boolean;
+        summary: {
+          accountsById: Record<
+            string,
+            { totalValueEur: number; cashOrigin: number; account: { currency: string } }
+          >;
+          household: { totalValueEur: number };
+        };
+      };
+      const livretVal = summaryAfterUsdJson.summary.accountsById.livret_test;
+      assert.equal(livretVal.account.currency, 'USD');
+      assert.equal(livretVal.cashOrigin, 10800);
+      assert.equal(livretVal.totalValueEur, 10000);
+      // PEA Test (2600) + Livret Test en USD converti (10000) = 12600 EUR
+      assert.equal(summaryAfterUsdJson.summary.household.totalValueEur, 12600);
     } finally {
       await srv.close();
     }

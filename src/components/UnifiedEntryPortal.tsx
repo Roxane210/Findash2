@@ -43,6 +43,7 @@ export type PortalTabId = 'BOURSE' | 'CRYPTO' | 'HORS_BOURSE' | 'CROWDFUNDING';
 
 export interface UnifiedEntryPortalProps {
   state: V450MockState;
+  fxRatesOverride?: Record<string, number>;
   lastFrozenSnapshotDate?: string | null;
   showDemoTriggers?: boolean;
   externalError?: string | null;
@@ -81,7 +82,13 @@ export interface UnifiedEntryPortalProps {
     note?: string;
   }) => void;
   onDeleteCryptoTx: (txId: string) => void;
-  onUpdateOffMarket: (payload: { accountId: string; balanceEur: number; updatedAt: string }) => void;
+  onUpdateOffMarket: (payload: {
+    accountId: string;
+    balanceEur: number;
+    balanceOrigin?: number;
+    currency?: 'EUR' | 'USD';
+    updatedAt: string;
+  }) => void;
   onUpsertCrowdfunding: (payload: {
     mode: 'create' | 'update';
     projectId?: string;
@@ -140,6 +147,7 @@ function fmtMoney(
 
 export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
   state,
+  fxRatesOverride,
   lastFrozenSnapshotDate = MOCK_LAST_FROZEN_SNAPSHOT_DATE,
   showDemoTriggers = true,
   externalError = null,
@@ -225,10 +233,15 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
 
   // --- Hors-Bourse & AV state ---
   const [offMarketAccountId, setOffMarketAccountId] = useState<string>(
-    activeOffMarketAccounts[0]?.id ?? 'livret_a'
+    initialAccountId && activeOffMarketAccounts.some((a) => a.id === initialAccountId)
+      ? initialAccountId
+      : activeOffMarketAccounts[0]?.id ?? 'livret_a'
   );
   const [offMarketBalance, setOffMarketBalance] = useState<string>('23450');
-  const [offMarketDate, setOffMarketDate] = useState<string>('2026-12-18');
+  const [offMarketIsUsd, setOffMarketIsUsd] = useState<boolean>(false);
+  const [offMarketDate, setOffMarketDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
 
   // --- Crowdfunding state ---
   const [cfMode, setCfMode] = useState<'create' | 'update'>('update');
@@ -256,7 +269,10 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
     if (initialAccountId && activeStockAccounts.some((a) => a.id === initialAccountId)) {
       setBourseAccountId(initialAccountId);
     }
-  }, [initialAccountId, activeStockAccounts]);
+    if (initialAccountId && activeOffMarketAccounts.some((a) => a.id === initialAccountId)) {
+      setOffMarketAccountId(initialAccountId);
+    }
+  }, [initialAccountId, activeStockAccounts, activeOffMarketAccounts]);
 
   useEffect(() => {
     if (initialOpType && BOURSE_OP_OPTIONS.some((o) => o.value === initialOpType)) {
@@ -340,13 +356,53 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
     }
   }, [bourseQty, boursePrice, bourseFee, bourseOpType, totalEditedManually]);
 
-  // Synchroniser le solde hors-bourse lors du changement de compte
+  const eurUsdRate = useMemo(() => {
+    const raw = fxRatesOverride?.USD ?? MOCK_FX_RATES.USD ?? 1.08;
+    return Number.isFinite(raw) && raw > 0 ? raw : 1.08;
+  }, [fxRatesOverride]);
+
+  // Synchroniser le solde et la devise hors-bourse lors du changement de compte
   useEffect(() => {
+    const acc = activeOffMarketAccounts.find((a) => a.id === offMarketAccountId);
     const entry = state.offMarketBalances.find((b) => b.accountId === offMarketAccountId);
+    const isUsd = acc?.currency === 'USD' || entry?.currency === 'USD';
+    setOffMarketIsUsd(isUsd);
     if (entry) {
-      setOffMarketBalance(String(entry.balanceEur));
+      if (isUsd && typeof entry.balanceOrigin === 'number' && Number.isFinite(entry.balanceOrigin)) {
+        setOffMarketBalance(String(entry.balanceOrigin));
+      } else {
+        setOffMarketBalance(String(entry.balanceEur));
+      }
+      if (entry.updatedAt) {
+        setOffMarketDate(entry.updatedAt);
+      }
+    } else {
+      setOffMarketBalance('0');
     }
-  }, [offMarketAccountId, state.offMarketBalances]);
+  }, [offMarketAccountId, activeOffMarketAccounts, state.offMarketBalances]);
+
+  const handleToggleOffMarketUsd = (nextIsUsd: boolean) => {
+    setOffMarketIsUsd(nextIsUsd);
+    const currentNum = Number(offMarketBalance);
+    const entry = state.offMarketBalances.find((b) => b.accountId === offMarketAccountId);
+    if (nextIsUsd) {
+      if (
+        entry?.currency === 'USD' &&
+        typeof entry.balanceOrigin === 'number' &&
+        Number.isFinite(entry.balanceOrigin)
+      ) {
+        setOffMarketBalance(String(entry.balanceOrigin));
+      } else if (Number.isFinite(currentNum) && currentNum >= 0) {
+        setOffMarketBalance(String(round2(currentNum * eurUsdRate)));
+      }
+    } else {
+      if (entry && entry.currency !== 'USD' && Number.isFinite(entry.balanceEur)) {
+        setOffMarketBalance(String(entry.balanceEur));
+      } else if (Number.isFinite(currentNum) && currentNum >= 0) {
+        setOffMarketBalance(String(round2(currentNum / eurUsdRate)));
+      }
+    }
+  };
 
   const effectiveTicker = (
     tickerMode === 'existing' ? selectedTicker : newTicker
@@ -566,22 +622,59 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
   // --- Simulation & Validation Hors-Bourse ---
   const offMarketSimulation = useMemo(() => {
     const errors: string[] = [];
+    const currentAcc = activeOffMarketAccounts.find((a) => a.id === offMarketAccountId);
     const currentEntry = state.offMarketBalances.find((b) => b.accountId === offMarketAccountId);
-    const prevBalance = currentEntry?.balanceEur ?? 0;
-    const nextBalance = Number(offMarketBalance);
+    const prevWasUsd =
+      (currentAcc?.currency === 'USD' || currentEntry?.currency === 'USD') &&
+      typeof currentEntry?.balanceOrigin === 'number' &&
+      Number.isFinite(currentEntry.balanceOrigin);
+    const prevBalanceOrigin = prevWasUsd ? round2(currentEntry!.balanceOrigin!) : null;
+    const prevBalanceEur = prevWasUsd
+      ? round2(currentEntry!.balanceOrigin! / eurUsdRate)
+      : round2(currentEntry?.balanceEur ?? 0);
+
+    const rawInput = Number(offMarketBalance);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(offMarketDate)) {
       errors.push('Une date de mise à jour valide est requise.');
     }
-    if (!Number.isFinite(nextBalance) || nextBalance < 0) {
-      errors.push('Le solde en € doit être supérieur ou égal à 0.');
+    if (!Number.isFinite(rawInput) || rawInput < 0) {
+      errors.push(
+        offMarketIsUsd
+          ? 'Le solde en USD ($) doit être supérieur ou égal à 0.'
+          : 'Le solde en € doit être supérieur ou égal à 0.'
+      );
     }
+
+    const nextBalanceOrigin =
+      offMarketIsUsd && Number.isFinite(rawInput) ? round2(rawInput) : null;
+    const nextBalanceEur = Number.isFinite(rawInput)
+      ? offMarketIsUsd
+        ? round2(rawInput / eurUsdRate)
+        : round2(rawInput)
+      : prevBalanceEur;
+
     return {
       errors,
-      prevBalance,
-      nextBalance: Number.isFinite(nextBalance) ? round2(nextBalance) : prevBalance,
-      deltaEur: Number.isFinite(nextBalance) ? round2(nextBalance - prevBalance) : 0,
+      prevWasUsd,
+      prevBalanceOrigin,
+      prevBalance: prevBalanceEur,
+      nextBalanceOrigin,
+      nextBalance: nextBalanceEur,
+      deltaEur: round2(nextBalanceEur - prevBalanceEur),
+      deltaOrigin:
+        prevBalanceOrigin !== null && nextBalanceOrigin !== null
+          ? round2(nextBalanceOrigin - prevBalanceOrigin)
+          : null,
     };
-  }, [state.offMarketBalances, offMarketAccountId, offMarketBalance, offMarketDate]);
+  }, [
+    activeOffMarketAccounts,
+    state.offMarketBalances,
+    offMarketAccountId,
+    offMarketBalance,
+    offMarketDate,
+    offMarketIsUsd,
+    eurUsdRate,
+  ]);
 
   // --- Simulation & Validation Crowdfunding ---
   const selectedCfProject = useMemo(
@@ -1625,11 +1718,35 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                 >
                   {activeOffMarketAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name} ({acc.locked ? 'Bloqué' : 'Disponible'})
+                      {acc.name} ({acc.locked ? 'Bloqué' : 'Disponible'}
+                      {acc.currency !== 'EUR' ? ` · ${acc.currency}` : ''})
                     </option>
                   ))}
                 </select>
               </div>
+
+              <label
+                htmlFor="offmarket-native-usd"
+                className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 hover:border-zinc-700 cursor-pointer transition-colors"
+              >
+                <input
+                  id="offmarket-native-usd"
+                  type="checkbox"
+                  checked={offMarketIsUsd}
+                  onChange={(e) => handleToggleOffMarketUsd(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-900 accent-amber-400 cursor-pointer shrink-0"
+                />
+                <span className="space-y-0.5">
+                  <span className="block font-medium text-zinc-200">
+                    Compte nativement en USD ($)
+                  </span>
+                  <span className="block text-[11px] text-zinc-400 leading-relaxed">
+                    Permet la saisie directe en dollars (ex. UNFCU, Cash USD) avec conversion
+                    automatique en € au taux EUR/USD ({eurUsdRate.toFixed(4)}) et double affichage
+                    dans la barre latérale.
+                  </span>
+                </span>
+              </label>
 
               <button
                 type="button"
@@ -1652,7 +1769,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
             <CardContent className="space-y-3.5 text-xs">
               <div className="space-y-1.5">
                 <label htmlFor="offmarket-balance" className="block font-medium text-zinc-300">
-                  Solde actuel (€)
+                  {offMarketIsUsd ? 'Solde actuel ($ USD)' : 'Solde actuel (€)'}
                 </label>
                 <input
                   id="offmarket-balance"
@@ -1662,6 +1779,12 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                   onChange={(e) => setOffMarketBalance(e.target.value)}
                   className="w-full rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-2 font-mono text-zinc-100"
                 />
+                {offMarketIsUsd && (
+                  <p className="text-[11px] font-mono text-amber-300/90">
+                    ≈ {formatEURGlobal(offMarketSimulation.nextBalance)} (taux EUR/USD :{' '}
+                    {eurUsdRate.toFixed(4)})
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <label htmlFor="offmarket-date" className="block font-medium text-zinc-300">
@@ -1688,23 +1811,44 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
                 <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-zinc-400">Solde précédent</span>
-                    <span className="font-mono tabular-nums text-zinc-300">
-                      {formatEURGlobal(offMarketSimulation.prevBalance)}
-                    </span>
+                    <div className="text-right font-mono tabular-nums">
+                      <div className="text-zinc-300">
+                        {formatEURGlobal(offMarketSimulation.prevBalance)}
+                      </div>
+                      {offMarketSimulation.prevBalanceOrigin !== null && (
+                        <div className="text-[11px] text-amber-300/80">
+                          {formatUSDGlobal(offMarketSimulation.prevBalanceOrigin)}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-zinc-400">Nouveau solde</span>
-                    <span className="font-mono tabular-nums font-semibold text-emerald-400">
-                      {formatEURGlobal(offMarketSimulation.nextBalance)}
-                    </span>
+                    <div className="text-right font-mono tabular-nums">
+                      <div className="font-semibold text-emerald-400">
+                        {formatEURGlobal(offMarketSimulation.nextBalance)}
+                      </div>
+                      {offMarketSimulation.nextBalanceOrigin !== null && (
+                        <div className="text-[11px] font-medium text-amber-300">
+                          {formatUSDGlobal(offMarketSimulation.nextBalanceOrigin)}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between pt-1 border-t border-zinc-800">
+                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-800">
                     <span className="text-zinc-400">Écart</span>
-                    <span className="font-mono tabular-nums text-zinc-200">
-                      {formatEURGlobal(offMarketSimulation.deltaEur, { showSign: true })}
-                    </span>
+                    <div className="text-right font-mono tabular-nums">
+                      <div className="text-zinc-200">
+                        {formatEURGlobal(offMarketSimulation.deltaEur, { showSign: true })}
+                      </div>
+                      {offMarketSimulation.deltaOrigin !== null && (
+                        <div className="text-[11px] text-amber-300/80">
+                          {formatUSDGlobal(offMarketSimulation.deltaOrigin, { showSign: true })}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1723,9 +1867,15 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                   onUpdateOffMarket({
                     accountId: offMarketAccountId,
                     balanceEur: offMarketSimulation.nextBalance,
+                    balanceOrigin: offMarketSimulation.nextBalanceOrigin ?? undefined,
+                    currency: offMarketIsUsd ? 'USD' : 'EUR',
                     updatedAt: offMarketDate,
                   });
-                  setFeedbackMessage('Solde Hors-Bourse mis à jour localement (Patrimoine G:J en file).');
+                  setFeedbackMessage(
+                    offMarketIsUsd
+                      ? 'Solde USD mis à jour localement avec conversion EUR live (Patrimoine G:J en file).'
+                      : 'Solde Hors-Bourse mis à jour localement (Patrimoine G:J en file).'
+                  );
                 }}
                 className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs cursor-pointer"
               >
@@ -2144,8 +2294,17 @@ interface ServerLedgerSummaryResponse {
       sheetTabName: string;
     }>;
     transactions: MockTransaction[];
-    offMarketBalances: Array<{ accountId: string; balanceEur: number; updatedAt: string }>;
+    offMarketBalances: Array<{
+      accountId: string;
+      balanceEur: number;
+      balanceOrigin?: number;
+      currency?: 'EUR' | 'USD' | 'GBP' | 'CHF';
+      updatedAt: string;
+    }>;
     crowdfundingProjects: V450MockState['crowdfundingProjects'];
+  };
+  marketData?: {
+    fxRates?: Record<string, number>;
   };
   summary: {
     accountsById: Record<
@@ -2259,6 +2418,7 @@ export const LiveUnifiedEntryPortal: React.FC<LiveUnifiedEntryPortalProps> = ({
   onMutated,
 }) => {
   const [liveState, setLiveState] = useState<V450MockState | null>(null);
+  const [liveFxRates, setLiveFxRates] = useState<Record<string, number> | undefined>(undefined);
   const [lastFrozenDate, setLastFrozenDate] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -2272,6 +2432,7 @@ export const LiveUnifiedEntryPortal: React.FC<LiveUnifiedEntryPortalProps> = ({
         throw new Error(json.error || `HTTP ${res.status}`);
       }
       setLiveState(mapServerSummaryToPortalState(json));
+      setLiveFxRates(json.marketData?.fxRates);
       setLastFrozenDate(json.lastFrozenSnapshotDate ?? null);
       setErrorMsg(null);
     } catch (err: unknown) {
@@ -2339,6 +2500,7 @@ export const LiveUnifiedEntryPortal: React.FC<LiveUnifiedEntryPortalProps> = ({
   return (
     <UnifiedEntryPortal
       state={liveState}
+      fxRatesOverride={liveFxRates}
       lastFrozenSnapshotDate={lastFrozenDate}
       showDemoTriggers={false}
       externalError={errorMsg}
@@ -2478,6 +2640,8 @@ export const LiveUnifiedEntryPortal: React.FC<LiveUnifiedEntryPortalProps> = ({
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 balanceEur: payload.balanceEur,
+                balanceOrigin: payload.balanceOrigin,
+                currency: payload.currency,
                 updatedAt: payload.updatedAt,
               }),
             }

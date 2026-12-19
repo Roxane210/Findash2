@@ -111,6 +111,8 @@ export const ledgerTransactionSchema = z.object({
 export const offMarketBalanceSchema = z.object({
   accountId: z.string().trim().min(1).max(80),
   balanceEur: z.number().finite().nonnegative(),
+  balanceOrigin: z.number().finite().nonnegative().optional(),
+  currency: z.string().trim().min(3).max(8).optional(),
   updatedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Format YYYY-MM-DD requis.'),
 });
 
@@ -704,33 +706,66 @@ export async function deleteTransaction(
   }, filePathOverride);
 }
 
+export interface UpsertOffMarketOptions {
+  currency?: string;
+  balanceOrigin?: number;
+  filePathOverride?: string;
+}
+
 export async function upsertOffMarketBalance(
   accountId: string,
   balanceEur: number,
   updatedAt = new Date().toISOString().slice(0, 10),
-  filePathOverride?: string
+  filePathOrOptions?: string | UpsertOffMarketOptions
 ): Promise<OffMarketBalance> {
+  const opts: UpsertOffMarketOptions =
+    typeof filePathOrOptions === 'string'
+      ? { filePathOverride: filePathOrOptions }
+      : (filePathOrOptions ?? {});
+  const filePathOverride = opts.filePathOverride;
+  const requestedCurrency = opts.currency?.trim().toUpperCase();
+
   if (!Number.isFinite(balanceEur) || balanceEur < 0) {
-    throw new LedgerValidationError('Le solde hors-bourse doit être >= 0 €.');
+    throw new LedgerValidationError('Le solde hors-bourse doit être >= 0.');
+  }
+  if (opts.balanceOrigin !== undefined && (!Number.isFinite(opts.balanceOrigin) || opts.balanceOrigin < 0)) {
+    throw new LedgerValidationError('Le solde en devise d’origine doit être >= 0.');
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(updatedAt)) {
     throw new LedgerValidationError('Date de mise à jour invalide (AAAA-MM-JJ requis).');
   }
 
   return enqueueLedgerMutation((current) => {
-    const account = current.accounts.find((a) => a.id === accountId);
-    if (!account) {
+    const accIdx = current.accounts.findIndex((a) => a.id === accountId);
+    if (accIdx === -1) {
       throw new LedgerNotFoundError(`Compte introuvable : ${accountId}`);
     }
+    const account = current.accounts[accIdx];
     if (account.status === 'closed') {
       throw new LedgerValidationError('Impossible de modifier le solde d’un compte clos.');
     }
 
-    const entry: OffMarketBalance = {
-      accountId,
-      balanceEur: round2(balanceEur),
-      updatedAt,
-    };
+    const effectiveCurrency = requestedCurrency || account.currency || 'EUR';
+    const nextAccounts =
+      requestedCurrency && requestedCurrency !== account.currency
+        ? current.accounts.map((a, i) => (i === accIdx ? { ...a, currency: requestedCurrency } : a))
+        : current.accounts;
+
+    const entry: OffMarketBalance =
+      effectiveCurrency !== 'EUR'
+        ? {
+            accountId,
+            balanceEur: round2(balanceEur),
+            balanceOrigin: round2(opts.balanceOrigin ?? balanceEur),
+            currency: effectiveCurrency,
+            updatedAt,
+          }
+        : {
+            accountId,
+            balanceEur: round2(balanceEur),
+            currency: 'EUR',
+            updatedAt,
+          };
 
     const exists = current.offMarketBalances.some((b) => b.accountId === accountId);
     const nextBalances = exists
@@ -738,7 +773,7 @@ export async function upsertOffMarketBalance(
       : [...current.offMarketBalances, entry];
 
     return {
-      next: { ...current, offMarketBalances: nextBalances },
+      next: { ...current, accounts: nextAccounts, offMarketBalances: nextBalances },
       result: entry,
     };
   }, filePathOverride);

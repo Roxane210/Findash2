@@ -70,6 +70,10 @@ export interface LedgerTransaction {
 export interface OffMarketBalance {
   accountId: string;
   balanceEur: number;
+  /** Solde natif dans la devise du compte (ex. USD pour UNFCU ou Cash USD). */
+  balanceOrigin?: number;
+  /** Devise native de saisie ('EUR', 'USD', etc.). */
+  currency?: string;
   updatedAt: string;
 }
 
@@ -984,17 +988,29 @@ export function computeCrowdfundingAccountValuation(
 
 export function computeOffMarketAccountValuation(
   ledger: LedgerData,
-  account: LedgerAccount
+  account: LedgerAccount,
+  marketData?: ValuationMarketData
 ): AccountValuation {
   const entry = ledger.offMarketBalances.find((b) => b.accountId === account.id);
-  const balanceEur = round2(entry?.balanceEur ?? 0);
+  const effectiveCurrency = (entry?.currency || account.currency || 'EUR').trim().toUpperCase();
+  const hasOriginBalance =
+    effectiveCurrency !== 'EUR' &&
+    typeof entry?.balanceOrigin === 'number' &&
+    Number.isFinite(entry.balanceOrigin);
+  const fxRates = marketData?.fxRates ?? { EUR: 1 };
+  const cashOrigin = hasOriginBalance
+    ? round2(entry!.balanceOrigin!)
+    : round2(entry?.balanceEur ?? 0);
+  const cashEur = hasOriginBalance
+    ? convertOriginToEur(cashOrigin, effectiveCurrency, fxRates)
+    : round2(entry?.balanceEur ?? 0);
 
   return {
     account,
     stocksValueEur: 0,
-    cashOrigin: balanceEur,
-    cashEur: balanceEur,
-    totalValueEur: balanceEur,
+    cashOrigin,
+    cashEur,
+    totalValueEur: cashEur,
     dailyChangeEur: 0,
     dailyChangePct: null,
     latentGainEur: 0,
@@ -1021,7 +1037,7 @@ export function computeAccountValuation(
     case 'LIFE_INSURANCE':
     case 'OTHER':
     default:
-      return computeOffMarketAccountValuation(ledger, account);
+      return computeOffMarketAccountValuation(ledger, account, marketData);
   }
 }
 
@@ -1391,7 +1407,10 @@ export function canCloseAccount(ledger: LedgerData, accountId: string): CloseEli
   }
 
   const offMarket = ledger.offMarketBalances.find((b) => b.accountId === account.id);
-  if (offMarket && Math.abs(offMarket.balanceEur) >= 0.01) {
+  if (
+    offMarket &&
+    (Math.abs(offMarket.balanceEur) >= 0.01 || Math.abs(offMarket.balanceOrigin ?? 0) >= 0.01)
+  ) {
     return {
       canClose: false,
       reason: `Clôture refusée : le solde du compte vaut encore ${offMarket.balanceEur.toFixed(2)} €.`,

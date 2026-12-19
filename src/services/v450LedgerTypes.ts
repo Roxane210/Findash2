@@ -91,6 +91,8 @@ export interface MockCryptoAsset {
 export interface MockOffMarketBalance {
   accountId: string;
   balanceEur: number;
+  balanceOrigin?: number;
+  currency?: 'EUR' | 'USD' | 'GBP' | 'CHF';
   updatedAt: string;
 }
 

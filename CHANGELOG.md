@@ -6,6 +6,21 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.5] - 2026-12-19
+
+### ✨ Ajouté — Comptes Hors-Bourse nativement en USD (UNFCU, Cash USD) & Double affichage EUR / USD
+
+- **Case à cocher « Compte nativement en USD ($) » dans le Portail de Saisie Unifié (`src/components/UnifiedEntryPortal.tsx`)** :
+  - Permet de marquer tout compte hors-bourse (ex. **UNFCU**, **Cash USD**) comme nativement tenu en dollars américains, de saisir directement le solde en **USD ($)** avec prévisualisation temps réel de la conversion en **€** au taux EUR/USD du jour, et de visualiser l'écart en € et en $.
+  - Pré-sélection directe du compte hors-bourse cliqué depuis la barre latérale (`/portal?tab=HORS_BOURSE&accountId=...`).
+- **Conversion EUR en direct & persistance du solde USD natif (`server/portfolioEngine.ts`, `server/ledgerStore.ts`, `server/apiRouter.ts`, `server/sheetsBackupAdapter.ts`)** :
+  - `OffMarketBalance` stocke désormais `currency` et `balanceOrigin` (en USD) en plus de `balanceEur`, et `PUT /api/ledger/off-market/:accountId` met à jour la devise du compte (`USD`/`EUR`) et calcule la contre-valeur EUR au taux FX live.
+  - `computeOffMarketAccountValuation()` recalcule dynamiquement la valorisation EUR de chaque compte hors-bourse USD à partir de son solde natif USD et du taux EUR/USD en direct (y compris pour l'export `Patrimoine` G:J en EUR).
+- **Double affichage EUR + USD dans le volet latéral (`src/components/Layout.tsx`)** :
+  - Les comptes hors-bourse en USD affichent le badge **`USD`**, le **montant converti en €** (consolidé dans le Patrimoine Foyer) et le **solde natif en $** juste en dessous.
+
+---
+
 ## [4.5.4] - 2026-12-19
 
 ### ✨ Ajouté — Résolution automatique par code ISIN & Éditeur ISIN / Ticker sur chaque position

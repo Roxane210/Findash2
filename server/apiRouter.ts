@@ -61,6 +61,7 @@ import {
 } from './sheetsBackupAdapter';
 import {
   computeUnifiedPatrimoineSummary,
+  convertOriginToEur,
   getLastFrozenSnapshotDate,
   simulateTransactionMutation,
   type LedgerAccount,
@@ -290,10 +291,16 @@ const simulateLedgerBodySchema = z.object({
   candidateTx: createTransactionBodySchema.optional(),
 });
 
-const offMarketBalanceBodySchema = z.object({
-  balanceEur: z.number().finite().nonnegative(),
-  updatedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-});
+const offMarketBalanceBodySchema = z
+  .object({
+    balanceEur: z.number().finite().nonnegative().optional(),
+    balanceOrigin: z.number().finite().nonnegative().optional(),
+    currency: z.enum(['EUR', 'USD', 'GBP', 'CHF']).optional(),
+    updatedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  })
+  .refine((data) => data.balanceEur !== undefined || data.balanceOrigin !== undefined, {
+    message: 'Le solde (balanceEur ou balanceOrigin) est obligatoire.',
+  });
 
 const createCrowdfundingBodySchema = z.object({
   id: z.string().trim().min(1).max(100).optional(),
@@ -1802,11 +1809,38 @@ apiRouter.put('/ledger/off-market/:accountId', async (req: Request, res: Respons
   try {
     const bodyData = validateOrRespond(res, offMarketBalanceBodySchema, req.body ?? {});
     if (!bodyData) return;
+
+    const accountId = String(req.params.accountId);
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath);
+    const existingAcc = ledger.accounts.find((a) => a.id === accountId);
+    const effectiveCurrency = (bodyData.currency || existingAcc?.currency || 'EUR')
+      .trim()
+      .toUpperCase();
+
+    let balanceEurToStore = bodyData.balanceEur ?? 0;
+    let balanceOriginToStore = bodyData.balanceOrigin;
+
+    if (effectiveCurrency !== 'EUR' && bodyData.balanceOrigin !== undefined) {
+      const marketData = await resolveLedgerMarketData(ledger);
+      balanceEurToStore = convertOriginToEur(
+        bodyData.balanceOrigin,
+        effectiveCurrency,
+        marketData.fxRates
+      );
+      balanceOriginToStore = bodyData.balanceOrigin;
+    } else if (bodyData.balanceEur === undefined && bodyData.balanceOrigin !== undefined) {
+      balanceEurToStore = bodyData.balanceOrigin;
+    }
+
     const balance = await upsertOffMarketBalance(
-      String(req.params.accountId),
-      bodyData.balanceEur,
+      accountId,
+      balanceEurToStore,
       bodyData.updatedAt,
-      ledgerApiTestDeps?.ledgerFilePath
+      {
+        currency: bodyData.currency,
+        balanceOrigin: balanceOriginToStore,
+        filePathOverride: ledgerApiTestDeps?.ledgerFilePath,
+      }
     );
     await queueSyncTabsSafely(['Patrimoine', 'Comptes']);
     res.json({ success: true, balance });
