@@ -121,6 +121,7 @@ export interface LedgerData {
 
 export interface MarketQuoteInput {
   price: number;
+  priceEur?: number;
   currency?: string;
   change?: number;
   isStale?: boolean;
@@ -228,6 +229,7 @@ export interface ReplayTickerResult {
   dividendsOrigin: number;
   name: string;
   tickerYahoo: string;
+  currency?: string;
 }
 
 export interface ReplayCryptoResult {
@@ -391,7 +393,8 @@ export function sortTransactionsByDateAndCreated(
 export function replayBourseTicker(
   transactions: ReadonlyArray<LedgerTransaction>,
   accountId: string,
-  ticker: string
+  ticker: string,
+  options?: { clampNegativeStock?: boolean }
 ): ReplayTickerResult {
   const normTicker = ticker.trim().toUpperCase();
   const filtered = transactions.filter(
@@ -407,10 +410,20 @@ export function replayBourseTicker(
   let dividendsOrigin = 0;
   let name = normTicker;
   let tickerYahoo = normTicker;
+  let positionCurrency: string | undefined;
+  let encounteredNegativeError:
+    | { error: string; offendingDate: string; deficitQty: number }
+    | null = null;
 
   for (const tx of ordered) {
     if (tx.name?.trim()) name = tx.name.trim();
     if (tx.tickerYahoo?.trim()) tickerYahoo = tx.tickerYahoo.trim();
+    if (
+      tx.currency?.trim() &&
+      (tx.opType === 'SOLDE_INITIAL' || tx.opType === 'ACHAT' || !positionCurrency)
+    ) {
+      positionCurrency = tx.currency.trim().toUpperCase();
+    }
 
     const q = Math.abs(Number(tx.qty ?? 0));
     const price = Number(tx.price ?? 0);
@@ -435,6 +448,9 @@ export function replayBourseTicker(
       case 'SPLIT': {
         if (ratio > 0) {
           qty = round6(qty * ratio);
+        } else if (q > 0) {
+          // Format Revolut STOCK SPLIT : quantité additionnelle sans colonne Ratio
+          qty = round6(qty + q);
         }
         break;
       }
@@ -447,19 +463,33 @@ export function replayBourseTicker(
       case 'VENTE': {
         if (qty - q < -EPSILON) {
           const deficitQty = round6(qty - q);
-          return {
-            ok: false,
-            error: `Stock négatif détecté sur ${normTicker} le ${tx.date} (${deficitQty} titre(s)).`,
-            offendingTicker: normTicker,
-            offendingDate: tx.date,
-            deficitQty,
-            qty,
-            costOrigin: round2(costOrigin),
-            pruOrigin: qty > 0 ? round6(costOrigin / qty) : 0,
-            dividendsOrigin: round2(dividendsOrigin),
-            name,
-            tickerYahoo,
-          };
+          const errMsg = `Stock négatif détecté sur ${normTicker} le ${tx.date} (${deficitQty} titre(s)).`;
+          if (!options?.clampNegativeStock) {
+            return {
+              ok: false,
+              error: errMsg,
+              offendingTicker: normTicker,
+              offendingDate: tx.date,
+              deficitQty,
+              qty,
+              costOrigin: round2(costOrigin),
+              pruOrigin: qty > 0 ? round6(costOrigin / qty) : 0,
+              dividendsOrigin: round2(dividendsOrigin),
+              name,
+              tickerYahoo,
+              currency: positionCurrency,
+            };
+          }
+          if (!encounteredNegativeError) {
+            encounteredNegativeError = {
+              error: errMsg,
+              offendingDate: tx.date,
+              deficitQty,
+            };
+          }
+          qty = 0;
+          costOrigin = 0;
+          break;
         }
         const cmp = qty > 0 ? costOrigin / qty : 0;
         qty = Math.max(0, round6(qty - q));
@@ -481,13 +511,22 @@ export function replayBourseTicker(
   const pruOrigin = qty > EPSILON ? round6(finalCost / qty) : 0;
 
   return {
-    ok: true,
+    ok: !encounteredNegativeError,
+    ...(encounteredNegativeError
+      ? {
+          error: encounteredNegativeError.error,
+          offendingTicker: normTicker,
+          offendingDate: encounteredNegativeError.offendingDate,
+          deficitQty: encounteredNegativeError.deficitQty,
+        }
+      : {}),
     qty,
     costOrigin: finalCost,
     pruOrigin,
     dividendsOrigin: round2(dividendsOrigin),
     name,
     tickerYahoo,
+    currency: positionCurrency,
   };
 }
 
@@ -515,19 +554,87 @@ export function computeCashPocketOrigin(
   return round2(balance);
 }
 
-function resolveQuoteForTicker(
+function expandTickerQuoteCandidates(rawSymbol: string): string[] {
+  const trimmed = String(rawSymbol || '').trim();
+  if (!trimmed) return [];
+  const upper = trimmed.toUpperCase();
+  const out: string[] = [trimmed, upper];
+
+  if (
+    upper === 'EPA:FDJ' ||
+    upper === 'FDJ.PA' ||
+    upper === 'FDJ' ||
+    upper === 'EPA:FDJU' ||
+    upper === 'FDJU.PA'
+  ) {
+    out.push('EPA:FDJU', 'FDJU.PA', 'EPA:FDJ', 'FDJ.PA');
+  }
+  if (upper === 'BRK.B' || upper === 'BRK/B' || upper === 'BRK-B') {
+    out.push('BRK-B', 'BRK.B');
+  }
+  if (upper === 'DXSA' || upper === 'DXSA.DE') {
+    out.push('DXSA.DE', 'ETR:DXSA', 'DXSA');
+  }
+  if (upper === 'EXSG' || upper === 'EXSG.DE') {
+    out.push('EXSG.DE', 'ETR:EXSG', 'EXSG');
+  }
+
+  if (upper.startsWith('EPA:')) {
+    const base = upper.slice(4);
+    if (base) out.push(`${base}.PA`, base);
+  } else if (upper.startsWith('AMS:')) {
+    const base = upper.slice(4);
+    if (base) out.push(`${base}.AS`, base);
+  } else if (upper.startsWith('BIT:')) {
+    const base = upper.slice(4);
+    if (base) out.push(`${base}.MI`, base);
+  } else if (upper.startsWith('ETR:') || upper.startsWith('FRA:')) {
+    const base = upper.slice(4);
+    if (base) out.push(`${base}.DE`, base);
+  } else if (upper.startsWith('LON:')) {
+    const base = upper.slice(4);
+    if (base) out.push(`${base}.L`, base);
+  } else if (upper.startsWith('SWX:')) {
+    const base = upper.slice(4);
+    if (base) out.push(`${base}.SW`, base);
+  } else if (upper.startsWith('NASDAQ:') || upper.startsWith('NYSE:')) {
+    const base = upper.split(':')[1] || '';
+    if (base) out.push(base);
+  } else if (upper.endsWith('.PA') && upper.length > 3) {
+    const base = upper.slice(0, -3);
+    out.push(`EPA:${base}`, base);
+  } else if (upper.endsWith('.AS') && upper.length > 3) {
+    const base = upper.slice(0, -3);
+    out.push(`AMS:${base}`, base);
+  } else if (upper.endsWith('.MI') && upper.length > 3) {
+    const base = upper.slice(0, -3);
+    out.push(`BIT:${base}`, base);
+  } else if (upper.endsWith('.DE') && upper.length > 3) {
+    const base = upper.slice(0, -3);
+    out.push(`ETR:${base}`, base);
+  } else if (!upper.includes(':') && !upper.includes('.') && !upper.includes(' ')) {
+    out.push(`EPA:${upper}`, `${upper}.PA`);
+  }
+
+  return out;
+}
+
+export function resolveQuoteForTicker(
   quotes: Readonly<Record<string, MarketQuoteInput>>,
   ticker: string,
   tickerYahoo: string
 ): MarketQuoteInput | null {
-  const candidates = [
-    tickerYahoo,
-    tickerYahoo.toUpperCase(),
-    ticker,
-    ticker.toUpperCase(),
-    `EPA:${ticker.toUpperCase()}`,
-    `${ticker.toUpperCase()}.PA`,
-  ].filter(Boolean);
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const sym of [
+    ...expandTickerQuoteCandidates(tickerYahoo),
+    ...expandTickerQuoteCandidates(ticker),
+  ]) {
+    if (sym && !seen.has(sym)) {
+      seen.add(sym);
+      candidates.push(sym);
+    }
+  }
 
   for (const key of candidates) {
     if (quotes[key] && Number.isFinite(quotes[key].price) && quotes[key].price > 0) {
@@ -535,6 +642,42 @@ function resolveQuoteForTicker(
     }
   }
   return null;
+}
+
+/**
+ * Collecte tous les symboles boursiers actifs du Ledger (quantité > 0) pour
+ * alimenter la récupération des cotations live (`getStockQuotes`).
+ */
+export function collectActiveLedgerQuoteSymbols(ledger: LedgerData): string[] {
+  const symbols = new Set<string>();
+
+  for (const account of ledger.accounts) {
+    if (account.status !== 'active' || account.type !== 'STOCK_PORTFOLIO') continue;
+
+    const tickers = new Set<string>();
+    for (const tx of ledger.transactions) {
+      if (tx.accountId === account.id && tx.universe === 'BOURSE' && tx.ticker?.trim()) {
+        tickers.add(tx.ticker.trim().toUpperCase());
+      }
+    }
+
+    for (const ticker of tickers) {
+      const replay = replayBourseTicker(ledger.transactions, account.id, ticker, {
+        clampNegativeStock: true,
+      });
+      if (replay.qty <= EPSILON) continue;
+
+      const preferred = (replay.tickerYahoo || ticker).trim();
+      if (preferred && !preferred.includes(' ')) {
+        symbols.add(preferred);
+      }
+      if (ticker && !ticker.includes(' ') && ticker !== preferred) {
+        symbols.add(ticker);
+      }
+    }
+  }
+
+  return Array.from(symbols);
 }
 
 export function computeStockAccountValuation(
@@ -556,28 +699,39 @@ export function computeStockAccountValuation(
   let hasStaleQuote = false;
 
   for (const ticker of Array.from(tickers).sort()) {
-    const replay = replayBourseTicker(ledger.transactions, account.id, ticker);
+    const replay = replayBourseTicker(ledger.transactions, account.id, ticker, {
+      clampNegativeStock: true,
+    });
     if (replay.qty <= EPSILON) continue;
 
+    const positionCurrency = replay.currency || account.currency;
     const quote = resolveQuoteForTicker(marketData.quotes, ticker, replay.tickerYahoo);
-    const quoteCurrency = quote?.currency?.trim().toUpperCase() || account.currency;
+    const quoteCurrency = quote?.currency?.trim().toUpperCase() || positionCurrency;
     const currentPriceOrigin = quote ? quote.price : replay.pruOrigin;
     const isStale = !quote || Boolean(quote.isStale);
     if (isStale) hasStaleQuote = true;
 
+    const hasExplicitPriceEur = Boolean(
+      quote && typeof quote.priceEur === 'number' && Number.isFinite(quote.priceEur) && quote.priceEur > 0
+    );
+
     const currentPriceEur =
       quoteCurrency === 'EUR'
         ? currentPriceOrigin
-        : currentPriceOrigin / (marketData.fxRates[quoteCurrency] || 1);
+        : hasExplicitPriceEur
+          ? quote!.priceEur!
+          : currentPriceOrigin / (marketData.fxRates[quoteCurrency] || 1);
 
     const posValueEur = round2(replay.qty * currentPriceEur);
-    const posCostEur = convertOriginToEur(replay.costOrigin, account.currency, marketData.fxRates);
+    const posCostEur = convertOriginToEur(replay.costOrigin, positionCurrency, marketData.fxRates);
 
     const unitChangeOrigin = isStale ? 0 : Number(quote?.change ?? 0);
     const posDailyChangeEur =
       quoteCurrency === 'EUR'
         ? round2(replay.qty * unitChangeOrigin)
-        : convertOriginToEur(replay.qty * unitChangeOrigin, quoteCurrency, marketData.fxRates);
+        : hasExplicitPriceEur && quote!.price > 0
+          ? round2(replay.qty * unitChangeOrigin * (quote!.priceEur! / quote!.price))
+          : convertOriginToEur(replay.qty * unitChangeOrigin, quoteCurrency, marketData.fxRates);
 
     const prevPosValueEur = round2(posValueEur - posDailyChangeEur);
     const posDailyPct =
@@ -598,7 +752,7 @@ export function computeStockAccountValuation(
       ticker,
       name: replay.name,
       tickerYahoo: replay.tickerYahoo,
-      currency: account.currency,
+      currency: positionCurrency,
       qty: replay.qty,
       pruOrigin: round2(replay.pruOrigin),
       costOrigin: replay.costOrigin,

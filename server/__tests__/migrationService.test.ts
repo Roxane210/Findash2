@@ -26,7 +26,11 @@ import { getAppSettings, updateAppSettings } from '../settingsStore';
 import { apiRouter, setMigrationV450DepsForTests } from '../apiRouter';
 import { asEurAmount } from '../../src/services/peaCashDomain';
 import type { SheetRow } from '../../src/services/financialParsers';
-import type { ValuationMarketData } from '../portfolioEngine';
+import {
+  computeUnifiedPatrimoineSummary,
+  type ValuationMarketData,
+} from '../portfolioEngine';
+import { resolveMarketDataForLedger } from '../marketService';
 
 function buildFixtureSheets(): Record<string, SheetRow[]> {
   return {
@@ -487,5 +491,258 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
     } finally {
       await srv.close();
     }
+  });
+
+  it('importe les vrais en-têtes historiques FinDash_Master (Nbre, Transacted Units, Date de la transaction, Nom/Nombre Crypto, Revolut split additif) et valorise tous les portefeuilles via resolveMarketDataForLedger', async () => {
+    const legacyMasterSheets: Record<string, SheetRow[]> = {
+      'Actions PEA': [
+        {
+          Date: '01/01/2025',
+          Type: 'ACHAT',
+          Ticker: 'EPA:AI',
+          'Nom ': 'Air Liquide',
+          Nbre: '10',
+          Prix: '150',
+          'Cout Achat': '1500',
+          Ticker_Yahoo: 'AI.PA',
+        },
+        {
+          Date: '15/06/2025',
+          Type: 'ACHAT',
+          Ticker: 'EPA:FDJ',
+          Nom: 'FDJ',
+          Nbre: '5',
+          Prix: '35',
+          'Cout Achat': '175',
+        },
+      ],
+      Actions_CTO_PEA_PME: [
+        {
+          Date: '01/02/2025',
+          Compte: 'Ordinaire',
+          Type: 'ACHAT',
+          Ticker: 'AMS:ASML',
+          Nom: 'ASML Holding',
+          Nbre: '2',
+          Prix: '650',
+          'Total cost of Transaction': '1300',
+        },
+        {
+          Date: '01/02/2025',
+          Compte: 'PEA-PME',
+          Type: 'ACHAT',
+          Ticker: 'EPA:ES',
+          Nom: 'Esso',
+          Nbre: '20',
+          Prix: '40',
+          'Total cost of Transaction': '800',
+        },
+      ],
+      PEA_France: [
+        {
+          DAte: '05/03/2025',
+          Type: 'Buy',
+          Ticker: 'EPA:VIE',
+          Nom: 'Veolia',
+          'Transacted Units': '10',
+          'Cost per Unit': '28',
+          Fees: '2',
+          'Total Cost': '282',
+        },
+      ],
+      PEA_Cassio: [
+        {
+          'Date de la transaction': '14 mai 2025',
+          Symbole: 'EPA:CW8 MSCI World',
+          Action: 'Achat',
+          Quantité: '6',
+          Cours: '500',
+          Total: '3000',
+        },
+      ],
+      PEA_Orphee: [
+        {
+          'Date de la transaction': '20 mai 2025',
+          Symbole: 'EPA:CW8 MSCI World',
+          Action: 'Achat',
+          Quantité: '4',
+          Cours: '500',
+          Total: '2000',
+        },
+      ],
+      Revolut_action_data: [
+        {
+          Date: '2025-01-10T14:30:00Z',
+          Ticker: 'NVDA',
+          'Type transaction': 'BUY - MARKET',
+          Quantity: '1',
+          'Price per share': 'USD 900',
+          'Total Amount': 'USD 900',
+          Currency: 'USD',
+          'FX Rate': '1.08',
+        },
+        {
+          Date: '2025-06-10T14:30:00Z',
+          Ticker: 'NVDA',
+          'Type transaction': 'STOCK SPLIT',
+          Quantity: '9',
+          Currency: 'USD',
+        },
+      ],
+      Crypto: [
+        { Nom: 'Bitcoin', Nombre: '0,5', Cout_Achat: '25000' },
+        { Nom: 'ETH', Nombre: '2', Cout_Achat: '4000' },
+        { Nom: 'SOL', Nombre: '10', Cout_Achat: '1000' },
+      ],
+      Crowdfunding: [],
+      Patrimoine: [],
+      Historique: [],
+      Historique_Tableau: [],
+      Cotations_GF: [],
+    };
+
+    const { ledger } = importSheetsToLedger({
+      sheets: legacyMasterSheets,
+      peaCashPockets: {
+        PEA: asEurAmount(1694),
+        PEA_FRANCE: asEurAmount(25),
+        PEA_PME: asEurAmount(720),
+        CTO: asEurAmount(1135),
+        REVOLUT: asEurAmount(91.07),
+        PEA_CASSIO: asEurAmount(100),
+        PEA_ORPHEE: asEurAmount(50),
+      },
+      nowDate: new Date('2026-12-19T10:00:00.000Z'),
+    });
+
+    const requestedSymbols: string[] = [];
+    const marketData = await resolveMarketDataForLedger(ledger, {
+      quotesCacheFilePath: path.join(tempDir, 'nonexistent-cache.json'),
+      fetchStockQuotesFn: async (symbols) => {
+        requestedSymbols.push(...symbols);
+        const nowIso = '2026-12-19T10:00:00.000Z';
+        const mk = (
+          ticker: string,
+          price: number,
+          priceEur: number,
+          currency: string,
+          change: number
+        ) => ({
+          ticker,
+          name: ticker,
+          price,
+          priceEur,
+          change,
+          changePercent: 1,
+          currency,
+          dayHigh: price,
+          dayLow: price,
+          previousClose: price - change,
+          timestamp: Date.now(),
+          source: 'yahoo' as const,
+          asOfIso: nowIso,
+          isStale: false,
+        });
+        return {
+          'AI.PA': mk('AI.PA', 170, 170, 'EUR', 2),
+          'EPA:FDJU': mk('EPA:FDJU', 38, 38, 'EUR', 0.4),
+          'ASML.AS': mk('ASML.AS', 700, 700, 'EUR', 10),
+          'ES.PA': mk('ES.PA', 45, 45, 'EUR', 0.5),
+          'VIE.PA': mk('VIE.PA', 30, 30, 'EUR', 0.3),
+          'CW8.PA': mk('CW8.PA', 550, 550, 'EUR', 5),
+          NVDA: mk('NVDA', 135, 125, 'USD', 2.7),
+        };
+      },
+      fetchMarketSummaryFn: async () => ({
+        cac40: {
+          symbol: '^FCHI',
+          name: 'CAC 40',
+          price: 7500,
+          change: 10,
+          changePercent: 0.13,
+          dayHigh: 7520,
+          dayLow: 7480,
+          previousClose: 7490,
+          currency: 'EUR',
+          marketState: 'REGULAR',
+          timestamp: Date.now(),
+          sparkline: [7500],
+        },
+        eurUsd: { rate: 1.08, change: 0, changePercent: 0 },
+        crypto: {
+          BTC: {
+            id: 'bitcoin',
+            symbol: 'BTC',
+            name: 'Bitcoin',
+            priceEur: 80000,
+            priceUsd: 86400,
+            change24h: 2,
+            change24hUsd: 2,
+            lastUpdated: '2026-12-19T10:00:00.000Z',
+            isStale: false,
+          },
+          ETH: {
+            id: 'ethereum',
+            symbol: 'ETH',
+            name: 'Ethereum',
+            priceEur: 3000,
+            priceUsd: 3240,
+            change24h: 1,
+            change24hUsd: 1,
+            lastUpdated: '2026-12-19T10:00:00.000Z',
+            isStale: false,
+          },
+          SOL: {
+            id: 'solana',
+            symbol: 'SOL',
+            name: 'Solana',
+            priceEur: 150,
+            priceUsd: 162,
+            change24h: -1,
+            change24hUsd: -1,
+            lastUpdated: '2026-12-19T10:00:00.000Z',
+            isStale: false,
+          },
+        },
+        upcomingDividends: [],
+        updatedAt: '2026-12-19T10:00:00.000Z',
+      }),
+    });
+
+    assert.ok(requestedSymbols.length >= 6, 'Doit solliciter les cotations live de tous les titres actifs');
+
+    const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+
+    // PEA Principal : 10*170 + 5*38 = 1890 € titres + 1694 € cash = 3584 €
+    assert.equal(summary.accountsById['pea_principal'].stocksValueEur, 1890);
+    assert.equal(summary.accountsById['pea_principal'].totalValueEur, 3584);
+    assert.equal(summary.accountsById['pea_principal'].hasStaleQuote, false);
+
+    // PEA France : 10*30 = 300 € titres + 25 € cash = 325 €
+    assert.equal(summary.accountsById['pea_france'].stocksValueEur, 300);
+    assert.equal(summary.accountsById['pea_france'].totalValueEur, 325);
+
+    // CTO : 2*700 = 1400 € titres + 1135 € cash = 2535 €
+    assert.equal(summary.accountsById['cto'].stocksValueEur, 1400);
+    assert.equal(summary.accountsById['cto'].totalValueEur, 2535);
+
+    // PEA-PME : 20*45 = 900 € titres + 720 € cash = 1620 €
+    assert.equal(summary.accountsById['pea_pme'].stocksValueEur, 900);
+    assert.equal(summary.accountsById['pea_pme'].totalValueEur, 1620);
+
+    // Revolut : 1 + 9 (split additif) = 10 NVDA * 125 € = 1250 € titres + 84.32 € cash = 1334.32 €
+    const revPos = summary.accountsById['revolut'].positions.find((p) => p.ticker === 'NVDA');
+    assert.equal(revPos?.qty, 10);
+    assert.equal(summary.accountsById['revolut'].stocksValueEur, 1250);
+    assert.equal(summary.accountsById['revolut'].totalValueEur, 1334.32);
+
+    // Crypto : 0.5*80000 + 2*3000 + 10*150 = 40000 + 6000 + 1500 = 47500 €
+    assert.equal(summary.accountsById['crypto_main'].totalValueEur, 47500);
+    assert.equal(summary.accountsById['crypto_main'].cryptoPositions.length, 3);
+    assert.equal(summary.accountsById['crypto_main'].hasStaleQuote, false);
+
+    // PEA Enfants : Cassio 6*550 + 100 = 3400 €, Orphée 4*550 + 50 = 2250 €
+    assert.equal(summary.accountsById['pea_cassio'].totalValueEur, 3400);
+    assert.equal(summary.accountsById['pea_orphee'].totalValueEur, 2250);
   });
 });

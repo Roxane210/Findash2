@@ -2,7 +2,7 @@
 
 ## 1. Rôle & Frontières du Module
 
-Le répertoire `docs/` conserve la mémoire institutionnelle (« Éléphant » du modèle EGM), le guide utilisateur opérationnel (`docs/USER_GUIDE.md`), les notes de cadrage produit (`docs/ideas/`), les spécifications durables d'architecture (`docs/architecture/`), les scripts compagnons (`docs/scripts/`) ainsi que les livrables d'audit comptable et technique de **FinDash v4.5.0**.
+Le répertoire `docs/` conserve la mémoire institutionnelle (« Éléphant » du modèle EGM), le guide utilisateur opérationnel (`docs/USER_GUIDE.md`), les notes de cadrage produit (`docs/ideas/`), les spécifications durables d'architecture (`docs/architecture/`), les scripts compagnons (`docs/scripts/`) ainsi que les livrables d'audit comptable et technique de **FinDash v4.5.1**.
 
 ---
 
@@ -10,7 +10,7 @@ Le répertoire `docs/` conserve la mémoire institutionnelle (« Éléphant » d
 
 | Fichier / Dossier | Description |
 | :--- | :--- |
-| `USER_GUIDE.md` | **Guide utilisateur FinDash v4.5.0** : usage du Portail de Saisie Unifié (`/portal`), gestion manuelle des poches de cash par portefeuille, création/édition/clôture/réouverture dynamique de comptes (`#4`), procédure de bascule réconciliée 2 niveaux depuis `FinDash_Master`, restauration d'archives et lecture du voyant permanent de sauvegarde Sheets. |
+| `USER_GUIDE.md` | **Guide utilisateur FinDash v4.5.1** : usage du Portail de Saisie Unifié (`/portal`), gestion manuelle des poches de cash par portefeuille, création/édition/clôture/réouverture dynamique de comptes (`#4`), procédure de bascule réconciliée 2 niveaux depuis `FinDash_Master`, réimport de secours et lecture du voyant permanent de sauvegarde Sheets. |
 | `architecture/design_draft_v4.5.0_source_de_verite_et_portail.md` | **Spécification durable de référence v4.5.0** : bascule en source de vérité locale (`data/findash-ledger.json`), moteur de calcul unifié (PRU, chronologie intrajournalière, poches de cash manuelles, Crypto, Crowdfunding `REPAID`), Portail de Saisie Unifié 4 onglets / 3 colonnes, comptes dynamiques `#4`, sauvegarde asynchrone sens unique vers `FinDash_Master` (Annexe 2.4) et garde-fous Section 3.4. |
 | `architecture/design_draft_v4.3.0_lot2_simplification_sheets.md` | Design Draft EGM v4.3.0 (Lot 2) : simplification et audit des flux Sheets avant bascule v4.5.0. |
 | `architecture/design_draft_v4.1.0_poches_cash_routine_paliers.md` | Design Draft EGM v4.1.0 : poches espèces PEA, routine du 5 du mois et paliers d'indépendance 3 phases. |

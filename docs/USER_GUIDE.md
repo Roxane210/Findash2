@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.5.0
+# Guide d'utilisation FinDash v4.5.1
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.5.0** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.5.1** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
 
 ---
 
@@ -61,7 +61,7 @@ Dans l'onglet **Paramètres v4.5.0 (`Comptes, Bascule & Sync`)** :
    - **Niveau 1 — Conformité Ledger** : comparaison des quantités, PRU et cash entre Sheets et le Ledger importé (tolérance `0,01`). Si un écart > `0,01` apparaît, une confirmation explicite est demandée avant validation.
    - **Niveau 2 — Valorisation totale** : comparaison calculée à jeu de cours FinDash identique.
 2. Validez **« Confirmer et basculer en Source de Vérité Locale »** : FinDash passe en mode `local_master` tout en conservant `peaCashPockets` archivé dans `data/findash-settings.json`.
-3. En cas de besoin, la section **Restauration manuelle de secours** permet de restaurer n'importe quelle sauvegarde locale ou de réimporter `FinDash_Master`, après création automatique d'une archive permanente `pre-restore-*.json`.
+3. En cas de besoin (ou après une mise à jour depuis v4.5.0), la section **Restauration manuelle de secours** permet de restaurer n'importe quelle sauvegarde locale ou de **réimporter `FinDash_Master`** (compatibilité complète avec tous les en-têtes historiques et v4.5), après création automatique d'une archive permanente `pre-restore-*.json`.
 
 ### Diagnostic de sauvegarde Google Sheets
 - Les modifications locales sont répliquées en sens unique vers `FinDash_Master` en arrière-plan (sans effacement préalable d'onglet).

@@ -1,6 +1,9 @@
 import { parseNumericString, type SheetRow } from '../src/services/financialParsers';
+import { normalizeJournalTicker } from '../src/services/equitiesJournalEngine';
+import { normalizeFrenchTickerForYahoo } from '../src/services/peaJournalCore';
+import { REVOLUT_METADATA } from '../src/data/revolutMetadata';
 import { getBackendBatchSheetsData } from './googleSheetsService';
-import { getMarketSummary, getStockQuotes } from './marketService';
+import { resolveMarketDataForLedger } from './marketService';
 import {
   createPermanentLedgerArchive,
   type PermanentArchiveSummary,
@@ -113,27 +116,47 @@ const FRENCH_MONTHS: Readonly<Record<string, string>> = {
 };
 
 export function parseFlexibleDateToIso(raw: unknown): string | null {
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return raw.toISOString().slice(0, 10);
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 20000 && raw < 80000) {
+    // Numéro de série Google Sheets / Excel (base 1899-12-30)
+    const utcMs = Date.UTC(1899, 11, 30) + Math.round(raw) * 86_400_000;
+    const d = new Date(utcMs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+
   const text = String(raw ?? '').trim();
   if (!text) return null;
 
   // YYYY-MM-DD (avec éventuelle heure)
-  const isoMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const isoMatch = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
 
-  // DD/MM/YYYY (avec éventuelle heure HH:mm:ss)
-  const frSlash = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  // DD/MM/YYYY ou DD-MM-YYYY (avec éventuelle heure HH:mm:ss)
+  const frSlash = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
   if (frSlash) {
     const d = frSlash[1].padStart(2, '0');
     const m = frSlash[2].padStart(2, '0');
     return `${frSlash[3]}-${m}-${d}`;
   }
 
-  // dd mmmm yyyy (format PEA_Cassio / PEA_Orphee, ex. "14 mai 2025")
-  const frText = text.toLowerCase().match(/^(\d{1,2})\s+([a-zàâäéèêëîïôöùûüç]+)\s+(\d{4})/);
+  // dd mmmm yyyy (format PEA_Cassio / PEA_Orphee, ex. "14 mai 2025", "1er févr. 2025")
+  const frText = text
+    .toLowerCase()
+    .replace(/(\d{1,2})er\b/, '$1')
+    .replace(/[.,]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .match(/^(\d{1,2})\s+([a-zàâäéèêëîïôöùûüç]+)\s+(\d{4})/);
   if (frText) {
-    const month = FRENCH_MONTHS[frText[2]];
+    const monthRaw = frText[2];
+    const monthAscii = monthRaw.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const month = FRENCH_MONTHS[monthRaw] ?? FRENCH_MONTHS[monthAscii];
     if (month) {
       return `${frText[3]}-${month}-${frText[1].padStart(2, '0')}`;
     }
@@ -152,27 +175,83 @@ function parseNumberFlexible(raw: unknown, fallback = 0): number {
   return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function normalizeHeaderKey(key: string): string {
+  return String(key || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[_/()'’.-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function pickField(row: SheetRow, candidates: ReadonlyArray<string>): unknown {
+  if (!row || typeof row !== 'object') return undefined;
+
   for (const key of candidates) {
     if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
       return row[key];
     }
   }
+
+  const wantedNormalized = new Set(candidates.map(normalizeHeaderKey));
+  for (const actualKey of Object.keys(row)) {
+    if (wantedNormalized.has(normalizeHeaderKey(actualKey))) {
+      const val = row[actualKey];
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        return val;
+      }
+    }
+  }
+
   return undefined;
 }
 
 function mapBourseOpType(rawType: unknown): BourseOpType | null {
-  const upper = String(rawType ?? '').trim().toUpperCase();
+  const upper = String(rawType ?? '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[\s-]+/g, '_');
   if (!upper) return null;
-  if (upper.includes('SOLDE_INITIAL') || upper === 'INITIAL') return 'SOLDE_INITIAL';
+  if (upper.includes('SOLDE_INITIAL') || upper === 'SOLDEINITIAL' || upper === 'INITIAL') {
+    return 'SOLDE_INITIAL';
+  }
+  if (upper.includes('REGROUP') || upper.includes('REVERSE_SPLIT')) return 'REGROUPEMENT';
   if (upper.includes('SPLIT')) return 'SPLIT';
-  if (upper.includes('REGROUP')) return 'REGROUPEMENT';
-  if (upper.includes('OST') || upper.includes('GRATUIT')) return 'OST_GRATUIT';
-  if (upper.includes('ROMPUS')) return 'ROMPUS';
+  if (
+    upper.includes('OST') ||
+    (upper.includes('GRATUIT') &&
+      !upper.includes('ACHAT') &&
+      !upper.includes('BUY') &&
+      !upper.includes('VENTE') &&
+      !upper.includes('SELL'))
+  ) {
+    return 'OST_GRATUIT';
+  }
+  if (upper.includes('ROMPU')) return 'ROMPUS';
   if (upper.includes('DIV')) return 'DIVIDENDE';
-  if (upper.includes('SELL') || upper.includes('VENTE')) return 'VENTE';
-  if (upper.includes('BUY') || upper.includes('ACHAT')) return 'ACHAT';
+  if (upper.includes('FUSION_SORTIE') || upper === 'FUSIONSORTIE') return 'VENTE';
+  if (upper.includes('FUSION_ENTREE') || upper === 'FUSIONENTREE') return 'ACHAT';
+  if (upper.includes('SELL') || upper.includes('VENTE') || upper.includes('CESSION')) {
+    return 'VENTE';
+  }
+  if (upper.includes('BUY') || upper.includes('ACHAT') || upper.includes('ACQUISITION')) {
+    return 'ACHAT';
+  }
   return null;
+}
+
+function normalizeCryptoSymbol(raw: unknown): string {
+  const text = String(raw ?? '').trim().toUpperCase();
+  if (!text || text === 'TOTAL' || text === '0' || text.startsWith('#')) return '';
+  if (text === 'BTC' || text.includes('BITCOIN') || /\bBTC\b/.test(text)) return 'BTC';
+  if (text === 'ETH' || text.includes('ETHER') || /\bETH\b/.test(text)) return 'ETH';
+  if (text === 'SOL' || text.includes('SOLANA') || /\bSOL\b/.test(text)) return 'SOL';
+  if (text === 'XRP' || text.includes('RIPPLE') || /\bXRP\b/.test(text)) return 'XRP';
+  if (text === 'ADA' || text.includes('CARDANO') || /\bADA\b/.test(text)) return 'ADA';
+  return text.split(/\s+/)[0] || '';
 }
 
 function createStandardAccounts(nowIso: string): LedgerAccount[] {
@@ -334,6 +413,55 @@ export function importSheetsToLedger(params: {
     return `${baseDate}T09:${min}:${sec}.000Z`;
   };
 
+  const EQUITY_DATE_KEYS = ['Date', 'DAte', 'date', 'Date de la transaction'];
+  const EQUITY_TYPE_KEYS = ['Type', 'Action', 'Opération', 'Operation', 'Nature'];
+  const EQUITY_TICKER_KEYS = ['Ticker', 'Symbole'];
+  const EQUITY_YAHOO_KEYS = ['Ticker_Yahoo', 'Ticker Yahoo', 'Yahoo'];
+  const EQUITY_NAME_KEYS = ['Nom', 'Nom ', 'Nom Entreprise', 'Société', 'Libellé', 'Libelle'];
+  const EQUITY_QTY_KEYS = [
+    'Qté',
+    'Qte',
+    'Quantité',
+    'Quantite',
+    'Nbre',
+    'Transacted Units',
+    'Nombre',
+    "Nombre d'actions",
+    'Nombre Actions',
+    'Nbre actions',
+  ];
+  const EQUITY_PRICE_KEYS = [
+    'Prix',
+    'Cost per Unit',
+    'Cours',
+    'Prix unitaire',
+    'Prx Individuel',
+    'Cours action jour',
+  ];
+  const EQUITY_FEE_KEYS = ['Frais', 'Fees', 'Fee', 'Commission'];
+  const EQUITY_DIV_KEYS = [
+    'Div/Rompus',
+    'Dividende',
+    'Dividendes',
+    'Total dividende',
+    'Total dividende ',
+    'Dividendes Totaux',
+    'Div',
+  ];
+  const EQUITY_COST_KEYS = [
+    'Coût total',
+    'Cout total',
+    'Coût Total',
+    'Cout Achat',
+    'Coût Achat',
+    'Total Cost',
+    'Total cost of Transaction',
+    'SUM de Total cost of Transaction',
+    'Total Transacted (+ or -)',
+    'Total',
+    'Montant',
+  ];
+
   // 1. Actions PEA & PEA_France
   const parseStandardEquitySheet = (
     rows: ReadonlyArray<SheetRow>,
@@ -341,22 +469,37 @@ export function importSheetsToLedger(params: {
     prefix: string
   ) => {
     rows.forEach((row, idx) => {
-      const date = parseFlexibleDateToIso(pickField(row, ['Date', 'date']));
-      const opType = mapBourseOpType(pickField(row, ['Type', 'Opération', 'Operation', 'Nature']));
-      const ticker = String(pickField(row, ['Ticker', 'Symbole']) ?? '').trim().toUpperCase();
-      if (!date || !opType || !ticker) return;
-      const name = String(pickField(row, ['Nom', 'Libellé', 'Libelle']) ?? ticker).trim();
-      const qty = Math.abs(parseNumberFlexible(pickField(row, ['Qté', 'Qte', 'Quantité', 'Quantite'])));
-      const price = parseNumberFlexible(pickField(row, ['Prix', 'Cours', 'Prix unitaire']));
-      const fee = parseNumberFlexible(pickField(row, ['Frais', 'Commission']));
-      const divOrRompus = Math.abs(
-        parseNumberFlexible(pickField(row, ['Div/Rompus', 'Dividendes', 'Div']))
-      );
-      const totalCost = Math.abs(
-        parseNumberFlexible(pickField(row, ['Coût total', 'Cout total', 'Total', 'Montant']))
-      );
-      const tickerYahoo = String(pickField(row, ['Ticker Yahoo', 'Yahoo']) ?? '').trim();
-      const ratio = parseNumberFlexible(pickField(row, ['Ratio', 'ratio']), 0);
+      const date = parseFlexibleDateToIso(pickField(row, EQUITY_DATE_KEYS));
+      const rawTickerCell = pickField(row, EQUITY_TICKER_KEYS);
+      const rawYahooCell = pickField(row, EQUITY_YAHOO_KEYS);
+      const normalizedTicker =
+        normalizeJournalTicker(rawTickerCell) ?? normalizeJournalTicker(rawYahooCell);
+      if (!date || !normalizedTicker) return;
+
+      const ticker = normalizedTicker.tickerNormalise;
+      const qty = Math.abs(parseNumberFlexible(pickField(row, EQUITY_QTY_KEYS)));
+      const price = Math.abs(parseNumberFlexible(pickField(row, EQUITY_PRICE_KEYS)));
+      const fee = Math.abs(parseNumberFlexible(pickField(row, EQUITY_FEE_KEYS)));
+      const divOrRompus = Math.abs(parseNumberFlexible(pickField(row, EQUITY_DIV_KEYS)));
+      const totalCost = Math.abs(parseNumberFlexible(pickField(row, EQUITY_COST_KEYS)));
+
+      let opType = mapBourseOpType(pickField(row, EQUITY_TYPE_KEYS));
+      if (!opType && divOrRompus > 0 && qty === 0) {
+        opType = 'DIVIDENDE';
+      }
+      if (!opType) return;
+
+      // ACHAT à 0,00 € (sans prix ni coût) traité comme action gratuite (OST_GRATUIT)
+      if (opType === 'ACHAT' && qty > 0 && price === 0 && totalCost === 0) {
+        opType = 'OST_GRATUIT';
+      }
+
+      const name = String(pickField(row, EQUITY_NAME_KEYS) ?? ticker).trim() || ticker;
+      const tickerYahoo = String(rawYahooCell ?? '').trim();
+      let ratio = parseNumberFlexible(pickField(row, ['Ratio', 'ratio']), 0);
+      if ((opType === 'SPLIT' || opType === 'REGROUPEMENT') && ratio <= 0 && qty > 0) {
+        ratio = qty;
+      }
 
       transactions.push({
         id: `${prefix}_${idx + 1}`,
@@ -366,16 +509,20 @@ export function importSheetsToLedger(params: {
         createdAt: nextCreatedAt(date),
         opType,
         ticker,
-        name,
+        name: ticker === 'EPA:FDJU' ? 'FDJ United' : name,
         ...(tickerYahoo ? { tickerYahoo } : {}),
-        ...(qty > 0 ? { qty: round6(qty) } : {}),
+        ...(qty > 0 && opType !== 'SPLIT' && opType !== 'REGROUPEMENT'
+          ? { qty: round6(qty) }
+          : {}),
         ...(price > 0 ? { price } : {}),
         ...(fee > 0 ? { fee } : {}),
         ...(ratio > 0 ? { ratio } : {}),
         totalAmount:
           opType === 'DIVIDENDE' || opType === 'ROMPUS'
             ? round2(divOrRompus || totalCost)
-            : round2(totalCost > 0 ? totalCost : qty * price + fee),
+            : opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
+              ? 0
+              : round2(totalCost > 0 ? totalCost : qty * price + fee),
         currency: 'EUR',
       });
     });
@@ -386,18 +533,39 @@ export function importSheetsToLedger(params: {
 
   // 2. Actions_CTO_PEA_PME (routé selon colonne Compte)
   (params.sheets['Actions_CTO_PEA_PME'] ?? []).forEach((row, idx) => {
-    const date = parseFlexibleDateToIso(pickField(row, ['Date', 'date']));
-    const opType = mapBourseOpType(pickField(row, ['Type', 'Opération', 'Nature']));
-    const ticker = String(pickField(row, ['Ticker', 'Symbole']) ?? '').trim().toUpperCase();
-    if (!date || !opType || !ticker) return;
-    const compteRaw = String(pickField(row, ['Compte', 'Enveloppe']) ?? '').toUpperCase();
+    const date = parseFlexibleDateToIso(pickField(row, EQUITY_DATE_KEYS));
+    const rawTickerCell = pickField(row, EQUITY_TICKER_KEYS);
+    const rawYahooCell = pickField(row, EQUITY_YAHOO_KEYS);
+    const normalizedTicker =
+      normalizeJournalTicker(rawTickerCell) ?? normalizeJournalTicker(rawYahooCell);
+    if (!date || !normalizedTicker) return;
+
+    const compteRaw = String(pickField(row, ['Compte', 'Type de compte', 'Enveloppe']) ?? '')
+      .trim()
+      .toUpperCase();
     const accountId = compteRaw.includes('PME') ? 'pea_pme' : 'cto';
-    const name = String(pickField(row, ['Nom', 'Libellé']) ?? ticker).trim();
-    const qty = Math.abs(parseNumberFlexible(pickField(row, ['Qté', 'Qte', 'Quantité'])));
-    const price = parseNumberFlexible(pickField(row, ['Prix', 'Cours']));
-    const fee = parseNumberFlexible(pickField(row, ['Frais']));
-    const divOrRompus = Math.abs(parseNumberFlexible(pickField(row, ['Div/Rompus', 'Dividendes'])));
-    const totalCost = Math.abs(parseNumberFlexible(pickField(row, ['Coût total', 'Total'])));
+    const ticker = normalizedTicker.tickerNormalise;
+    const qty = Math.abs(parseNumberFlexible(pickField(row, EQUITY_QTY_KEYS)));
+    const price = Math.abs(parseNumberFlexible(pickField(row, EQUITY_PRICE_KEYS)));
+    const fee = Math.abs(parseNumberFlexible(pickField(row, EQUITY_FEE_KEYS)));
+    const divOrRompus = Math.abs(parseNumberFlexible(pickField(row, EQUITY_DIV_KEYS)));
+    const totalCost = Math.abs(parseNumberFlexible(pickField(row, EQUITY_COST_KEYS)));
+
+    let opType = mapBourseOpType(pickField(row, EQUITY_TYPE_KEYS));
+    if (!opType && divOrRompus > 0 && qty === 0) {
+      opType = 'DIVIDENDE';
+    }
+    if (!opType) return;
+    if (opType === 'ACHAT' && qty > 0 && price === 0 && totalCost === 0) {
+      opType = 'OST_GRATUIT';
+    }
+
+    const name = String(pickField(row, EQUITY_NAME_KEYS) ?? ticker).trim() || ticker;
+    const tickerYahoo = String(rawYahooCell ?? '').trim();
+    let ratio = parseNumberFlexible(pickField(row, ['Ratio', 'ratio']), 0);
+    if ((opType === 'SPLIT' || opType === 'REGROUPEMENT') && ratio <= 0 && qty > 0) {
+      ratio = qty;
+    }
 
     transactions.push({
       id: `imp_ctopme_${idx + 1}`,
@@ -407,14 +575,20 @@ export function importSheetsToLedger(params: {
       createdAt: nextCreatedAt(date),
       opType,
       ticker,
-      name,
-      ...(qty > 0 ? { qty: round6(qty) } : {}),
+      name: ticker === 'EPA:FDJU' ? 'FDJ United' : name,
+      ...(tickerYahoo ? { tickerYahoo } : {}),
+      ...(qty > 0 && opType !== 'SPLIT' && opType !== 'REGROUPEMENT'
+        ? { qty: round6(qty) }
+        : {}),
       ...(price > 0 ? { price } : {}),
       ...(fee > 0 ? { fee } : {}),
+      ...(ratio > 0 ? { ratio } : {}),
       totalAmount:
         opType === 'DIVIDENDE' || opType === 'ROMPUS'
           ? round2(divOrRompus || totalCost)
-          : round2(totalCost > 0 ? totalCost : qty * price + fee),
+          : opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
+            ? 0
+            : round2(totalCost > 0 ? totalCost : qty * price + fee),
       currency: 'EUR',
     });
   });
@@ -426,16 +600,33 @@ export function importSheetsToLedger(params: {
   ) => {
     const reversed = [...rows].reverse();
     reversed.forEach((row, idx) => {
-      const date = parseFlexibleDateToIso(pickField(row, ['Date', 'date']));
-      const opType = mapBourseOpType(pickField(row, ['Type', 'Opération', 'Nature']));
+      const date = parseFlexibleDateToIso(pickField(row, EQUITY_DATE_KEYS));
       const rawSym = String(pickField(row, ['Symbole', 'Ticker']) ?? '').trim();
-      if (!date || !opType || !rawSym || rawSym === '0') return;
+      if (!date || !rawSym || rawSym === '0' || rawSym.toLowerCase().includes('chargement')) {
+        return;
+      }
+
+      let opType = mapBourseOpType(pickField(row, EQUITY_TYPE_KEYS));
+      if (!opType) return;
+
       const parts = rawSym.split(/\s+/);
-      const ticker = parts[0].toUpperCase();
-      const name = parts.length > 1 ? parts.slice(1).join(' ') : ticker;
-      const price = parseNumberFlexible(pickField(row, ['Cours', 'Prix']));
-      const qty = Math.abs(parseNumberFlexible(pickField(row, ['Qté', 'Qte', 'Quantité'])));
-      const total = Math.abs(parseNumberFlexible(pickField(row, ['Total', 'Montant'])));
+      const { canonicalId } = normalizeFrenchTickerForYahoo(parts[0]);
+      const ticker = canonicalId || parts[0].toUpperCase();
+      const name =
+        parts.length > 1
+          ? parts.slice(1).join(' ')
+          : String(pickField(row, EQUITY_NAME_KEYS) ?? ticker).trim() || ticker;
+      const price = Math.abs(parseNumberFlexible(pickField(row, EQUITY_PRICE_KEYS)));
+      const qty = Math.abs(parseNumberFlexible(pickField(row, EQUITY_QTY_KEYS)));
+      const total = Math.abs(parseNumberFlexible(pickField(row, EQUITY_COST_KEYS)));
+
+      if (opType === 'ACHAT' && qty > 0 && price === 0 && total === 0) {
+        opType = 'OST_GRATUIT';
+      }
+      let ratio = parseNumberFlexible(pickField(row, ['Ratio', 'ratio']), 0);
+      if ((opType === 'SPLIT' || opType === 'REGROUPEMENT') && ratio <= 0 && qty > 0) {
+        ratio = qty;
+      }
 
       transactions.push({
         id: `imp_${accountId}_${idx + 1}`,
@@ -445,10 +636,16 @@ export function importSheetsToLedger(params: {
         createdAt: nextCreatedAt(date),
         opType,
         ticker,
-        name,
-        ...(qty > 0 ? { qty: round6(qty) } : {}),
+        name: ticker === 'EPA:FDJU' ? 'FDJ United' : name,
+        ...(qty > 0 && opType !== 'SPLIT' && opType !== 'REGROUPEMENT'
+          ? { qty: round6(qty) }
+          : {}),
         ...(price > 0 ? { price } : {}),
-        totalAmount: round2(total > 0 ? total : qty * price),
+        ...(ratio > 0 ? { ratio } : {}),
+        totalAmount:
+          opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
+            ? 0
+            : round2(total > 0 ? total : qty * price),
         currency: 'EUR',
       });
     });
@@ -457,53 +654,177 @@ export function importSheetsToLedger(params: {
   parseChildPeaSheet(params.sheets['PEA_Cassio'] ?? [], 'pea_cassio');
   parseChildPeaSheet(params.sheets['PEA_Orphee'] ?? [], 'pea_orphee');
 
-  // 4. Revolut_action_data (conservation devise d'origine + FX)
+  // 4. Revolut_action_data (conservation devise d'origine + FX + aliases FR/EN)
   (params.sheets['Revolut_action_data'] ?? []).forEach((row, idx) => {
-    const date = parseFlexibleDateToIso(pickField(row, ['Date', 'date']));
-    const opType = mapBourseOpType(pickField(row, ['Type', 'Type Revolut']));
-    const ticker = String(pickField(row, ['Ticker', 'Symbole']) ?? '').trim().toUpperCase();
-    if (!date || !opType || !ticker) return;
-    const qty = Math.abs(parseNumberFlexible(pickField(row, ['Qté', 'Quantity', 'Quantité'])));
-    const price = parseNumberFlexible(pickField(row, ['Prix', 'Price per share']));
-    const total = Math.abs(parseNumberFlexible(pickField(row, ['Total', 'Total Amount'])));
-    const currency = String(pickField(row, ['Devise', 'Currency']) ?? 'USD')
+    const rawPrimaryDate = pickField(row, [
+      'Date',
+      'Date transaction',
+      'Date opération',
+      'Date operation',
+      'Date execution',
+      'date',
+    ]);
+    const rawSecondaryDate = pickField(row, ['Timestamp ISO', 'Date fichier', 'Horodateur']);
+    const date =
+      parseFlexibleDateToIso(rawPrimaryDate) ?? parseFlexibleDateToIso(rawSecondaryDate);
+    const opType = mapBourseOpType(
+      pickField(row, [
+        'Type',
+        'Type transaction',
+        'Type Revolut',
+        'Action',
+        'Opération',
+        'Operation',
+        'Type operation',
+      ])
+    );
+    const rawTickerVal = String(pickField(row, ['Ticker', 'Symbole', 'Symbol', 'Code']) ?? '')
       .trim()
       .toUpperCase();
-    const fxRate = parseNumberFlexible(pickField(row, ['Taux FX', 'FX Rate']), 1.08);
-    const ratio = parseNumberFlexible(pickField(row, ['Ratio']), opType === 'SPLIT' ? 10 : 0);
+    let ticker = rawTickerVal;
+    if (ticker.includes(' ') && !ticker.startsWith('BRK')) {
+      const firstToken = ticker.split(/\s+/)[0];
+      if (/^[A-Z0-9.-]{1,10}$/.test(firstToken)) {
+        ticker = firstToken;
+      }
+    }
+    if (!date || !opType || !ticker || ticker === 'NULL' || ticker === 'UNDEFINED') return;
+
+    const rawPriceVal = pickField(row, [
+      'Prix',
+      'Price per share',
+      'Prix unitaire',
+      'Cours',
+      'Cost per unit',
+      'Cost per share',
+      'Prix par action',
+    ]);
+    const rawTotalVal = pickField(row, [
+      'Total',
+      'Total Amount',
+      'Coût total',
+      'Montant total',
+      'Montant',
+      'Total Cost',
+      'Valeur',
+      'Prix total',
+    ]);
+    const qty = Math.abs(
+      parseNumberFlexible(
+        pickField(row, [
+          'Qté',
+          'Quantity',
+          'Quantité',
+          'Nombre actions',
+          'Nombre d actions',
+          "Nombre d'actions",
+          'No of shares',
+          'Transacted Units',
+          'Nb actions',
+        ])
+      )
+    );
+    const price = Math.abs(parseNumberFlexible(rawPriceVal));
+    const total = Math.abs(parseNumberFlexible(rawTotalVal));
+
+    const rawCurrencyCell = String(
+      pickField(row, ['Devise', 'Devise transaction', 'Colonne 1', 'Currency', 'Monnaie']) ?? ''
+    )
+      .trim()
+      .toUpperCase();
+    const totalPriceHint = `${String(rawTotalVal ?? '')} ${String(rawPriceVal ?? '')}`.toUpperCase();
+    let currency = 'USD';
+    if (rawCurrencyCell.includes('EUR') || rawCurrencyCell.includes('€')) {
+      currency = 'EUR';
+    } else if (rawCurrencyCell.includes('USD') || rawCurrencyCell.includes('$')) {
+      currency = 'USD';
+    } else if (rawCurrencyCell && /^[A-Z]{3}$/.test(rawCurrencyCell)) {
+      currency = rawCurrencyCell;
+    } else if (totalPriceHint.includes('EUR') || totalPriceHint.includes('€')) {
+      currency = 'EUR';
+    } else if (totalPriceHint.includes('USD') || totalPriceHint.includes('$')) {
+      currency = 'USD';
+    } else if (ticker === 'DXSA' || ticker === 'EXSG' || REVOLUT_METADATA[ticker]?.currency === 'EUR') {
+      currency = 'EUR';
+    }
+
+    const fxRate = parseNumberFlexible(
+      pickField(row, [
+        'Taux FX',
+        'FX Rate',
+        'Taux de change (FX)',
+        'Taux de change',
+        'FX',
+        'Colonne 2',
+      ]),
+      1.08
+    );
+    const explicitRatio = parseNumberFlexible(pickField(row, ['Ratio', 'ratio']), 0);
+    const rawName = String(
+      pickField(row, [
+        'Nom action',
+        'Nom action 1',
+        'Nom',
+        'Société',
+        'Instrument',
+        'Libellé',
+        'Entreprise',
+      ]) ??
+        REVOLUT_METADATA[ticker]?.name ??
+        ticker
+    ).trim();
+
+    const isoCandidate = String(rawSecondaryDate ?? rawPrimaryDate ?? '').trim();
+    const createdAt =
+      isoCandidate.includes('T') && !Number.isNaN(Date.parse(isoCandidate))
+        ? isoCandidate
+        : nextCreatedAt(date);
 
     transactions.push({
       id: `imp_rev_${idx + 1}`,
       accountId: 'revolut',
       universe: 'BOURSE',
       date,
-      createdAt: String(pickField(row, ['Timestamp ISO', 'Date']) ?? nextCreatedAt(date)).includes('T')
-        ? String(pickField(row, ['Timestamp ISO']))
-        : nextCreatedAt(date),
+      createdAt,
       opType,
       ticker,
-      name: ticker,
+      name: rawName || ticker,
       tickerYahoo: ticker,
       ...(qty > 0 ? { qty: round6(qty) } : {}),
       ...(price > 0 ? { price } : {}),
-      ...(ratio > 0 ? { ratio } : {}),
-      totalAmount: round2(total > 0 ? total : qty * price),
-      currency: currency || 'USD',
+      ...(explicitRatio > 0 ? { ratio: explicitRatio } : {}),
+      totalAmount: opType === 'SPLIT' ? 0 : round2(total > 0 ? total : qty * price),
+      currency,
       fxRate: fxRate > 0 ? fxRate : 1.08,
     });
   });
 
-  // 5. Crypto
+  // 5. Crypto (aliases réels FinDash_Master : Nom/Nombre/Cout_Achat + v4.5.0 : Symbole/Qté/Coût d'achat EUR)
   (params.sheets['Crypto'] ?? []).forEach((row, idx) => {
-    const symbol = String(pickField(row, ['Symbole', 'Ticker', 'Asset']) ?? '')
-      .trim()
-      .toUpperCase();
-    if (!symbol || symbol === 'TOTAL') return;
-    const qty = Math.abs(parseNumberFlexible(pickField(row, ['Qté', 'Quantité', 'Qty'])));
+    const symbol = normalizeCryptoSymbol(
+      pickField(row, ['Symbole', 'Ticker', 'Asset', 'Nom', 'Crypto'])
+    );
+    if (!symbol) return;
+    const qty = Math.abs(
+      parseNumberFlexible(pickField(row, ['Qté', 'Quantité', 'Qty', 'Nombre', 'Nbre', 'Solde']))
+    );
     if (qty <= 0) return;
     const costEur = Math.max(
       0,
-      parseNumberFlexible(pickField(row, ["Coût d'achat EUR", 'Cout achat EUR', 'Coût']))
+      parseNumberFlexible(
+        pickField(row, [
+          "Coût d'achat EUR",
+          'Cout achat EUR',
+          'Cout_Achat',
+          'Cout Achat',
+          'Coût_Achat',
+          'Coût Achat',
+          'Investi',
+          'Montant Investi',
+          'Montant_Investi',
+          'Coût',
+        ])
+      )
     );
     const date = nowIso.slice(0, 10);
     transactions.push({
@@ -670,7 +991,9 @@ export function importSheetsToLedger(params: {
     const isoDate = parseFlexibleDateToIso(rawTs);
     if (!isoDate) return;
     const netWorthEur = round2(
-      parseNumberFlexible(pickField(row, ['Patrimoine', 'Valeur', 'NetWorth', 'Total']))
+      parseNumberFlexible(
+        pickField(row, ['Patrimoine', 'Total Patrimoine', 'Valeur', 'NetWorth', 'Total'])
+      )
     );
     const lines = linesByDate.get(isoDate) ?? [];
     snapshotsByDate.set(isoDate, {
@@ -917,33 +1240,20 @@ async function fetchMigrationInputs(options: MigrationServiceOptions) {
     getSettingsFn(),
   ]);
 
-  let marketData = options.marketData;
-  if (!marketData) {
-    const [summary, quotes] = await Promise.all([
-      getMarketSummary().catch(() => null),
-      getStockQuotes([]).catch(() => ({})),
-    ]);
-    const fxRates: Record<string, number> = {
-      EUR: 1,
-      USD: summary?.eurUsd?.rate && summary.eurUsd.rate > 0 ? summary.eurUsd.rate : 1.08,
-    };
-    const crypto: ValuationMarketData['crypto'] = {};
-    if (summary?.crypto) {
-      for (const [sym, q] of Object.entries(summary.crypto) as Array<
-        [string, { priceEur: number; priceUsd?: number; change24h?: number }]
-      >) {
-        if (!q || typeof q.priceEur !== 'number') continue;
-        crypto[sym.toUpperCase()] = {
-          priceEur: q.priceEur,
-          priceUsd: q.priceUsd,
-          change24hPct: q.change24h,
-        };
-      }
-    }
-    marketData = { quotes, fxRates, crypto };
-  }
+  const { ledger, stats } = importSheetsToLedger({
+    sheets,
+    peaCashPockets: settings.peaCashPockets,
+    nowDate: options.nowDate,
+  });
 
-  return { sheets, settings, marketData };
+  const marketData =
+    options.marketData ??
+    (await resolveMarketDataForLedger(ledger, {
+      quotePriority: settings.quotePriority,
+      cotationsGfRows: sheets['Cotations_GF'],
+    }));
+
+  return { sheets, settings, ledger, stats, marketData };
 }
 
 /**
@@ -963,12 +1273,7 @@ export async function previewMigration(options: MigrationServiceOptions = {}): P
     nowDate: options.nowDate,
   });
 
-  const { sheets, settings, marketData } = await fetchMigrationInputs(options);
-  const { ledger, stats } = importSheetsToLedger({
-    sheets,
-    peaCashPockets: settings.peaCashPockets,
-    nowDate: options.nowDate,
-  });
+  const { ledger, stats, marketData } = await fetchMigrationInputs(options);
 
   const report = buildTwoLevelReconciliationReport({
     ledger,
@@ -1043,12 +1348,7 @@ export async function reimportFromSheets(options: MigrationServiceOptions = {}):
     nowDate: options.nowDate,
   });
 
-  const { sheets, settings, marketData } = await fetchMigrationInputs(options);
-  const { ledger, stats } = importSheetsToLedger({
-    sheets,
-    peaCashPockets: settings.peaCashPockets,
-    nowDate: options.nowDate,
-  });
+  const { ledger, stats, marketData } = await fetchMigrationInputs(options);
 
   const savedLedger = await replaceLedger(ledger, options.ledgerFilePath);
   const report = buildTwoLevelReconciliationReport({

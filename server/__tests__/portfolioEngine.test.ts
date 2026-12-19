@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 
 import {
   canCloseAccount,
+  collectActiveLedgerQuoteSymbols,
+  computeAccountValuation,
   computeCashPocketOrigin,
   computeStockAccountValuation,
   computeUnifiedPatrimoineSummary,
   normalizeCrowdfundingProject,
   replayBourseTicker,
   replayCryptoAsset,
+  resolveQuoteForTicker,
   sanitizeSheetTabName,
   simulateTransactionMutation,
   type LedgerAccount,
@@ -539,5 +542,72 @@ describe('Jalon 2 — Moteur unifié server/portfolioEngine.ts', () => {
       currency: 'EUR',
     });
     assert.equal(canCloseAccount(ledger, 'acc-open').canClose, true);
+  });
+
+  it('résout les alias de tickers (EPA:X <-> X.PA, AMS:X <-> X.AS, EPA:FDJ <-> FDJU.PA, BRK.B <-> BRK-B) et gère le split additif Revolut', () => {
+    const quotes: ValuationMarketData['quotes'] = {
+      'AI.PA': { price: 170, currency: 'EUR', change: 1.5 },
+      'ASML.AS': { price: 720, currency: 'EUR', change: 5 },
+      'FDJU.PA': { price: 39, currency: 'EUR', change: 0.2 },
+      'BRK-B': { price: 460, currency: 'USD', change: 3 },
+      'DXSA.DE': { price: 95, currency: 'EUR', change: 0.4 },
+    };
+
+    assert.equal(resolveQuoteForTicker(quotes, 'EPA:AI', 'EPA:AI')?.price, 170);
+    assert.equal(resolveQuoteForTicker(quotes, 'AMS:ASML', 'AMS:ASML')?.price, 720);
+    assert.equal(resolveQuoteForTicker(quotes, 'EPA:FDJ', 'EPA:FDJ')?.price, 39);
+    assert.equal(resolveQuoteForTicker(quotes, 'BRK.B', 'BRK.B')?.price, 460);
+    assert.equal(resolveQuoteForTicker(quotes, 'DXSA', 'DXSA')?.price, 95);
+
+    const ledger = buildBaseLedger();
+    ledger.accounts.push({
+      id: 'revolut',
+      name: 'Revolut Actions',
+      type: 'STOCK_PORTFOLIO',
+      scope: 'household',
+      locked: false,
+      currency: 'USD',
+      status: 'active',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      sheetTabName: 'Revolut_action_data',
+    });
+    ledger.transactions.push(
+      {
+        id: 'rev-buy',
+        accountId: 'revolut',
+        universe: 'BOURSE',
+        date: '2025-01-01',
+        createdAt: '2025-01-01T10:00:00.000Z',
+        opType: 'ACHAT',
+        ticker: 'BRK.B',
+        qty: 2,
+        price: 400,
+        totalAmount: 800,
+        currency: 'USD',
+      },
+      {
+        id: 'rev-split',
+        accountId: 'revolut',
+        universe: 'BOURSE',
+        date: '2025-06-01',
+        createdAt: '2025-06-01T10:00:00.000Z',
+        opType: 'SPLIT',
+        ticker: 'BRK.B',
+        qty: 2,
+        currency: 'USD',
+      }
+    );
+
+    const activeSymbols = collectActiveLedgerQuoteSymbols(ledger);
+    assert.ok(activeSymbols.includes('BRK.B'));
+
+    const val = computeAccountValuation(ledger, ledger.accounts[0], {
+      quotes,
+      fxRates: { EUR: 1, USD: 1.08 },
+    });
+    assert.equal(val.positions.length, 1);
+    assert.equal(val.positions[0].qty, 4);
+    assert.equal(val.stocksValueEur, Math.round(((4 * 460) / 1.08) * 100) / 100);
+    assert.equal(val.hasStaleQuote, false);
   });
 });

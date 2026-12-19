@@ -9,7 +9,12 @@ import {
   collectAgentQuoteSymbols,
   getAgentEcheancierPayload,
 } from './agentPortfolioService';
-import { getMarketSummary, getStockQuotes, type StockQuote } from './marketService';
+import {
+  getMarketSummary,
+  getStockQuotes,
+  resolveMarketDataForLedger,
+  type StockQuote,
+} from './marketService';
 import { sendWebhookNotification } from './notificationService';
 import { DEFAULT_APP_SETTINGS, getAppSettings } from './settingsStore';
 import { appendMonthlySnapshot, readLedger } from './ledgerStore';
@@ -19,7 +24,6 @@ import {
   type ValuationMarketData,
 } from './portfolioEngine';
 import { enqueueTabsForSync, type SheetsBackupAdapterDeps } from './sheetsBackupAdapter';
-import { readQuotesDiskCache } from './quotesCacheStore';
 import {
   buildCanonicalSnapshotRows,
   consolidatePatrimoinePortfolio,
@@ -311,46 +315,9 @@ export async function generateLocalMonthlySnapshot(
 
   let marketData = options.marketData;
   if (!marketData) {
-    const [summary, cache] = await Promise.all([
-      getMarketSummary().catch(() => null),
-      readQuotesDiskCache(options.quotesCacheFilePath).catch(() => null),
-    ]);
-    const quotes: ValuationMarketData['quotes'] = {};
-    if (cache) {
-      for (const [k, q] of Object.entries(cache.quotes) as Array<
-        [string, { price: number; currency?: string; change?: number; asOfIso?: string }]
-      >) {
-        if (!q || typeof q.price !== 'number') continue;
-        quotes[k] = {
-          price: q.price,
-          currency: q.currency,
-          change: q.change,
-          asOfIso: q.asOfIso,
-        };
-      }
-    }
-    const crypto: ValuationMarketData['crypto'] = {};
-    if (summary?.crypto) {
-      for (const [sym, q] of Object.entries(summary.crypto) as Array<
-        [string, { priceEur: number; priceUsd?: number; change24h?: number }]
-      >) {
-        if (q && typeof q.priceEur === 'number') {
-          crypto[sym.toUpperCase()] = {
-            priceEur: q.priceEur,
-            priceUsd: q.priceUsd,
-            change24hPct: q.change24h,
-          };
-        }
-      }
-    }
-    marketData = {
-      quotes,
-      fxRates: {
-        EUR: 1,
-        USD: summary?.eurUsd?.rate && summary.eurUsd.rate > 0 ? summary.eurUsd.rate : 1.08,
-      },
-      crypto,
-    };
+    marketData = await resolveMarketDataForLedger(ledger, {
+      quotesCacheFilePath: options.quotesCacheFilePath,
+    });
   }
 
   const summary = computeUnifiedPatrimoineSummary(ledger, marketData);

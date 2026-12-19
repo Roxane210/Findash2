@@ -6,6 +6,20 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.1] - 2026-12-19
+
+### 🐛 Corrigé — Valorisation des portefeuilles boursiers et cryptomonnaies (Ledger v4.5)
+
+- **Import des onglets réels `FinDash_Master` (`server/migrationService.ts`)** :
+  - Prise en charge de tous les en-têtes historiques de `FinDash_Master` en plus des en-têtes normalisés v4.5 : `Nbre` / `Transacted Units` / `Nombre` (quantités), `Cost per Unit` / `Cout Achat` / `Total Cost` / `Total cost of Transaction` / `Ticker_Yahoo` / `DAte` / `Action` (`Actions PEA`, `Actions_CTO_PEA_PME`, `PEA_France`), `Date de la transaction` / `Action` (`PEA_Cassio`, `PEA_Orphee`), `Type transaction` / `Quantity` / `Price per share` / `Total Amount` / `STOCK SPLIT` additif (`Revolut_action_data`), et `Nom` / `Nombre` / `Cout_Achat` (`Crypto`).
+  - Tolérance aux espaces en fin d'en-tête, accents et variantes de casse, normalisation canonique des tickers (`EPA:FDJ` → `EPA:FDJU`, `AI.PA` → `EPA:AI`, etc.), et correction de l'horodatage `createdAt` sur `Revolut_action_data`.
+- **Cotations en direct et résolution des tickers du Ledger (`server/marketService.ts`, `server/portfolioEngine.ts`, `server/apiRouter.ts`, `server/snapshotCronService.ts`, `server/sheetsBackupAdapter.ts`)** :
+  - Ajout de `resolveMarketDataForLedger()` pour interroger automatiquement les cotations en direct (cascade `Cotations_GF` → Yahoo Finance → cache disque) pour tous les titres boursiers actifs et les cryptomonnaies (`BTC`, `ETH`, `SOL`, `XRP`, `ADA`) lors des appels `/api/ledger/summary`, `/api/accounts`, de la réconciliation de migration et des arrêtés mensuels locaux.
+  - Résolution bidirectionnelle des alias de tickers dans `resolveQuoteForTicker()` (`EPA:X` ↔ `X.PA`, `AMS:X` ↔ `X.AS`, `BIT:X` ↔ `X.MI`, `ETR:X` ↔ `X.DE`, `EPA:FDJ` ↔ `FDJU.PA`, `BRK.B` ↔ `BRK-B`, `DXSA` ↔ `DXSA.DE`, `EXSG` ↔ `EXSG.DE`).
+  - Prise en charge du `SPLIT` additif (format Revolut) et correction de l'inversion du taux FX USD dans `resolveAdapterMarketData()`.
+
+---
+
 ## [4.5.0] - 2026-12-18
 
 ### ✨ Ajouté — Source de Vérité Locale, Portail de Saisie Unifié, Comptes Dynamiques & Harmonisation (#1 à #5)

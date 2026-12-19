@@ -831,13 +831,19 @@ async function resolveAdapterMarketData(
       change24hPct: c.change24hPct,
     };
   }
+  const fxRates: Record<string, number> = {
+    EUR: 1,
+    USD: 1.08,
+  };
+  for (const [ccy, eurPerUnit] of Object.entries(cache.fxRatesToEur)) {
+    const upper = ccy.trim().toUpperCase();
+    if (upper && upper !== 'EUR' && typeof eurPerUnit === 'number' && eurPerUnit > 0) {
+      fxRates[upper] = Math.round((1 / eurPerUnit) * 100000) / 100000;
+    }
+  }
   return {
     quotes,
-    fxRates: {
-      EUR: 1,
-      USD: cache.fxRatesToEur.USD ? 1 / cache.fxRatesToEur.USD : 1.08,
-      ...cache.fxRatesToEur,
-    },
+    fxRates,
     crypto,
   };
 }

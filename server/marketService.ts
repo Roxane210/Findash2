@@ -2,6 +2,11 @@ import https from 'https';
 import { getBackendSheetData } from './googleSheetsService';
 import { getAppSettings, type QuotePriority } from './settingsStore';
 import {
+  collectActiveLedgerQuoteSymbols,
+  type LedgerData,
+  type ValuationMarketData,
+} from './portfolioEngine';
+import {
   findCotationsGfOverride,
   findCotationsGfQuote,
   findDiskCachedQuote,
@@ -248,6 +253,39 @@ export async function getCryptoMarketData(
         isStale: false,
       },
     };
+
+    if (typeof json?.ripple?.eur === 'number' && json.ripple.eur > 0) {
+      result.XRP = {
+        id: 'ripple',
+        symbol: 'XRP',
+        name: 'XRP',
+        priceEur: json.ripple.eur,
+        priceUsd: json.ripple.usd || json.ripple.eur * 1.08,
+        change24h: json.ripple.eur_24h_change ?? 0,
+        change24hUsd: json.ripple.usd_24h_change ?? 0,
+        marketCapEur: json.ripple.eur_market_cap,
+        lastUpdated: asOfIso,
+        source: 'yahoo',
+        asOfIso,
+        isStale: false,
+      };
+    }
+    if (typeof json?.cardano?.eur === 'number' && json.cardano.eur > 0) {
+      result.ADA = {
+        id: 'cardano',
+        symbol: 'ADA',
+        name: 'Cardano',
+        priceEur: json.cardano.eur,
+        priceUsd: json.cardano.usd || json.cardano.eur * 1.08,
+        change24h: json.cardano.eur_24h_change ?? 0,
+        change24hUsd: json.cardano.usd_24h_change ?? 0,
+        marketCapEur: json.cardano.eur_market_cap,
+        lastUpdated: asOfIso,
+        source: 'yahoo',
+        asOfIso,
+        isStale: false,
+      };
+    }
 
     const usdToEur =
       result.BTC.priceUsd > 0 && result.BTC.priceEur > 0
@@ -1126,4 +1164,135 @@ export async function getBenchmarkSeries(
   await Promise.all(fetchPromises);
   cache[cacheKey] = { data: result, timestamp: now };
   return result;
+}
+
+export interface ResolveMarketDataForLedgerOptions {
+  readonly quotesCacheFilePath?: string;
+  readonly quotePriority?: QuotePriority;
+  readonly cotationsGfRows?: ReadonlyArray<Record<string, unknown>>;
+  readonly fetchStockQuotesFn?: (
+    symbols: string[],
+    opts?: GetStockQuotesOptions
+  ) => Promise<Record<string, StockQuote>>;
+  readonly fetchMarketSummaryFn?: () => Promise<MarketSummary | null>;
+}
+
+/**
+ * Construit les données de marché complètes (`ValuationMarketData`) pour valoriser
+ * tous les portefeuilles boursiers et cryptos du Ledger local :
+ * - collecte tous les tickers boursiers actifs (quantité > 0)
+ * - récupère les cotations live (cascade 4 niveaux Cotations_GF -> Yahoo -> Cache Disque)
+ * - récupère les cours crypto & FX EUR/USD live avec repli sur le cache disque
+ */
+export async function resolveMarketDataForLedger(
+  ledger: LedgerData,
+  options?: ResolveMarketDataForLedgerOptions
+): Promise<ValuationMarketData> {
+  const activeSymbols = collectActiveLedgerQuoteSymbols(ledger);
+  const fetchQuotes = options?.fetchStockQuotesFn ?? getStockQuotes;
+  const fetchSummary =
+    options?.fetchMarketSummaryFn ?? (() => getMarketSummary().catch(() => null));
+
+  const [diskCache, summary, liveQuotes] = await Promise.all([
+    readQuotesDiskCache(options?.quotesCacheFilePath).catch(() => null),
+    fetchSummary().catch(() => null),
+    activeSymbols.length > 0
+      ? fetchQuotes(activeSymbols, {
+          quotePriority: options?.quotePriority,
+          cotationsGfRows: options?.cotationsGfRows,
+          cacheFilePath: options?.quotesCacheFilePath,
+        }).catch(() => ({} as Record<string, StockQuote>))
+      : Promise.resolve({} as Record<string, StockQuote>),
+  ]);
+
+  const quotes: ValuationMarketData['quotes'] = {};
+
+  // 1. Repli cache disque (marqué stale par défaut tant qu'aucune cotation live ne l'écrase)
+  if (diskCache?.quotes) {
+    for (const [k, q] of Object.entries(diskCache.quotes) as Array<
+      [string, DiskCachedQuoteEntry]
+    >) {
+      if (q && typeof q.price === 'number' && Number.isFinite(q.price) && q.price > 0) {
+        quotes[k] = {
+          price: q.price,
+          priceEur: typeof q.priceEur === 'number' && q.priceEur > 0 ? q.priceEur : undefined,
+          currency: q.currency,
+          change: q.change,
+          isStale: true,
+          asOfIso: q.asOfIso,
+        };
+      }
+    }
+  }
+
+  // 2. Cotations live / cascade 4 niveaux (prioritaires sur le cache disque brut)
+  for (const [reqKey, q] of Object.entries(liveQuotes)) {
+    if (!q || typeof q.price !== 'number' || !Number.isFinite(q.price) || q.price <= 0) continue;
+    const entry = {
+      price: q.price,
+      priceEur: typeof q.priceEur === 'number' && q.priceEur > 0 ? q.priceEur : undefined,
+      currency: q.currency,
+      change: q.change,
+      isStale: Boolean(q.isStale),
+      asOfIso: q.asOfIso,
+    };
+    quotes[reqKey] = entry;
+    if (q.ticker && q.ticker !== reqKey) {
+      quotes[q.ticker] = entry;
+    }
+  }
+
+  // 3. Taux FX exprimés en unités de devise par 1 EUR (ex. USD ≈ 1.08)
+  const fxRates: Record<string, number> = {
+    EUR: 1,
+    USD: 1.08,
+    GBP: round2(1 / DEFAULT_FX_TO_EUR.GBP),
+    CHF: round2(1 / DEFAULT_FX_TO_EUR.CHF),
+  };
+  if (diskCache?.fxRatesToEur) {
+    for (const [ccy, eurPerUnit] of Object.entries(diskCache.fxRatesToEur)) {
+      const upper = ccy.trim().toUpperCase();
+      if (upper && upper !== 'EUR' && typeof eurPerUnit === 'number' && eurPerUnit > 0) {
+        fxRates[upper] = Math.round((1 / eurPerUnit) * 100000) / 100000;
+      }
+    }
+  }
+  if (summary?.eurUsd?.rate && Number.isFinite(summary.eurUsd.rate) && summary.eurUsd.rate > 0) {
+    fxRates.USD = summary.eurUsd.rate;
+  }
+
+  // 4. Cotations Crypto (cache disque puis live)
+  const crypto: NonNullable<ValuationMarketData['crypto']> = {};
+  if (diskCache?.crypto) {
+    for (const [sym, c] of Object.entries(diskCache.crypto) as Array<
+      [string, { priceEur: number; priceUsd?: number; change24hPct?: number }]
+    >) {
+      if (c && typeof c.priceEur === 'number' && Number.isFinite(c.priceEur) && c.priceEur > 0) {
+        crypto[sym.toUpperCase()] = {
+          priceEur: c.priceEur,
+          priceUsd: c.priceUsd,
+          change24hPct: c.change24hPct,
+          isStale: true,
+        };
+      }
+    }
+  }
+  if (summary?.crypto) {
+    for (const [sym, q] of Object.entries(summary.crypto) as Array<[string, CryptoQuote]>) {
+      if (q && typeof q.priceEur === 'number' && Number.isFinite(q.priceEur) && q.priceEur > 0) {
+        crypto[sym.toUpperCase()] = {
+          priceEur: q.priceEur,
+          priceUsd: q.priceUsd,
+          change24hPct: q.change24h,
+          isStale: Boolean(q.isStale),
+        };
+      }
+    }
+  }
+
+  return {
+    quotes,
+    fxRates,
+    crypto,
+  };
 }

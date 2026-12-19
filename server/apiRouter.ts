@@ -8,6 +8,7 @@ import {
   getMarketSummary,
   getBenchmarkSeries,
   clearMarketCache,
+  resolveMarketDataForLedger,
   type MarketSummary,
   type StockQuote,
 } from './marketService';
@@ -61,11 +62,11 @@ import {
   getLastFrozenSnapshotDate,
   simulateTransactionMutation,
   type LedgerAccount,
+  type LedgerData,
   type LedgerTransaction,
   type TransactionUniverse,
   type ValuationMarketData,
 } from './portfolioEngine';
-import { readQuotesDiskCache } from './quotesCacheStore';
 import {
   isAppAuthEnabled,
   isProductionFailClosedAuth,
@@ -316,54 +317,17 @@ const updateCrowdfundingBodySchema = z.object({
   realizedInterest: z.number().finite().nonnegative().optional(),
 });
 
-async function resolveLedgerMarketData(): Promise<ValuationMarketData> {
+async function resolveLedgerMarketData(
+  ledger: LedgerData,
+  quotePriority?: 'gf_first' | 'yahoo_first'
+): Promise<ValuationMarketData> {
   if (ledgerApiTestDeps?.marketData) {
     return ledgerApiTestDeps.marketData;
   }
-  const [cache, summary] = await Promise.all([
-    readQuotesDiskCache(ledgerApiTestDeps?.quotesCacheFilePath).catch(() => null),
-    getMarketSummary().catch(() => null),
-  ]);
-  const quotes: ValuationMarketData['quotes'] = {};
-  if (cache) {
-    for (const [k, q] of Object.entries(cache.quotes) as Array<
-      [string, { price: number; currency?: string; change?: number; asOfIso?: string }]
-    >) {
-      if (q && typeof q.price === 'number') {
-        quotes[k] = {
-          price: q.price,
-          currency: q.currency,
-          change: q.change,
-          asOfIso: q.asOfIso,
-        };
-      }
-    }
-  }
-  const crypto: ValuationMarketData['crypto'] = {};
-  if (summary?.crypto) {
-    for (const [sym, q] of Object.entries(summary.crypto) as Array<
-      [string, { priceEur: number; priceUsd?: number; change24h?: number }]
-    >) {
-      if (q && typeof q.priceEur === 'number') {
-        crypto[sym.toUpperCase()] = {
-          priceEur: q.priceEur,
-          priceUsd: q.priceUsd,
-          change24hPct: q.change24h,
-        };
-      }
-    }
-  }
-  const usdRate =
-    summary?.eurUsd?.rate && summary.eurUsd.rate > 0
-      ? summary.eurUsd.rate
-      : cache?.fxRatesToEur?.USD
-        ? 1 / cache.fxRatesToEur.USD
-        : 1.08;
-  return {
-    quotes,
-    fxRates: { EUR: 1, USD: usdRate },
-    crypto,
-  };
+  return resolveMarketDataForLedger(ledger, {
+    quotesCacheFilePath: ledgerApiTestDeps?.quotesCacheFilePath,
+    quotePriority,
+  });
 }
 
 function getEffectiveSyncAdapterDeps(): SheetsBackupAdapterDeps | undefined {
@@ -1559,10 +1523,11 @@ apiRouter.post('/sync/full-backup', async (_req: Request, res: Response) => {
 apiRouter.get('/accounts', async (req: Request, res: Response) => {
   try {
     const includeClosed = String(req.query.includeClosed ?? 'false').toLowerCase() === 'true';
-    const [ledger, marketData] = await Promise.all([
+    const [ledger, settings] = await Promise.all([
       readLedger(ledgerApiTestDeps?.ledgerFilePath),
-      resolveLedgerMarketData(),
+      getAppSettings(),
     ]);
+    const marketData = await resolveLedgerMarketData(ledger, settings.quotePriority);
     const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
     const accounts = ledger.accounts
       .filter((a) => (includeClosed ? true : a.status === 'active'))
@@ -1656,14 +1621,14 @@ apiRouter.post('/accounts/:id/reopen', async (req: Request, res: Response) => {
 
 apiRouter.get('/ledger/summary', async (_req: Request, res: Response) => {
   try {
-    const [ledger, marketData, settings, syncState] = await Promise.all([
+    const [ledger, settings, syncState] = await Promise.all([
       readLedger(ledgerApiTestDeps?.ledgerFilePath),
-      resolveLedgerMarketData(),
       getAppSettings(),
       readSyncState(
         ledgerApiTestDeps?.syncStateFilePath ?? syncV450TestDeps?.syncStateFilePath
       ),
     ]);
+    const marketData = await resolveLedgerMarketData(ledger, settings.quotePriority);
     const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
     res.json({
       success: true,
