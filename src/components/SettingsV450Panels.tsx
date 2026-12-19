@@ -1124,11 +1124,13 @@ export const SettingsV450Panels: React.FC<SettingsV450PanelsProps> = ({
                 disabled={!restoreConfirmedCheck}
                 onClick={() => {
                   onRestoreBackup(restoreDialog.source, restoreDialog.backup?.filename);
-                  setPanelFeedback(
-                    restoreDialog.source === 'sheets'
-                      ? 'Réimport depuis FinDash_Master simulé après création de pre-restore-*.'
-                      : `Archive ${restoreDialog.backup?.filename} restaurée après création de pre-restore-*.`
-                  );
+                  if (showSyncSimulators) {
+                    setPanelFeedback(
+                      restoreDialog.source === 'sheets'
+                        ? 'Réimport depuis FinDash_Master simulé après création de pre-restore-*.'
+                        : `Archive ${restoreDialog.backup?.filename} restaurée après création de pre-restore-*.`
+                    );
+                  }
                   setRestoreDialog(null);
                 }}
                 className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 text-xs font-semibold cursor-pointer"
@@ -1506,10 +1508,28 @@ export const LiveSettingsV450Panels: React.FC<LiveSettingsV450PanelsProps> = ({
               refreshSheets: source === 'sheets',
             }),
           });
-          const json = (await res.json()) as { success: boolean; error?: string };
+          const json = (await res.json()) as {
+            success: boolean;
+            error?: string;
+            stats?: { transactionsCount?: number };
+            report?: {
+              level2?: {
+                totalLocalEur?: number;
+                items?: Array<{ accountId: string; localValuationEur: number }>;
+              };
+            };
+          };
           if (!res.ok || !json.success) throw new Error(json.error || `HTTP ${res.status}`);
           await loadAll();
-          emitUpdated('Restauration effectuée après création de l’archive permanente pre-restore-*.');
+          if (source === 'sheets') {
+            const txCount = json.stats?.transactionsCount ?? 0;
+            const totalEur = json.report?.level2?.totalLocalEur ?? 0;
+            emitUpdated(
+              `Réimport depuis FinDash_Master terminé (${txCount} opérations, valorisation totale ${formatEURGlobal(totalEur)}) après création de pre-restore-*.`
+            );
+          } else {
+            emitUpdated('Restauration effectuée après création de l’archive permanente pre-restore-*.');
+          }
         } catch (err: unknown) {
           setErrorMsg(err instanceof Error ? err.message : 'Erreur restauration.');
         }

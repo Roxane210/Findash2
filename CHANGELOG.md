@@ -6,6 +6,16 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.2] - 2026-12-19
+
+### 🛡️ Sécurité & Correctifs — Protection anti-écrasement Sheets, Dividendes & Réimport
+
+- **Garde-fou anti-écrasement dans `server/sheetsBackupAdapter.ts`** : bloque automatiquement toute écriture vers un onglet boursier de `FinDash_Master` (`Actions PEA`, `Actions_CTO_PEA_PME`, `PEA_France`, `Revolut_action_data`, `PEA_Cassio`, `PEA_Orphee`) si toutes les opérations d'achat du Ledger local ont une quantité nulle (`0`).
+- **Import des dividendes (`server/migrationService.ts`)** : repli sur la colonne `Prix` lorsque le montant d'un `Dividende` / `Rompus` y est saisi (cas `Actions PEA`).
+- **Retour réel lors du réimport (`src/components/SettingsV450Panels.tsx`)** : suppression du message trompeur « simulé » et affichage du nombre réel d'opérations importées et de la valorisation totale calculée après réimport depuis `FinDash_Master`.
+
+---
+
 ## [4.5.1] - 2026-12-19
 
 ### 🐛 Corrigé — Valorisation des portefeuilles boursiers et cryptomonnaies (Ledger v4.5)

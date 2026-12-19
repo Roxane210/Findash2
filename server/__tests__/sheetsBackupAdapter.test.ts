@@ -18,18 +18,20 @@ import {
   runFullBackupToSheets,
   setSheetsBackupAdapterDepsForTests,
   startupCatchupSync,
+  type SheetsBackupAdapterDeps,
 } from '../sheetsBackupAdapter';
 import {
   addTransaction,
   createAccount,
   createCrowdfundingProject,
   readLedger,
+  replaceLedger,
   resetLedgerCacheForTests,
   upsertOffMarketBalance,
 } from '../ledgerStore';
 import { generateLocalMonthlySnapshot } from '../snapshotCronService';
 import { apiRouter, setSyncV450DepsForTests } from '../apiRouter';
-import type { ValuationMarketData } from '../portfolioEngine';
+import type { LedgerData, ValuationMarketData } from '../portfolioEngine';
 
 async function startTestHttpServer() {
   const app = express();
@@ -322,5 +324,71 @@ describe('Jalon 4 — Adaptateur sauvegarde Google Sheets (sens unique) & Observ
     } finally {
       await srv.close();
     }
+  });
+
+  it('bloque par sécurité toute écriture sur un onglet boursier si tous les achats du Ledger ont une quantité à 0', async () => {
+    const corruptedLedger: LedgerData = {
+      version: 1,
+      updatedAt: '2026-12-19T10:00:00.000Z',
+      accounts: [
+        {
+          id: 'pea_principal',
+          name: 'PEA Principal',
+          type: 'STOCK_PORTFOLIO',
+          scope: 'household',
+          locked: true,
+          currency: 'EUR',
+          status: 'active',
+          createdAt: '2026-12-18T10:00:00.000Z',
+          sheetTabName: 'Actions PEA',
+        },
+      ],
+      transactions: [
+        {
+          id: 'bad-buy-1',
+          accountId: 'pea_principal',
+          universe: 'BOURSE',
+          date: '2026-12-04',
+          createdAt: '2026-12-04T09:00:00.000Z',
+          opType: 'ACHAT',
+          ticker: 'EPA:SEL',
+          name: 'Amundi Stoxx Europe Select Dividend 30',
+          price: 24.78,
+          totalAmount: 0,
+          currency: 'EUR',
+        },
+      ],
+      offMarketBalances: [],
+      crowdfundingProjects: [],
+      monthlySnapshots: [],
+    };
+    await replaceLedger(corruptedLedger, ledgerPath);
+
+    let updateCalled = false;
+    const guardDeps: SheetsBackupAdapterDeps = {
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      debounceMs: 60_000,
+      paceDelayMs: 0,
+      maxRetries: 1,
+      assertTarget: () => FIN_DASH_MASTER_SPREADSHEET_ID,
+      listTabs: async () => ['Actions PEA'],
+      createTab: async (name) => ({ created: true, sheetName: name }),
+      updateRange: async (rangeA1, values) => {
+        updateCalled = true;
+        return { updatedRows: values.length, updatedRange: rangeA1 };
+      },
+      clearTrailingRows: async (sheetName, s, e, r) => ({
+        clearedRange: `${sheetName}!${s}${r}:${e}`,
+      }),
+      getMarketData: async () => ({ quotes: {}, fxRates: { EUR: 1, USD: 1.08 }, crypto: {} }),
+    };
+
+    await enqueueTabsForSync(['Actions PEA'], guardDeps);
+    const res = await flushPendingSync(guardDeps);
+    assert.equal(updateCalled, false);
+    assert.ok(res.failedTabs.includes('Actions PEA'));
+    assert.equal(res.state.status, 'ERROR');
+    assert.match(res.state.lastError ?? '', /bloquée par sécurité/);
   });
 });

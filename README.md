@@ -1,8 +1,10 @@
-# FinDash (Appli-Patrimoine) — v4.5.1
+# FinDash (Appli-Patrimoine) — v4.5.2
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### 🐛 Correctifs v4.5.1 — Valorisation live des portefeuilles boursiers & Cryptos
+### 🐛 Correctifs v4.5.1–v4.5.2 — Valorisation live, garde-fou anti-écrasement & réimport `FinDash_Master`
+
+- **Garde-fou anti-écrasement (`server/sheetsBackupAdapter.ts`)** : refuse toute réplication d'un onglet boursier si les opérations d'achat du Ledger local ont toutes une quantité nulle (`0`), et affiche le bilan réel (nombre d'opérations et valorisation totale) après réimport dans `SettingsV450Panels.tsx`.
 
 - **Import complet des en-têtes historiques `FinDash_Master` (`server/migrationService.ts`)** : reconnaissance des en-têtes historiques (`Nbre`, `Transacted Units`, `Cost per Unit`, `Cout Achat`, `Total cost of Transaction`, `Ticker_Yahoo`, `Date de la transaction`, `Action`, `Type transaction` / `Quantity` / `Price per share` / `STOCK SPLIT` additif Revolut, `Nom` / `Nombre` / `Cout_Achat` Crypto) en plus des en-têtes v4.5, avec normalisation canonique des tickers.
 - **Cotations en direct pour le Ledger local (`server/marketService.ts`, `server/portfolioEngine.ts`, `server/apiRouter.ts`, `server/snapshotCronService.ts`)** : ajout de `resolveMarketDataForLedger()` (cascade `Cotations_GF` → Yahoo Finance → cache disque + cryptos `BTC`/`ETH`/`SOL`/`XRP`/`ADA` et taux FX) et résolution bidirectionnelle des alias de tickers (`EPA:X` ↔ `X.PA`, `AMS:X` ↔ `X.AS`, `EPA:FDJ` ↔ `FDJU.PA`, `BRK.B` ↔ `BRK-B`, `DXSA` ↔ `DXSA.DE`).

@@ -515,6 +515,13 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
           Prix: '35',
           'Cout Achat': '175',
         },
+        {
+          Date: '18/12/2026',
+          Type: 'Dividende',
+          Ticker: 'EPA:AI',
+          Nom: 'Air Liquide',
+          Prix: '368,95',
+        },
       ],
       Actions_CTO_PEA_PME: [
         {
@@ -717,6 +724,10 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
     assert.equal(summary.accountsById['pea_principal'].stocksValueEur, 1890);
     assert.equal(summary.accountsById['pea_principal'].totalValueEur, 3584);
     assert.equal(summary.accountsById['pea_principal'].hasStaleQuote, false);
+    const aiDivTx = ledger.transactions.find(
+      (t) => t.accountId === 'pea_principal' && t.opType === 'DIVIDENDE'
+    );
+    assert.equal(aiDivTx?.totalAmount, 368.95);
 
     // PEA France : 10*30 = 300 € titres + 25 € cash = 325 €
     assert.equal(summary.accountsById['pea_france'].stocksValueEur, 300);

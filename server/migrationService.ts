@@ -519,7 +519,7 @@ export function importSheetsToLedger(params: {
         ...(ratio > 0 ? { ratio } : {}),
         totalAmount:
           opType === 'DIVIDENDE' || opType === 'ROMPUS'
-            ? round2(divOrRompus || totalCost)
+            ? round2(divOrRompus || totalCost || (qty > 0 ? qty * price : price))
             : opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
               ? 0
               : round2(totalCost > 0 ? totalCost : qty * price + fee),
@@ -585,7 +585,7 @@ export function importSheetsToLedger(params: {
       ...(ratio > 0 ? { ratio } : {}),
       totalAmount:
         opType === 'DIVIDENDE' || opType === 'ROMPUS'
-          ? round2(divOrRompus || totalCost)
+          ? round2(divOrRompus || totalCost || (qty > 0 ? qty * price : price))
           : opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
             ? 0
             : round2(totalCost > 0 ? totalCost : qty * price + fee),
@@ -643,9 +643,11 @@ export function importSheetsToLedger(params: {
         ...(price > 0 ? { price } : {}),
         ...(ratio > 0 ? { ratio } : {}),
         totalAmount:
-          opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
-            ? 0
-            : round2(total > 0 ? total : qty * price),
+          opType === 'DIVIDENDE' || opType === 'ROMPUS'
+            ? round2(total || (qty > 0 ? qty * price : price))
+            : opType === 'OST_GRATUIT' || opType === 'SPLIT' || opType === 'REGROUPEMENT'
+              ? 0
+              : round2(total > 0 ? total : qty * price),
         currency: 'EUR',
       });
     });

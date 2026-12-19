@@ -848,6 +848,33 @@ async function resolveAdapterMarketData(
   };
 }
 
+const PROTECTED_EQUITY_TABS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  'Actions PEA': ['pea_principal'],
+  Actions_CTO_PEA_PME: ['cto', 'pea_pme'],
+  PEA_France: ['pea_france'],
+  PEA_Cassio: ['pea_cassio'],
+  PEA_Orphee: ['pea_orphee'],
+  Revolut_action_data: ['revolut'],
+};
+
+function assertNoCorruptedZeroQtyEquityExport(tabName: string, ledger: LedgerData): void {
+  const accountIds = PROTECTED_EQUITY_TABS[tabName];
+  if (!accountIds) return;
+  const buyLikeTxs = ledger.transactions.filter(
+    (t) =>
+      accountIds.includes(t.accountId) &&
+      t.universe === 'BOURSE' &&
+      (t.opType === 'ACHAT' || t.opType === 'SOLDE_INITIAL')
+  );
+  if (buyLikeTxs.length === 0) return;
+  const hasAnyPositiveQty = buyLikeTxs.some((t) => Number(t.qty ?? 0) > 0);
+  if (!hasAnyPositiveQty) {
+    throw new Error(
+      `Écriture sur « ${tabName} » bloquée par sécurité : ${buyLikeTxs.length} opération(s) d'achat sans aucune quantité > 0 dans le Ledger local.`
+    );
+  }
+}
+
 async function syncSingleTabToMaster(
   tabName: string,
   ledger: LedgerData,
@@ -857,6 +884,7 @@ async function syncSingleTabToMaster(
 ): Promise<void> {
   const assertFn = deps?.assertTarget ?? assertFinDashMasterTarget;
   assertFn();
+  assertNoCorruptedZeroQtyEquityExport(tabName, ledger);
 
   const payload = buildSheetTabExportPayload(tabName, ledger, marketData);
 
