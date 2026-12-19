@@ -290,6 +290,35 @@ describe('Jalon 2 — Persistance atomique & verrou concurrent server/ledgerStor
     assert.equal(repaid.remainingCapital, 0);
     assert.equal(repaid.realizedInterest, 200);
 
+    // Réouverture manuelle + prorogation d'échéance + saisie manuelle des intérêts payés
+    const reopened = await updateCrowdfundingProject(
+      proj.id,
+      {
+        status: 'ACTIVE',
+        endDate: '2027-09-30',
+        realizedInterest: 315.5,
+        expectedInterest: 450,
+        annualRate: 11,
+      },
+      ledgerPath
+    );
+    assert.equal(reopened.status, 'ACTIVE');
+    assert.equal(reopened.remainingCapital, 2000);
+    assert.equal(reopened.endDate, '2027-09-30');
+    assert.equal(reopened.realizedInterest, 315.5);
+    assert.equal(reopened.expectedInterest, 450);
+    assert.equal(reopened.annualRate, 11);
+
+    // Clôture manuelle explicite (décidée par l'utilisateur)
+    const closedManually = await updateCrowdfundingProject(
+      proj.id,
+      { status: 'REPAID', realizedInterest: 450 },
+      ledgerPath
+    );
+    assert.equal(closedManually.status, 'REPAID');
+    assert.equal(closedManually.remainingCapital, 0);
+    assert.equal(closedManually.realizedInterest, 450);
+
     const bal = await upsertOffMarketBalance(livret.id, 22950, '2026-12-18', ledgerPath);
     assert.equal(bal.balanceEur, 22950);
 

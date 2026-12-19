@@ -809,8 +809,11 @@ export async function updateCrowdfundingProject(
     name?: string;
     platform?: string;
     endDate?: string;
+    annualRate?: number;
+    expectedInterest?: number;
     remainingCapital?: number;
     realizedInterest?: number;
+    status?: 'ACTIVE' | 'REPAID';
   },
   filePathOverride?: string
 ): Promise<CrowdfundingProject> {
@@ -831,19 +834,33 @@ export async function updateCrowdfundingProject(
       );
     }
 
+    let nextRemaining =
+      patch.remainingCapital !== undefined
+        ? round2(Math.max(0, patch.remainingCapital))
+        : round2(Math.max(0, existing.remainingCapital - capRep));
+
+    if (patch.status === 'REPAID') {
+      nextRemaining = 0;
+    } else if (patch.status === 'ACTIVE' && nextRemaining <= 0) {
+      nextRemaining = round2(existing.initialAmount);
+    }
+
     const updated = normalizeCrowdfundingProject({
       ...existing,
       name: patch.name?.trim() || existing.name,
       platform: patch.platform?.trim() || existing.platform,
       endDate: patch.endDate ?? existing.endDate,
+      annualRate:
+        patch.annualRate !== undefined ? round2(Math.max(0, patch.annualRate)) : existing.annualRate,
+      expectedInterest:
+        patch.expectedInterest !== undefined
+          ? round2(Math.max(0, patch.expectedInterest))
+          : existing.expectedInterest,
       realizedInterest:
         patch.realizedInterest !== undefined
-          ? patch.realizedInterest
-          : existing.realizedInterest + intRec,
-      remainingCapital:
-        patch.remainingCapital !== undefined
-          ? patch.remainingCapital
-          : existing.remainingCapital - capRep,
+          ? round2(Math.max(0, patch.realizedInterest))
+          : round2(existing.realizedInterest + intRec),
+      remainingCapital: nextRemaining,
     });
 
     const nextProjects = [...current.crowdfundingProjects];

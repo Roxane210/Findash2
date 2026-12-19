@@ -131,6 +131,18 @@ export function parseFlexibleDateToIso(raw: unknown): string | null {
   const text = String(raw ?? '').trim();
   if (!text) return null;
 
+  // Numéro de série Google Sheets / Excel renvoyé sous forme de chaîne (ex. "46070", "43872")
+  if (/^\d{5}(?:[.,]\d+)?$/.test(text)) {
+    const serial = Number(text.replace(',', '.'));
+    if (Number.isFinite(serial) && serial > 20000 && serial < 80000) {
+      const utcMs = Date.UTC(1899, 11, 30) + Math.floor(serial) * 86_400_000;
+      const d = new Date(utcMs);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toISOString().slice(0, 10);
+      }
+    }
+  }
+
   // YYYY-MM-DD (avec éventuelle heure)
   const isoMatch = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (isoMatch) {
@@ -868,27 +880,44 @@ export function importSheetsToLedger(params: {
       parseFlexibleDateToIso(pickField(row, ['Date début', 'Date de début'])) ??
       nowIso.slice(0, 10);
     const endDate =
-      parseFlexibleDateToIso(pickField(row, ['Date fin', 'Échéance', 'Date échéance'])) ??
-      nowIso.slice(0, 10);
-    let rateRaw = parseNumberFlexible(pickField(row, ['Taux décimal', 'Taux', 'Rendement']));
+      parseFlexibleDateToIso(
+        pickField(row, ['Date fin', 'Date de fin', 'DAte de fin', 'Échéance', 'Date échéance'])
+      ) ?? nowIso.slice(0, 10);
+    let rateRaw = parseNumberFlexible(
+      pickField(row, ['Taux décimal', 'Pourcentage annuel', 'Taux annuel', 'Taux', 'Rendement'])
+    );
     if (rateRaw > 0 && rateRaw < 1) {
       rateRaw = round2(rateRaw * 100);
     }
     const realizedInterest = Math.max(
       0,
-      parseNumberFlexible(pickField(row, ['Intérêts réalisés', 'Intérêts perçus']))
+      parseNumberFlexible(
+        pickField(row, [
+          'Intérêts réalisés',
+          'Intérets réalisés',
+          'Intérêts perçus',
+          'Plus value réalisé',
+          'Gains réels',
+        ])
+      )
     );
     const expectedInterest = Math.max(
       0,
       parseNumberFlexible(
-        pickField(row, ['Intérêts prévus', 'Intérêts attendus']),
+        pickField(row, [
+          'Intérêts prévus',
+          'Intérêt prévus',
+          'Intérêts attendus',
+          'PLUS VALUE Prévu',
+          'Gains estimés',
+        ]),
         round2((initialAmount * rateRaw) / 100)
       )
     );
     const remainingCapital = Math.max(
       0,
       parseNumberFlexible(
-        pickField(row, ['Encours restant', 'Valeur encore investie']),
+        pickField(row, ['Encours restant', 'Valeur encore investie', 'Encours', 'En cours']),
         initialAmount
       )
     );

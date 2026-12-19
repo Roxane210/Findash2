@@ -1,8 +1,9 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useId } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { apiFetch, fetchSheetData, parseNumericString, parseFinancialDate } from '../services/googleSheets';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { NativeDialog } from '../components/ui/NativeDialog';
 import { usePrivacy, formatEURGlobal } from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { computeNetFiscalMetrics } from '../services/financeAnalytics';
@@ -38,6 +39,10 @@ import {
   ArrowUpRight,
   RefreshCw,
   Plus,
+  Edit3,
+  CalendarDays,
+  X,
+  RotateCcw,
 } from 'lucide-react';
 
 interface CrowdfundingLedgerSummaryPayload {
@@ -94,6 +99,49 @@ function formatEUR(val: number, options?: { showSign?: boolean; compact?: boolea
   return formatEURGlobal(val, options);
 }
 
+function toIsoDateString(rawDate: string, parsed: Date | null): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())) {
+    return rawDate.trim();
+  }
+  if (parsed && !Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addMonthsToIso(isoDate: string, months: number): string {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const base = m
+    ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+    : new Date();
+  const targetDay = base.getUTCDate();
+  base.setUTCDate(1);
+  base.setUTCMonth(base.getUTCMonth() + months);
+  const lastDayOfMonth = new Date(
+    Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  base.setUTCDate(Math.min(targetDay, lastDayOfMonth));
+  return base.toISOString().slice(0, 10);
+}
+
+function formatFrenchDisplayDate(isoOrRaw: string, parsed: Date | null): string {
+  if (parsed && !Number.isNaN(parsed.getTime())) {
+    const d = String(parsed.getDate()).padStart(2, '0');
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const y = parsed.getFullYear();
+    return `${d}/${m}/${y}`;
+  }
+  return isoOrRaw || '—';
+}
+
+const MONTH_LABEL_FORMATTER = new Intl.DateTimeFormat('fr-FR', {
+  month: 'long',
+  year: 'numeric',
+});
+
 const ACCOUNT_COLORS: Record<string, string> = {
   Crowd: '#f59e0b',
   'PEA PME': '#10b981',
@@ -115,6 +163,128 @@ export default function Crowdfunding() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<'dateFin' | 'initial' | 'rate' | 'realized'>('dateFin');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+
+  // Édition manuelle d'une position Crowdfunding (Ledger local)
+  const editDialogTitleId = useId();
+  const [editingProject, setEditingProject] = useState<CrowdfundingProject | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPlatform, setEditPlatform] = useState('');
+  const [editEndDate, setEditEndDate] = useState('');
+  const [editAnnualRate, setEditAnnualRate] = useState('');
+  const [editRealizedInterest, setEditRealizedInterest] = useState('');
+  const [editAddDividend, setEditAddDividend] = useState('');
+  const [editExpectedInterest, setEditExpectedInterest] = useState('');
+  const [editRemainingCapital, setEditRemainingCapital] = useState('');
+  const [editStatus, setEditStatus] = useState<'ACTIVE' | 'REPAID'>('ACTIVE');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  const isLocalLedger = localProjects !== null;
+
+  const openEditDialog = (project: CrowdfundingProject) => {
+    setEditingProject(project);
+    setEditName(project.nom);
+    setEditPlatform(project.compte);
+    setEditEndDate(toIsoDateString(project.dateFin, project.dateFinParsed));
+    setEditAnnualRate(String(project.pourcentageAnnuel));
+    setEditRealizedInterest(String(project.interetsRealises));
+    setEditAddDividend('');
+    setEditExpectedInterest(String(project.interetsPrevus));
+    setEditRemainingCapital(String(project.isCompleted ? 0 : project.valeurEncoreInvestie));
+    setEditStatus(project.isCompleted ? 'REPAID' : 'ACTIVE');
+    setEditError(null);
+  };
+
+  const closeEditDialog = () => {
+    if (isSavingEdit) return;
+    setEditingProject(null);
+    setEditError(null);
+  };
+
+  const handleAddDividendIncrement = () => {
+    const delta = Number(editAddDividend.replace(',', '.'));
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    const current = Number(editRealizedInterest.replace(',', '.')) || 0;
+    const next = Math.round((current + delta) * 100) / 100;
+    setEditRealizedInterest(String(next));
+    setEditAddDividend('');
+  };
+
+  const handleSaveProjectEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProject) return;
+
+    const trimmedName = editName.trim();
+    const trimmedPlatform = editPlatform.trim();
+    const trimmedEndDate = editEndDate.trim();
+    const annualRate = Number(editAnnualRate.replace(',', '.'));
+    const realizedInterest = Number(editRealizedInterest.replace(',', '.'));
+    const expectedInterest = Number(editExpectedInterest.replace(',', '.'));
+    const remainingCapital = Number(editRemainingCapital.replace(',', '.'));
+
+    if (!trimmedName) {
+      setEditError('Le nom du projet est obligatoire.');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedEndDate)) {
+      setEditError('La date prévue de remboursement doit être au format AAAA-MM-JJ.');
+      return;
+    }
+    if (!Number.isFinite(realizedInterest) || realizedInterest < 0) {
+      setEditError('Les intérêts / dividendes payés doivent être un nombre positif ou nul.');
+      return;
+    }
+    if (!Number.isFinite(expectedInterest) || expectedInterest < 0) {
+      setEditError('Les intérêts prévus doivent être un nombre positif ou nul.');
+      return;
+    }
+    if (!Number.isFinite(annualRate) || annualRate < 0) {
+      setEditError('Le taux annuel doit être un nombre positif ou nul.');
+      return;
+    }
+    if (editStatus === 'ACTIVE' && (!Number.isFinite(remainingCapital) || remainingCapital <= 0)) {
+      setEditError('Une position ouverte (En cours) doit conserver un encours restant > 0 €.');
+      return;
+    }
+
+    setIsSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await apiFetch(`/api/ledger/crowdfunding/${encodeURIComponent(editingProject.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          platform: trimmedPlatform || editingProject.compte,
+          endDate: trimmedEndDate,
+          annualRate,
+          realizedInterest,
+          expectedInterest,
+          remainingCapital: editStatus === 'REPAID' ? 0 : remainingCapital,
+          status: editStatus,
+        }),
+      });
+      const json = (await res.json()) as { success?: boolean; error?: string };
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      setEditingProject(null);
+      setActionFeedback(
+        editStatus === 'REPAID'
+          ? `Position « ${trimmedName} » marquée fermée / remboursée (intérêts encaissés : ${formatEUR(realizedInterest)}).`
+          : `Position « ${trimmedName} » mise à jour (échéance : ${trimmedEndDate}, intérêts encaissés : ${formatEUR(realizedInterest)}).`
+      );
+      await loadData();
+      window.dispatchEvent(new CustomEvent('findash:ledger-updated'));
+    } catch (err: unknown) {
+      setEditError(
+        err instanceof Error ? err.message : 'Erreur lors de la mise à jour du projet Crowdfunding.'
+      );
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -305,6 +475,68 @@ export default function Crowdfunding() {
     () => projects.filter((p) => p.isCompleted),
     [projects]
   );
+
+  // Calendrier chronologique des clôtures / remboursements prévus (actifs uniquement)
+  const maturityCalendar = useMemo(() => {
+    const active = projects.filter((p) => !p.isCompleted);
+    const overdue = active
+      .filter((p) => p.isOverdue)
+      .sort((a, b) => (a.dateFinParsed?.getTime() || 0) - (b.dateFinParsed?.getTime() || 0));
+
+    const upcomingByMonth = new Map<
+      string,
+      {
+        monthKey: string;
+        label: string;
+        capitalEur: number;
+        expectedInterestEur: number;
+        projects: CrowdfundingProject[];
+      }
+    >();
+    const undated: CrowdfundingProject[] = [];
+
+    active
+      .filter((p) => !p.isOverdue)
+      .sort((a, b) => (a.dateFinParsed?.getTime() || 0) - (b.dateFinParsed?.getTime() || 0))
+      .forEach((p) => {
+        if (!p.dateFinParsed) {
+          undated.push(p);
+          return;
+        }
+        const y = p.dateFinParsed.getFullYear();
+        const m = String(p.dateFinParsed.getMonth() + 1).padStart(2, '0');
+        const monthKey = `${y}-${m}`;
+        const rawLabel = MONTH_LABEL_FORMATTER.format(new Date(y, p.dateFinParsed.getMonth(), 1));
+        const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+        const cap = p.valeurEncoreInvestie > 0 ? p.valeurEncoreInvestie : p.investissementInitial;
+        const existing = upcomingByMonth.get(monthKey);
+        if (existing) {
+          existing.capitalEur += cap;
+          existing.expectedInterestEur += p.interetsPrevus;
+          existing.projects.push(p);
+        } else {
+          upcomingByMonth.set(monthKey, {
+            monthKey,
+            label,
+            capitalEur: cap,
+            expectedInterestEur: p.interetsPrevus,
+            projects: [p],
+          });
+        }
+      });
+
+    return {
+      overdue,
+      overdueCapitalEur: overdue.reduce(
+        (s, p) => s + (p.valeurEncoreInvestie > 0 ? p.valeurEncoreInvestie : p.investissementInitial),
+        0
+      ),
+      months: Array.from(upcomingByMonth.values()).sort((a, b) =>
+        a.monthKey.localeCompare(b.monthKey)
+      ),
+      undated,
+    };
+  }, [projects]);
 
   // Aggregate KPI metrics
   const metrics = useMemo(() => {
@@ -551,6 +783,26 @@ export default function Crowdfunding() {
         </div>
       </div>
 
+      {/* Confirmation après mise à jour manuelle */}
+      {actionFeedback && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3 text-xs text-emerald-300"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{actionFeedback}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       {/* Overdue Radar Banner */}
       {metrics.overdueCount > 0 && (
         <div className="p-4 rounded-xl bg-red-950/25 border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -786,6 +1038,156 @@ export default function Crowdfunding() {
         </Card>
       </div>
 
+      {/* Calendrier des échéances et clôtures prévues */}
+      {(maturityCalendar.overdue.length > 0 || maturityCalendar.months.length > 0) && (
+        <Card className="bg-zinc-900/60 border-zinc-800">
+          <CardHeader className="pb-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <CardTitle className="text-base font-semibold text-white flex items-center gap-2">
+                  <CalendarDays className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                  Calendrier des échéances &amp; clôtures prévues
+                </CardTitle>
+                <CardDescription className="text-xs text-zinc-400">
+                  Dates de remboursement prévues par mois — aucune position n&apos;est clôturée automatiquement : cliquez sur Modifier pour proroger une échéance, saisir des intérêts payés ou fermer une position.
+                </CardDescription>
+              </div>
+              <div className="text-xs font-mono tabular-nums text-zinc-400 shrink-0">
+                {maturityCalendar.months.length} mois à venir
+                {maturityCalendar.overdue.length > 0 && (
+                  <span className="text-red-400 font-semibold">
+                    {' '}· {maturityCalendar.overdue.length} dépassée{maturityCalendar.overdue.length > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {maturityCalendar.overdue.length > 0 && (
+              <div className="rounded-xl border border-red-500/30 bg-red-950/20 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-red-300">
+                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0" aria-hidden="true" />
+                    <span>
+                      Échéances dépassées — en attente de prorogation ou clôture manuelle ({maturityCalendar.overdue.length})
+                    </span>
+                  </div>
+                  <span className="font-mono tabular-nums text-xs font-semibold text-red-300">
+                    {formatEUR(maturityCalendar.overdueCapitalEur)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {maturityCalendar.overdue.map((p) => (
+                    <div
+                      key={`cal-ov-${p.id}`}
+                      className="rounded-lg bg-zinc-950/70 border border-red-500/20 p-3 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-semibold text-zinc-100 truncate" title={p.nom}>
+                          {p.nom}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-1.5">
+                          <span>{p.compte}</span>
+                          <span>·</span>
+                          <span className="font-mono text-red-400 font-medium">
+                            {formatFrenchDisplayDate(p.dateFin, p.dateFinParsed)} (J+{p.daysOverdue})
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-zinc-200 pt-0.5">
+                          {formatEUR(p.valeurEncoreInvestie > 0 ? p.valeurEncoreInvestie : p.investissementInitial)}
+                          {p.interetsRealises > 0 && (
+                            <span className="text-emerald-400 ml-1.5">
+                              ({formatEUR(p.interetsRealises, { showSign: true })} enc.)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {isLocalLedger && (
+                        <button
+                          type="button"
+                          onClick={() => openEditDialog(p)}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                        >
+                          <Edit3 className="w-3 h-3" aria-hidden="true" />
+                          <span>Modifier</span>
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {maturityCalendar.months.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {maturityCalendar.months.map((bucket) => (
+                  <div
+                    key={bucket.monthKey}
+                    className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3.5 flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-zinc-800/80">
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-100">{bucket.label}</div>
+                        <div className="text-[11px] text-zinc-500">
+                          {bucket.projects.length} clôture{bucket.projects.length > 1 ? 's' : ''} prévue
+                          {bucket.projects.length > 1 ? 's' : ''}
+                        </div>
+                      </div>
+                      <div className="text-right font-mono tabular-nums">
+                        <div className="text-xs font-bold text-amber-300">
+                          {formatEUR(bucket.capitalEur)}
+                        </div>
+                        {bucket.expectedInterestEur > 0 && (
+                          <div className="text-[10px] text-emerald-400">
+                            +{formatEUR(bucket.expectedInterestEur)} int.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <ul className="space-y-2">
+                      {bucket.projects.map((p) => (
+                        <li
+                          key={`cal-m-${p.id}`}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-zinc-200 truncate" title={p.nom}>
+                              {p.nom}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 font-mono tabular-nums">
+                              {formatFrenchDisplayDate(p.dateFin, p.dateFinParsed)} · {p.compte} ·{' '}
+                              <span className="text-zinc-300">
+                                {formatEUR(
+                                  p.valeurEncoreInvestie > 0
+                                    ? p.valeurEncoreInvestie
+                                    : p.investissementInitial
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                          {isLocalLedger && (
+                            <button
+                              type="button"
+                              onClick={() => openEditDialog(p)}
+                              title={`Modifier ${p.nom}`}
+                              aria-label={`Modifier ${p.nom}`}
+                              className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-amber-300 shrink-0 cursor-pointer transition-colors"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* Projects Table & Filters */}
       <Card className="bg-zinc-900/60 border-zinc-800">
         <CardHeader className="pb-4">
@@ -897,6 +1299,9 @@ export default function Crowdfunding() {
                   </th>
                   <th className="py-3 px-3 font-medium text-right">Intérêts Prévus</th>
                   <th className="py-3 px-4 font-medium text-center">Statut</th>
+                  {isLocalLedger && (
+                    <th className="py-3 px-4 font-medium text-right">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/60">
@@ -918,9 +1323,11 @@ export default function Crowdfunding() {
                         {p.pourcentageAnnuel > 0 ? `${p.pourcentageAnnuel.toFixed(2)}%` : '-'}
                       </span>
                     </td>
-                    <td className="py-3 px-3 font-mono tabular-nums text-zinc-400">{p.dateDebut || '-'}</td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-zinc-400">
+                      {formatFrenchDisplayDate(p.dateDebut, p.dateDebutParsed)}
+                    </td>
                     <td className={`py-3 px-3 font-mono tabular-nums font-medium ${p.isOverdue ? 'text-red-400' : 'text-zinc-300'}`}>
-                      {p.dateFin || '-'}
+                      {formatFrenchDisplayDate(p.dateFin, p.dateFinParsed)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono tabular-nums">
                       {p.interetsRealises > 0 ? (
@@ -953,6 +1360,22 @@ export default function Crowdfunding() {
                         </span>
                       )}
                     </td>
+                    {isLocalLedger && (
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditDialog(p)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                            p.isOverdue
+                              ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-300'
+                              : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200'
+                          }`}
+                        >
+                          <Edit3 className="w-3 h-3" aria-hidden="true" />
+                          <span>Modifier</span>
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -984,6 +1407,9 @@ export default function Crowdfunding() {
                     <th className="py-2.5 px-3 font-medium text-right">Intérêts réalisés</th>
                     <th className="py-2.5 px-3 font-medium text-right">Encours restant</th>
                     <th className="py-2.5 px-4 font-medium text-center">Statut</th>
+                    {isLocalLedger && (
+                      <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-800/60">
@@ -995,7 +1421,7 @@ export default function Crowdfunding() {
                         {formatEUR(p.investissementInitial)}
                       </td>
                       <td className="py-2.5 px-3 font-mono tabular-nums text-zinc-400">
-                        {p.dateFin || '—'}
+                        {formatFrenchDisplayDate(p.dateFin, p.dateFinParsed)}
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-400">
                         {formatEUR(p.interetsRealises, { showSign: true })}
@@ -1009,6 +1435,18 @@ export default function Crowdfunding() {
                           Remboursé (REPAID)
                         </span>
                       </td>
+                      {isLocalLedger && (
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openEditDialog(p)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 hover:text-white text-[11px] font-medium cursor-pointer transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                            <span>Modifier / Rouvrir</span>
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1017,6 +1455,258 @@ export default function Crowdfunding() {
           </CardContent>
         </Card>
       )}
+
+      {/* Modale native d'édition manuelle d'une position Crowdfunding */}
+      <NativeDialog
+        isOpen={Boolean(editingProject)}
+        onClose={closeEditDialog}
+        ariaLabelledBy={editDialogTitleId}
+        lightDismiss={false}
+        className="w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-700 text-zinc-100 p-0 shadow-2xl"
+      >
+        {editingProject && (
+          <form onSubmit={handleSaveProjectEdit} className="p-5 sm:p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h1 id={editDialogTitleId} className="text-lg font-semibold text-white">
+                  Modifier la position Crowdfunding
+                </h1>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Modifiez la date de remboursement prévue, saisissez vos intérêts / dividendes payés et décidez manuellement si la position reste ouverte ou fermée.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeEditDialog}
+                aria-label="Fermer la fenêtre d'édition"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {editError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-center gap-2"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" aria-hidden="true" />
+                <span>{editError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                  Nom de l&apos;opération
+                </label>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                  Plateforme / Compte
+                </label>
+                <input
+                  type="text"
+                  value={editPlatform}
+                  onChange={(e) => setEditPlatform(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                  Taux annuel (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={editAnnualRate}
+                  onChange={(e) => setEditAnnualRate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                />
+              </div>
+
+              <div className="sm:col-span-2 space-y-2">
+                <label className="block text-[11px] font-medium text-zinc-300">
+                  Nouvelle date prévue de remboursement (échéance)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    autoFocus
+                    value={editEndDate}
+                    onChange={(e) => setEditEndDate(e.target.value)}
+                    required
+                    className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEditEndDate(addMonthsToIso(editEndDate, 3))}
+                    className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                  >
+                    +3 mois
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditEndDate(addMonthsToIso(editEndDate, 6))}
+                    className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                  >
+                    +6 mois
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditEndDate(addMonthsToIso(editEndDate, 12))}
+                    className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer"
+                  >
+                    +12 mois
+                  </button>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 rounded-xl bg-zinc-950/70 border border-zinc-800 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-emerald-300 mb-1">
+                      Intérêts / dividendes déjà payés (€)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={editRealizedInterest}
+                      onChange={(e) => setEditRealizedInterest(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono tabular-nums text-emerald-300 focus:outline-none focus:border-emerald-500/60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                      Ajouter un nouveau versement reçu (€)
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="ex. 125.50"
+                        value={editAddDividend}
+                        onChange={(e) => setEditAddDividend(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-emerald-500/60"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddDividendIncrement}
+                        className="px-3 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold shrink-0 cursor-pointer"
+                      >
+                        + Ajouter
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                      Intérêts prévus (€)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={editExpectedInterest}
+                      onChange={(e) => setEditExpectedInterest(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-amber-500/60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-zinc-400 mb-1">
+                      Capital encore investi (€)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      disabled={editStatus === 'REPAID'}
+                      value={editStatus === 'REPAID' ? '0' : editRemainingCapital}
+                      onChange={(e) => setEditRemainingCapital(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono tabular-nums text-zinc-100 disabled:opacity-50 focus:outline-none focus:border-amber-500/60"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 space-y-2">
+                <span className="block text-[11px] font-medium text-zinc-300">
+                  Statut de la position (décision manuelle)
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditStatus('ACTIVE');
+                      if (Number(editRemainingCapital) <= 0) {
+                        setEditRemainingCapital(String(editingProject.investissementInitial));
+                      }
+                    }}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      editStatus === 'ACTIVE'
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>En cours (Ouverte)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditStatus('REPAID')}
+                    className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      editStatus === 'REPAID'
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Fermée / Remboursée</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  {editStatus === 'REPAID'
+                    ? 'La position sera marquée fermée (encours restant = 0,00 €) tout en conservant vos intérêts encaissés.'
+                    : 'La position reste ouverte dans votre encours actif même si sa date d’échéance est dépassée.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
+              <button
+                type="button"
+                onClick={closeEditDialog}
+                disabled={isSavingEdit}
+                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingEdit}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-zinc-950 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                {isSavingEdit && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                <span>Enregistrer</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </NativeDialog>
     </div>
   );
 }

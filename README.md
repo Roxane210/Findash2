@@ -1,9 +1,11 @@
-# FinDash (Appli-Patrimoine) — v4.5.2
+# FinDash (Appli-Patrimoine) — v4.5.3
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### 🐛 Correctifs v4.5.1–v4.5.2 — Valorisation live, garde-fou anti-écrasement & réimport `FinDash_Master`
+### ✨ Évolutions & Correctifs v4.5.1–v4.5.3 — Import complet `FinDash_Master`, Cotations live & Pilotage manuel Crowdfunding
 
+- **Import `Actions_CTO_PEA_PME` & `Crowdfunding` (`server/migrationService.ts`)** : prise en charge des dates en numéro de série texte Google Sheets (ex. `"46070"`, `"43872"`) débloquant **CTO** et **PEA-PME**, ainsi que des en-têtes historiques `Crowdfunding` (`DAte de fin`, `Pourcentage annuel`, `Intérêt prévus`).
+- **Pilotage manuel Crowdfunding & Calendrier des échéances (`src/pages/Crowdfunding.tsx`, `server/ledgerStore.ts`, `server/apiRouter.ts`)** : édition directe de chaque position (y compris en retard ou clôturée) pour proroger la date prévue de remboursement (`+3/+6/+12 mois`), saisir les intérêts/dividendes payés, décider manuellement de fermer ou rouvrir une position, et visualiser un calendrier mensuel des clôtures prévues.
 - **Garde-fou anti-écrasement (`server/sheetsBackupAdapter.ts`)** : refuse toute réplication d'un onglet boursier si les opérations d'achat du Ledger local ont toutes une quantité nulle (`0`), et affiche le bilan réel (nombre d'opérations et valorisation totale) après réimport dans `SettingsV450Panels.tsx`.
 
 - **Import complet des en-têtes historiques `FinDash_Master` (`server/migrationService.ts`)** : reconnaissance des en-têtes historiques (`Nbre`, `Transacted Units`, `Cost per Unit`, `Cout Achat`, `Total cost of Transaction`, `Ticker_Yahoo`, `Date de la transaction`, `Action`, `Type transaction` / `Quantity` / `Price per share` / `STOCK SPLIT` additif Revolut, `Nom` / `Nombre` / `Cout_Achat` Crypto) en plus des en-têtes v4.5, avec normalisation canonique des tickers.
@@ -108,7 +110,7 @@ Ce dépôt applique la gouvernance documentaire **Elephant-Goldfish Model (EGM)*
 | [`scripts/README.md`](./scripts/README.md) | Outils d'automatisation et générateur PDF vectoriel A4 (`generateAuditPdf.ts`). |
 
 Documentation complémentaire :
-- [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md) — Guide d'utilisation FinDash v4.5.1 (Portail de Saisie Unifié, poches de cash manuelles, gestion dynamique des comptes, bascule réconciliée, réimport de secours et diagnostic Sheets).
+- [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md) — Guide d'utilisation FinDash v4.5.3 (Portail de Saisie Unifié, poches de cash manuelles, pilotage manuel Crowdfunding & calendrier d'échéances, gestion dynamique des comptes, bascule réconciliée et diagnostic Sheets).
 - [`DESIGN.md`](./DESIGN.md) — Charte graphique et tokens **Google Stitch** (`stitch.withgoogle.com`), principes *Zoom-Out-Zoom-In*, anatomie des composants et templates de prompts.
 - [`GUIDE_UTILISATION.md`](./GUIDE_UTILISATION.md) — Historique d'administration de déploiement NAS / Portainer et `FinDash_Master`.
 - [`AGENTS.md`](./AGENTS.md) — Règles d'orchestration multi-modèles et standards Web (`modern-web-guidance` & `web-baseline`).

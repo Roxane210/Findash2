@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.5.1
+# Guide d'utilisation FinDash v4.5.3
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.5.1** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.5.3** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto, pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
 
 ---
 
@@ -40,7 +40,9 @@ Accessible directement depuis le bouton **« Portail de Saisie »** du volet lat
    - Si la date saisie précède le dernier arrêté mensuel figé, une note informative rappelle que le Ledger actuel est mis à jour sans réécrire les arrêtés passés.
 2. **Cryptomonnaies** : saisie `BUY_DCA`, `SELL_CMP` (contrôle anti-solde négatif) ou `SET_BALANCE`, avec calcul du CMP en `€`.
 3. **Hors-Bourse & Assurance Vie** : mise à jour du dernier solde connu en `€` et de sa date pour les comptes Épargne, Assurance Vie et Autres.
-4. **Crowdfunding Immobilier** : ajout de projets et suivi des remboursements (`Intérêts encaissés` + `Capital remboursé`). Dès que l'encours restant atteint `0 €`, le projet passe automatiquement au statut **`REPAID`**.
+4. **Crowdfunding Immobilier (`/crowdfunding` & `/portal`)** :
+   - Sur la page **Crowdfunding**, un **Calendrier des échéances & clôtures prévues** regroupe les opérations en dépassement d'échéance puis les clôtures prévues mois par mois (capital et intérêts attendus).
+   - Cliquez sur **Modifier** sur n'importe quelle position (en cours, en retard ou déjà clôturée) pour **proroger la nouvelle date prévue de remboursement** (`+3 mois`, `+6 mois`, `+12 mois` ou date libre), **saisir les intérêts / dividendes payés** (en direct ou par ajout d'un versement) et **décider vous-même** de laisser la position **En cours** ou de la marquer **Fermée / Remboursée (`REPAID`)**. Aucune position n'est jamais fermée automatiquement à sa date d'échéance.
 
 ---
 

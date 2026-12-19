@@ -1,4 +1,4 @@
-# Multi-stage Dockerfile pour FinDash v4.5.2 (Full-stack Node.js 24 LTS + Express + React)
+# Multi-stage Dockerfile pour FinDash v4.5.3 (Full-stack Node.js 24 LTS + Express + React)
 FROM node:24-alpine AS builder
 
 WORKDIR /app
@@ -11,7 +11,7 @@ FROM node:24-alpine AS runner
 WORKDIR /app
 
 LABEL org.opencontainers.image.title="FinDash" \
-      org.opencontainers.image.version="4.5.2"
+      org.opencontainers.image.version="4.5.3"
 
 ENV NODE_ENV=production
 ENV PORT=3000

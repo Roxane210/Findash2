@@ -525,23 +525,25 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
       ],
       Actions_CTO_PEA_PME: [
         {
-          Date: '01/02/2025',
+          // Numéro de série Google Sheets renvoyé en chaîne (43872 -> 2020-02-11)
+          Date: '43872',
           Compte: 'Ordinaire',
-          Type: 'ACHAT',
+          Type: 'Buy',
           Ticker: 'AMS:ASML',
-          Nom: 'ASML Holding',
-          Nbre: '2',
-          Prix: '650',
+          'Nom ': 'ASML Holding',
+          'Transacted Units': '2',
+          'Cost per Unit': '650',
           'Total cost of Transaction': '1300',
         },
         {
-          Date: '01/02/2025',
-          Compte: 'PEA-PME',
-          Type: 'ACHAT',
+          // Numéro de série Google Sheets renvoyé en chaîne (46070 -> 2026-02-17)
+          Date: '46070',
+          Compte: 'PEA_PME',
+          Type: 'Buy',
           Ticker: 'EPA:ES',
-          Nom: 'Esso',
-          Nbre: '20',
-          Prix: '40',
+          'Nom ': 'Esso',
+          'Transacted Units': '20',
+          'Cost per Unit': '40',
           'Total cost of Transaction': '800',
         },
       ],
@@ -601,7 +603,19 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
         { Nom: 'ETH', Nombre: '2', Cout_Achat: '4000' },
         { Nom: 'SOL', Nombre: '10', Cout_Achat: '1000' },
       ],
-      Crowdfunding: [],
+      Crowdfunding: [
+        {
+          'Nom opération crowdfunding immobilier': 'Caprice Blanc',
+          Compte: 'Crowd',
+          'Investissement initial': '2 000,00 €',
+          'Date de début': '25/06/2022',
+          'Pourcentage annuel': '8,5%',
+          'DAte de fin': '31/03/2027',
+          'Intérets réalisés': '91,94',
+          'Intérêt prévus': '€129,95',
+          'Valeur encore investie': '2 000,00 €',
+        },
+      ],
       Patrimoine: [],
       Historique: [],
       Historique_Tableau: [],
@@ -755,5 +769,21 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
     // PEA Enfants : Cassio 6*550 + 100 = 3400 €, Orphée 4*550 + 50 = 2250 €
     assert.equal(summary.accountsById['pea_cassio'].totalValueEur, 3400);
     assert.equal(summary.accountsById['pea_orphee'].totalValueEur, 2250);
+
+    // Dates série texte Actions_CTO_PEA_PME converties en ISO
+    const ctoTx = ledger.transactions.find((t) => t.accountId === 'cto' && t.universe === 'BOURSE');
+    const pmeTx = ledger.transactions.find(
+      (t) => t.accountId === 'pea_pme' && t.universe === 'BOURSE'
+    );
+    assert.equal(ctoTx?.date, '2020-02-11');
+    assert.equal(pmeTx?.date, '2026-02-17');
+
+    // Crowdfunding : en-têtes réels (DAte de fin, Pourcentage annuel, Intérêt prévus)
+    assert.equal(ledger.crowdfundingProjects.length, 1);
+    assert.equal(ledger.crowdfundingProjects[0].endDate, '2027-03-31');
+    assert.equal(ledger.crowdfundingProjects[0].annualRate, 8.5);
+    assert.equal(ledger.crowdfundingProjects[0].realizedInterest, 91.94);
+    assert.equal(ledger.crowdfundingProjects[0].expectedInterest, 129.95);
+    assert.equal(ledger.crowdfundingProjects[0].status, 'ACTIVE');
   });
 });

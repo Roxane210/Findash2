@@ -6,6 +6,23 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.3] - 2026-12-19
+
+### 🐛 Corrigé — Import `CTO` / `PEA-PME` & en-têtes `Crowdfunding`
+
+- **Dates au format numéro de série texte dans `Actions_CTO_PEA_PME` (`server/migrationService.ts`)** : `parseFlexibleDateToIso()` convertit désormais les numéros de série Google Sheets renvoyés en chaîne (ex. `"46070"`, `"43872"`) en date ISO (`YYYY-MM-DD`), débloquant l'import complet de **CTO** et **PEA-PME**.
+- **En-têtes historiques `Crowdfunding` (`server/migrationService.ts`)** : reconnaissance complète de `DAte de fin` / `Date de fin`, `Pourcentage annuel`, `Intérets réalisés` et `Intérêt prévus`.
+
+### ✨ Ajouté — Pilotage manuel des positions Crowdfunding & Calendrier des échéances
+
+- **Édition manuelle complète sur `/crowdfunding` (`src/pages/Crowdfunding.tsx`, `server/ledgerStore.ts`, `server/apiRouter.ts`)** :
+  - Bouton **Modifier** sur chaque position active, en retard ou remboursée ouvrant une modale `<dialog>` native (`NativeDialog`).
+  - Prorogation de la **date prévue de remboursement** (`<input type="date">` + raccourcis `+3 mois`, `+6 mois`, `+12 mois`), saisie directe des **intérêts / dividendes payés** (avec aide *« + Ajouter un versement reçu »*), ajustement du taux, des intérêts prévus et du capital restant.
+  - **Décision manuelle de clôture** : sélecteur explicite **En cours (Ouverte)** / **Fermée / Remboursée (`REPAID`)** permettant de fermer ou rouvrir une position à la demande sans clôture automatique à l'échéance.
+- **Calendrier des échéances & clôtures prévues (`src/pages/Crowdfunding.tsx`)** : bloc dédié regroupant en priorité les échéances dépassées puis les clôtures prévues mois par mois (capital attendu, intérêts prévus et accès direct à l'édition de chaque opération).
+
+---
+
 ## [4.5.2] - 2026-12-19
 
 ### 🛡️ Sécurité & Correctifs — Protection anti-écrasement Sheets, Dividendes & Réimport
