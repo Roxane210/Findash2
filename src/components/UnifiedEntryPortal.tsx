@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -782,19 +782,23 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
     setFeedbackMessage(null);
   };
 
+  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
   const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    let nextIdx: number | null = null;
     if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      setActiveTab(PORTAL_TABS[(idx + 1) % PORTAL_TABS.length].id);
+      nextIdx = (idx + 1) % PORTAL_TABS.length;
     } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      setActiveTab(PORTAL_TABS[(idx - 1 + PORTAL_TABS.length) % PORTAL_TABS.length].id);
+      nextIdx = (idx - 1 + PORTAL_TABS.length) % PORTAL_TABS.length;
     } else if (e.key === 'Home') {
-      e.preventDefault();
-      setActiveTab(PORTAL_TABS[0].id);
+      nextIdx = 0;
     } else if (e.key === 'End') {
+      nextIdx = PORTAL_TABS.length - 1;
+    }
+    if (nextIdx !== null) {
       e.preventDefault();
-      setActiveTab(PORTAL_TABS[PORTAL_TABS.length - 1].id);
+      setActiveTab(PORTAL_TABS[nextIdx].id);
+      tabButtonRefs.current[nextIdx]?.focus();
     }
   };
 
@@ -942,6 +946,9 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
           return (
             <button
               key={tab.id}
+              ref={(el) => {
+                tabButtonRefs.current[idx] = el;
+              }}
               type="button"
               role="tab"
               aria-selected={active}
@@ -951,7 +958,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                 setFeedbackMessage(null);
               }}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              className={`flex-1 min-w-[140px] px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+              className={`flex-1 min-w-[140px] px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
                 active
                   ? 'bg-emerald-500 text-zinc-950 font-semibold shadow-xs'
                   : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60'
@@ -1331,7 +1338,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                       <span className="text-zinc-400">Quantité détenue</span>
                       <span className="font-mono tabular-nums text-zinc-100 inline-flex items-center gap-1.5">
                         <span>{bourseSimulation.currentQty.toLocaleString('fr-FR')}</span>
-                        <ArrowRight className="w-3 h-3 text-zinc-500" aria-hidden="true" />
+                        <ArrowRight className="w-3 h-3 text-zinc-400" aria-hidden="true" />
                         <strong className="text-emerald-400">
                           {bourseSimulation.nextQty.toLocaleString('fr-FR')}
                         </strong>
@@ -1349,7 +1356,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                             isPrivate
                           )}
                         </span>
-                        <ArrowRight className="w-3 h-3 text-zinc-500" aria-hidden="true" />
+                        <ArrowRight className="w-3 h-3 text-zinc-400" aria-hidden="true" />
                         <strong className="text-emerald-400">
                           {fmtMoney(
                             bourseSimulation.nextPru,
@@ -1625,7 +1632,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                     <span className="text-zinc-400">Quantité {cryptoSimulation.sym}</span>
                     <span className="font-mono tabular-nums text-zinc-100 inline-flex items-center gap-1.5">
                       <span>{cryptoSimulation.currentQty}</span>
-                      <ArrowRight className="w-3 h-3 text-zinc-500" aria-hidden="true" />
+                      <ArrowRight className="w-3 h-3 text-zinc-400" aria-hidden="true" />
                       <strong className="text-emerald-400">{cryptoSimulation.nextQty}</strong>
                     </span>
                   </div>
@@ -1633,7 +1640,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                     <span className="text-zinc-400">Coût d&apos;achat EUR</span>
                     <span className="font-mono tabular-nums text-zinc-100 inline-flex items-center gap-1.5">
                       <span>{formatEURGlobal(cryptoSimulation.currentCostEur)}</span>
-                      <ArrowRight className="w-3 h-3 text-zinc-500" aria-hidden="true" />
+                      <ArrowRight className="w-3 h-3 text-zinc-400" aria-hidden="true" />
                       <strong className="text-emerald-400">
                         {formatEURGlobal(cryptoSimulation.nextCostEur)}
                       </strong>
@@ -1980,7 +1987,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
                     >
                       <div className="min-w-0">
                         <div className="font-medium text-zinc-300 truncate">{p.name}</div>
-                        <div className="text-[11px] font-mono text-zinc-500">
+                        <div className="text-[11px] font-mono text-zinc-400">
                           Remboursé · Intérêts {formatEURGlobal(p.realizedInterest)}
                         </div>
                       </div>

@@ -25,6 +25,10 @@ export function isPrivacyActive(): boolean {
   return _globalPrivacyState;
 }
 
+export function setPrivacyStateForTests(active: boolean): void {
+  _globalPrivacyState = active;
+}
+
 const numberFormatterCache = new Map<string, Intl.NumberFormat>();
 
 function getCachedNumberFormatter(
@@ -95,6 +99,31 @@ export function formatUSDGlobal(
   if (options?.showSign && val > 0) return `+${formatted}`;
   if (val < 0) return `-${formatted}`;
   return formatted;
+}
+
+/**
+ * Formate un montant dans n'importe quelle devise (EUR, USD, GBP, CHF, etc.)
+ * tout en respectant strictement le Mode Discret.
+ */
+export function formatCurrencyGlobal(
+  val: number,
+  currency: string,
+  options?: { showSign?: boolean; compact?: boolean; decimals?: number; bypassPrivacy?: boolean }
+): string {
+  const upper = String(currency || 'EUR').trim().toUpperCase();
+  if (upper === 'EUR') return formatEURGlobal(val, options);
+  if (upper === 'USD') return formatUSDGlobal(val, options);
+  if (_globalPrivacyState && !options?.bypassPrivacy) {
+    return `•••• ${upper}`;
+  }
+  if (val === null || val === undefined || isNaN(val)) return `0,00 ${upper}`;
+  const decimals = options?.decimals !== undefined ? options.decimals : 2;
+  const formatted = Math.abs(val).toLocaleString('fr-FR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  const sign = options?.showSign && val > 0 ? '+' : val < 0 ? '-' : '';
+  return `${sign}${formatted} ${upper}`;
 }
 
 const PrivacyContext = createContext<PrivacyContextType>({

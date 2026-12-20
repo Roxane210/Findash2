@@ -52,7 +52,11 @@ const GuideModal = lazy(() =>
 );
 const GeminiConfigModal = lazy(() => import('./GeminiConfigModal'));
 import { APP_VERSION } from '../config/appVersion';
-import { usePrivacy, formatEURGlobal, formatUSDGlobal } from '../context/PrivacyContext';
+import {
+  usePrivacy,
+  formatCurrencyGlobal,
+  formatEURGlobal,
+} from '../context/PrivacyContext';
 import { usePortfolioTotals } from '../context/PortfolioTotalsContext';
 import { useAppAuth } from '../context/AppAuthContext';
 import { useGoogleAuth } from '../context/GoogleAuthContext';
@@ -590,7 +594,7 @@ export default function Layout() {
               <span className="text-lg font-bold tracking-tight text-zinc-100">
                 FinDash
               </span>
-              <span className="text-[11px] font-mono tabular-nums text-zinc-500">
+              <span className="text-[11px] font-mono tabular-nums text-zinc-400">
                 v{APP_VERSION}
               </span>
             </div>
@@ -641,7 +645,7 @@ export default function Layout() {
           <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto custom-scrollbar">
               {/* Synthèse */}
               <div className="space-y-1">
-                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
                   Synthèse &amp; Saisie
                 </div>
 
@@ -786,7 +790,7 @@ export default function Layout() {
 
               {/* Enveloppes Foyer */}
               <div className="space-y-1">
-                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
                   Enveloppes Foyer
                 </div>
 
@@ -832,9 +836,7 @@ export default function Layout() {
                         </div>
                         {!isQuoted && acc.currency !== 'EUR' && val?.cashOrigin !== undefined && (
                           <div className="pl-5.5 font-mono tabular-nums text-[11px] text-amber-300/90 mt-0.5">
-                            {acc.currency === 'USD'
-                              ? formatUSDGlobal(val.cashOrigin, { decimals: 2 })
-                              : `${val.cashOrigin.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${acc.currency}`}
+                            {formatCurrencyGlobal(val.cashOrigin, acc.currency, { decimals: 2 })}
                           </div>
                         )}
                         {isQuoted && (
@@ -949,7 +951,7 @@ export default function Layout() {
 
               {/* Suivi Familial & Outils */}
               <div className="space-y-1">
-                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+                <div className="px-2 pb-0.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
                   Suivi Familial &amp; Outils
                 </div>
 

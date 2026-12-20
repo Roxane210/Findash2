@@ -6,6 +6,34 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.8.1] - 2026-12-20
+
+### 🧪 Intégration Continue, Gouvernance & Tests UI (Lot 4B)
+
+- **Pipeline CI GitHub Actions (`.github/workflows/ci.yml`)** : contrôle automatique sur chaque `push` / `pull_request` vers `main` (vérification anti-`.env`, `npm run lint`, `npm test`, `npm run build`).
+- **Gouvernance & TypeScript strict progressif (`CONSTRAINTS.md`, `tsconfig.json`)** :
+  - Formalisation des invariants métier, comptables, NAS et sécurité dans `CONSTRAINTS.md`.
+  - Activation de `alwaysStrict`, `strictBindCallApply`, `strictFunctionTypes`, `noFallthroughCasesInSwitch` et `forceConsistentCasingInFileNames` dans `tsconfig.json`.
+- **Tests UI React sur les 5 parcours clés (`tests/lot4bUiComponents.test.tsx`, `package.json`)** :
+  - Validation du rendu SSR et des interactions clés sur `OverviewAllocationDonut`, `OverviewActionCenter`, `UnifiedEntryPortal` (`SPLIT`/`REGROUPEMENT` et case USD), `AiHistoryPanel` (`formatMoney`) et `GeminiConfigModal` (alerte `DATA_ENCRYPTION_KEY`).
+
+---
+
+## [4.8.0] - 2026-12-20
+
+### ♿ Accessibilité WCAG 2.2 AA, Clavier & Mode Discret complet (Lot 4A)
+
+- **Tri clavier et formulaires accessibles (`src/pages/Crowdfunding.tsx`, `src/pages/DividendsPEA.tsx`, `src/components/UnifiedEntryPortal.tsx`)** :
+  - Remplacement des en-têtes `<th onClick>` par `<th scope="col" aria-sort=...>` contenant un `<button type="button" aria-description="Triable">` focalisable au clavier avec région `role="status"` pour les lecteurs d'écran.
+  - Association explicite `htmlFor`/`id` sur les 8 champs de la modale d'édition Crowdfunding et `aria-pressed` sur les boutons de statut manuel (`En cours` / `Fermée`).
+  - Déplacement effectif du focus clavier (`tabButtonRefs.current[nextIdx]?.focus()`) lors de la navigation au clavier (`Flèches` / `Début` / `Fin`) entre les 4 onglets du Portail de Saisie.
+- **Mode Discret multi-devises & Contrastes (`src/context/PrivacyContext.tsx`, `src/components/Layout.tsx`, `src/components/SettingsV450Panels.tsx`, `src/components/GuideModal.tsx`)** :
+  - Ajout de `formatCurrencyGlobal()` couvrant toutes les devises (`EUR`, `USD`, `GBP`, `CHF`, etc.) dans le volet latéral et masquage des écarts chiffrés dans la réconciliation Niveau 1 lorsque le Mode Discret est actif.
+  - Remplacement des libellés faiblement contrastés `text-zinc-500` par `text-zinc-400` sur les écrans et modales concernés.
+  - Mise à jour dynamique des mentions de version (`v{APP_VERSION}`) et passage en en-tête responsive mobile dans `GuideModal` et `SettingsV450Panels`.
+
+---
+
 ## [4.7.0] - 2026-12-20
 
 ### 🛡️ Sécurité avancée & Allègement Bundle Frontend (Lot 3B)

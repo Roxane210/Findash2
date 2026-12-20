@@ -35,10 +35,10 @@ interface GuideModalProps {
 export const SHEET_ID = '2PACX-1vTYsTEcfvPPz7TjOVhk6rpQq-yfgGN-FzrwzWruwrFOfdfizjlKJXBE4CMdoAf6KgEOcpqhm-RttHC1';
 
 export const GUIDE_RAW_TEXT = `================================================================================
-      FINDASH v3.0 - GUIDE D'UTILISATION, SOURCES GOOGLE SHEETS & SÉCURITÉ
+      FINDASH v${APP_VERSION} - GUIDE D'UTILISATION, SOURCES GOOGLE SHEETS & SÉCURITÉ
 ================================================================================
 
-Ce document récapitule le fonctionnement global de FinDash v3.0, les modes de
+Ce document récapitule le fonctionnement global de FinDash v${APP_VERSION}, les modes de
 connexion sécurisés (Compte de Service IAM 100 % privé en lecture/écriture vs
 OAuth Workspace vs flux CSV de secours), ainsi que l'architecture exacte des
 16 onglets du classeur Google Sheets maître.
@@ -508,18 +508,18 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
     >
       <div className="relative flex flex-col w-full h-[88vh] bg-zinc-950 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800 bg-zinc-900/60">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-zinc-800 bg-zinc-900/60">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 shrink-0">
               <FileText className="w-5 h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-white">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-white">
                   Guide d'Utilisation FinDash & Sources Google Sheets
                 </h2>
                 <span className="text-xs font-mono text-emerald-400 font-semibold">
-                  v3.0
+                  v{APP_VERSION}
                 </span>
                 {serviceAccountStatus?.isConfigured && (
                   <span className="text-xs text-cyan-300 font-medium flex items-center gap-1">
@@ -584,7 +584,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
             }`}
           >
             <BookOpen className="w-4 h-4" />
-            <span>Guide d'utilisation (v3.0)</span>
+            <span>Guide d&apos;utilisation (v{APP_VERSION})</span>
           </button>
           <button
             onClick={() => setActiveTab('table')}
@@ -650,7 +650,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
               <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-start gap-3">
                 <BookOpen className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
                 <div className="text-xs space-y-1.5 text-zinc-300 leading-relaxed">
-                  <p className="font-bold text-white text-sm">Bienvenue dans FinDash v3.0 — Pilotage « Banque Privée », Multi-Portefeuilles & Écriture 1-Clic</p>
+                  <p className="font-bold text-white text-sm">Bienvenue dans FinDash v{APP_VERSION} — Pilotage « Banque Privée », Multi-Portefeuilles & Écriture 1-Clic</p>
                   <p>
                     FinDash consolide vos <strong>16 feuilles Google Sheets</strong> via une connexion serveur <strong>100 % privée (Compte de Service IAM)</strong>, sépare rigoureusement les comptes enfants (<code className="text-amber-300 font-mono">PEA_Cassio</code> &amp; <code className="text-amber-300 font-mono">PEA_Orphee</code>) de votre patrimoine personnel et réconcilie automatiquement les liquidités du <code className="text-teal-300 font-mono">PEA_France</code> sans double comptage.
                   </p>
@@ -701,7 +701,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
 
               <div className="p-4 rounded-xl bg-zinc-900/40 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-zinc-400">
                 <span>
-                  Documentation de référence : <code className="text-emerald-400 font-mono">GUIDE_UTILISATION.md</code> &amp; <code className="text-cyan-400 font-mono">CHANGELOG.md</code> (v3.0.0)
+                  Documentation de référence : <code className="text-emerald-400 font-mono">docs/USER_GUIDE.md</code> &amp; <code className="text-cyan-400 font-mono">CHANGELOG.md</code> (v{APP_VERSION})
                 </span>
                 <button
                   type="button"
@@ -890,7 +890,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
 
                       {/* PubHTML Web URL */}
                       <div className="flex items-center justify-between text-[11px] pt-1">
-                        <span className="text-zinc-500">Vue Web Google (PubHTML)</span>
+                        <span className="text-zinc-400">Vue Web Google (PubHTML)</span>
                         <a
                           href={tab.pubhtmlUrl}
                           target="_blank"
@@ -1053,7 +1053,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({ isOpen, onClose }) => {
                     Déposez le fichier JSON téléchargé à la racine du projet sous le nom <code className="text-emerald-300 font-mono">service-account.json</code> ou renseignez la variable d'environnement dans votre fichier <code className="text-zinc-200 font-mono">.env</code> :
                   </p>
                   <div className="p-3 rounded-lg bg-zinc-950 border border-zinc-800 text-[11px] font-mono text-zinc-300 space-y-2">
-                    <div className="flex items-center justify-between text-zinc-500 pb-1 border-b border-zinc-800">
+                    <div className="flex items-center justify-between text-zinc-400 pb-1 border-b border-zinc-800">
                       <span>Exemple pour votre .env :</span>
                       <button
                         onClick={() => {

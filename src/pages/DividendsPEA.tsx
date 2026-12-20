@@ -1821,7 +1821,7 @@ export default function DividendsPEA() {
                 <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
                   <span className="text-[11px] text-zinc-400 font-medium">Moyenne mensuelle</span>
                   <div className="text-base font-bold text-white mt-0.5">
-                    {formatEUR(trailing12MSummary.monthlyAvg)} <span className="text-xs text-zinc-500 font-normal">/ mois</span>
+                    {formatEUR(trailing12MSummary.monthlyAvg)} <span className="text-xs text-zinc-400 font-normal">/ mois</span>
                   </div>
                 </div>
                 <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
@@ -1833,7 +1833,7 @@ export default function DividendsPEA() {
                 <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
                   <span className="text-[11px] text-zinc-400 font-medium">Régularité des flux</span>
                   <div className="text-sm font-bold text-zinc-200 mt-0.5">
-                    {trailing12MSummary.activeMonths}/12 mois <span className="text-xs text-zinc-500 font-normal">({trailing12MSummary.totalPayments} versements)</span>
+                    {trailing12MSummary.activeMonths}/12 mois <span className="text-xs text-zinc-400 font-normal">({trailing12MSummary.totalPayments} versements)</span>
                   </div>
                 </div>
               </div>
@@ -2092,7 +2092,7 @@ export default function DividendsPEA() {
                             ) : y.growthAmount < 0 ? (
                               <span className="text-red-400 font-medium">{formatEUR(y.growthAmount)}</span>
                             ) : (
-                              <span className="text-zinc-500">-</span>
+                              <span className="text-zinc-400">-</span>
                             )}
                           </td>
                           <td className="py-2.5 px-3 text-right font-medium text-blue-400">
@@ -2142,7 +2142,7 @@ export default function DividendsPEA() {
                     onChange={(e) => setReinvestmentGrowthRate(parseFloat(e.target.value))}
                     className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-amber-500"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-500">
+                  <div className="flex justify-between text-[10px] text-zinc-400">
                     <span>Prudent (3%)</span>
                     <span>Moyen (7%)</span>
                     <span>Optimiste (12%)</span>
@@ -2178,7 +2178,7 @@ export default function DividendsPEA() {
                   </div>
                 </div>
 
-                <p className="text-[11px] text-zinc-500 leading-relaxed">
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
                   Socle calculé sur {metrics.previousYear} ({formatEUR(metrics.previousYearAmount)}) issu des versements de dividendes réels.
                 </p>
               </CardContent>
@@ -2543,7 +2543,7 @@ export default function DividendsPEA() {
                   <tbody className="divide-y divide-zinc-800/60">
                     {consolidatedForecast.filteredItems.length === 0 ? (
                       <tr>
-                        <td colSpan={10} className="py-8 text-center text-zinc-500">
+                        <td colSpan={10} className="py-8 text-center text-zinc-400">
                           Aucune ligne trouvée pour ces critères.
                         </td>
                       </tr>
@@ -2705,7 +2705,7 @@ export default function DividendsPEA() {
                     onChange={(e) => setReinvestmentGrowthRate(parseFloat(e.target.value))}
                     className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-amber-500"
                   />
-                  <div className="flex justify-between text-[10px] text-zinc-500">
+                  <div className="flex justify-between text-[10px] text-zinc-400">
                     <span>Prudent (3%)</span>
                     <span>Moyen (7%)</span>
                     <span>Optimiste (12%)</span>
@@ -3087,7 +3087,7 @@ export default function DividendsPEA() {
               <div className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t border-zinc-800/60 text-xs">
                 <span className="text-zinc-400 font-medium">Plage de dates :</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-zinc-500">Du</span>
+                  <span className="text-zinc-400">Du</span>
                   <input
                     type="date"
                     value={dateFrom}
@@ -3096,7 +3096,7 @@ export default function DividendsPEA() {
                   />
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-zinc-500">Au</span>
+                  <span className="text-zinc-400">Au</span>
                   <input
                     type="date"
                     value={dateTo}
@@ -3126,31 +3126,64 @@ export default function DividendsPEA() {
           </CardHeader>
           <CardContent className="p-0">
             <div className="overflow-x-auto max-h-[550px] overflow-y-auto">
+              <span role="status" className="sr-only">
+                {sortOrder === 'date-asc'
+                  ? 'Journal trié par Date croissante'
+                  : sortOrder === 'date-desc'
+                    ? 'Journal trié par Date décroissante'
+                    : sortOrder === 'amount-asc'
+                      ? 'Journal trié par Dividende croissant'
+                      : 'Journal trié par Dividende décroissant'}
+              </span>
               <table className="w-full text-xs text-left">
                 <thead className="bg-zinc-950/80 sticky top-0 border-y border-zinc-800 text-zinc-400 z-10 select-none">
                   <tr>
                     <th
-                      className="py-2.5 px-4 font-medium cursor-pointer hover:text-white transition-colors"
-                      onClick={() => setSortOrder(sortOrder === 'date-desc' ? 'date-asc' : 'date-desc')}
+                      scope="col"
+                      aria-sort={
+                        sortOrder === 'date-asc'
+                          ? 'ascending'
+                          : sortOrder === 'date-desc'
+                            ? 'descending'
+                            : undefined
+                      }
+                      className="py-1.5 px-2.5 font-medium"
                     >
-                      <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-description="Triable"
+                        onClick={() => setSortOrder(sortOrder === 'date-desc' ? 'date-asc' : 'date-desc')}
+                        className="w-full min-h-[28px] px-1.5 flex items-center gap-1.5 rounded hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 transition-colors cursor-pointer"
+                      >
                         <span>Date</span>
-                        <ArrowUpDown className="w-3 h-3 text-zinc-500" />
-                      </div>
+                        <ArrowUpDown className="w-3 h-3 text-zinc-400" aria-hidden="true" />
+                      </button>
                     </th>
-                    <th className="py-2.5 px-2 font-medium">Compte</th>
-                    <th className="py-2.5 px-2 font-medium">Type</th>
-                    <th className="py-2.5 px-3 font-medium">Société</th>
-                    <th className="py-2.5 px-2 font-medium">Ticker</th>
-                    <th className="py-2.5 px-2 font-medium">Ticker Yahoo</th>
+                    <th scope="col" className="py-2.5 px-2 font-medium">Compte</th>
+                    <th scope="col" className="py-2.5 px-2 font-medium">Type</th>
+                    <th scope="col" className="py-2.5 px-3 font-medium">Société</th>
+                    <th scope="col" className="py-2.5 px-2 font-medium">Ticker</th>
+                    <th scope="col" className="py-2.5 px-2 font-medium">Ticker Yahoo</th>
                     <th
-                      className="py-2.5 px-4 font-medium text-right cursor-pointer hover:text-white transition-colors"
-                      onClick={() => setSortOrder(sortOrder === 'amount-desc' ? 'amount-asc' : 'amount-desc')}
+                      scope="col"
+                      aria-sort={
+                        sortOrder === 'amount-asc'
+                          ? 'ascending'
+                          : sortOrder === 'amount-desc'
+                            ? 'descending'
+                            : undefined
+                      }
+                      className="py-1.5 px-2.5 font-medium text-right"
                     >
-                      <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        aria-description="Triable"
+                        onClick={() => setSortOrder(sortOrder === 'amount-desc' ? 'amount-asc' : 'amount-desc')}
+                        className="w-full min-h-[28px] px-1.5 flex items-center justify-end gap-1.5 rounded hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 transition-colors cursor-pointer"
+                      >
                         <span>Dividende Reçu (€)</span>
-                        <ArrowUpDown className="w-3 h-3 text-zinc-500" />
-                      </div>
+                        <ArrowUpDown className="w-3 h-3 text-zinc-400" aria-hidden="true" />
+                      </button>
                     </th>
                   </tr>
                 </thead>
@@ -3178,7 +3211,7 @@ export default function DividendsPEA() {
                       </td>
                       <td className="py-2.5 px-3 font-semibold text-white">{tx.name}</td>
                       <td className="py-2.5 px-2 text-zinc-400 font-mono">{tx.ticker || '—'}</td>
-                      <td className="py-2.5 px-2 text-zinc-500 font-mono">{tx.tickerYahoo || '—'}</td>
+                      <td className="py-2.5 px-2 text-zinc-400 font-mono">{tx.tickerYahoo || '—'}</td>
                       <td className="py-2.5 px-4 text-right font-bold text-emerald-400 font-mono text-sm">
                         +{formatEUR(tx.amount)}
                       </td>
@@ -3189,7 +3222,7 @@ export default function DividendsPEA() {
             </div>
 
             {filteredTransactions.length === 0 && (
-              <div className="p-8 text-center text-zinc-500 text-sm">
+              <div className="p-8 text-center text-zinc-400 text-sm">
                 Aucun dividende ne correspond aux critères de recherche
               </div>
             )}

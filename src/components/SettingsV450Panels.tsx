@@ -20,7 +20,8 @@ import {
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { NativeDialog } from './ui/NativeDialog';
-import { formatEURGlobal } from '../context/PrivacyContext';
+import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+import { APP_VERSION } from '../config/appVersion';
 import { apiFetch } from '../services/appAuth';
 import {
   FIN_DASH_MASTER_SHEET_ID,
@@ -94,6 +95,7 @@ export const SettingsV450Panels: React.FC<SettingsV450PanelsProps> = ({
   const migrationRef = useRef<HTMLElement>(null);
   const syncRef = useRef<HTMLElement>(null);
 
+  const { isPrivate } = usePrivacy();
   const [showClosedAccounts, setShowClosedAccounts] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
@@ -180,7 +182,7 @@ export const SettingsV450Panels: React.FC<SettingsV450PanelsProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-100">
-            Paramètres v4.5.0 — Comptes, Bascule &amp; Sauvegarde
+            Paramètres v{APP_VERSION} — Comptes, Bascule &amp; Sauvegarde
           </h1>
           <p className="text-xs text-zinc-400 pretty-text mt-1">
             Pilotage du référentiel des comptes, réconciliation initiale à 2 niveaux, archives de
@@ -291,7 +293,7 @@ export const SettingsV450Panels: React.FC<SettingsV450PanelsProps> = ({
                             )}
                           </div>
                           {isClosed && acc.closedAt && (
-                            <div className="text-[11px] text-zinc-500">
+                            <div className="text-[11px] text-zinc-400">
                               Clôturé le {acc.closedAt.slice(0, 10)}
                             </div>
                           )}
@@ -473,19 +475,32 @@ export const SettingsV450Panels: React.FC<SettingsV450PanelsProps> = ({
                           </div>
                           <div className="text-right font-mono tabular-nums">
                             <div className="text-zinc-200">
-                              Sheets {row.sheetsValue.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} vs Local{' '}
-                              {row.localValue.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {row.unit}
+                              Sheets{' '}
+                              {isPrivate
+                                ? '••••'
+                                : row.sheetsValue.toLocaleString('fr-FR', {
+                                    minimumFractionDigits: 2,
+                                  })}{' '}
+                              vs Local{' '}
+                              {isPrivate
+                                ? '••••'
+                                : row.localValue.toLocaleString('fr-FR', {
+                                    minimumFractionDigits: 2,
+                                  })}{' '}
+                              {row.unit}
                             </div>
                             <div className="mt-0.5">
                               {row.isWithinTolerance ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
                                   <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                                  Conforme (écart {row.diff.toFixed(2)})
+                                  Conforme (écart{' '}
+                                  {isPrivate ? '••••' : row.diff.toFixed(2)})
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
                                   <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                                  Écart détecté : +{row.diff.toFixed(2)} {row.unit}
+                                  Écart détecté :{' '}
+                                  {isPrivate ? '••••' : `+${row.diff.toFixed(2)}`} {row.unit}
                                 </span>
                               )}
                             </div>
@@ -819,7 +834,7 @@ export const SettingsV450Panels: React.FC<SettingsV450PanelsProps> = ({
         className="w-full max-w-lg"
       >
         <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4 text-zinc-100 shadow-2xl">
-          <h2 className="text-base font-semibold">Créer un compte (#4)</h2>
+          <h2 className="text-base font-semibold">Créer un compte</h2>
           <div className="space-y-3 text-xs">
             <div className="space-y-1">
               <label htmlFor="create-acc-name" className="block font-medium text-zinc-300">
@@ -1294,7 +1309,7 @@ export const LiveSettingsV450Panels: React.FC<LiveSettingsV450PanelsProps> = ({
       setErrorMsg(null);
     } catch (err: unknown) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Erreur lors du chargement des paramètres v4.5.0.'
+        err instanceof Error ? err.message : 'Erreur lors du chargement des paramètres.'
       );
     } finally {
       setLoading(false);

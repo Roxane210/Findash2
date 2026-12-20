@@ -1,7 +1,7 @@
 services:
   findash:
     container_name: findash
-    image: findash:4.7.0
+    image: findash:4.8.1
     build:
       context: .
       dockerfile: Dockerfile

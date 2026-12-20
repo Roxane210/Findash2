@@ -1,8 +1,17 @@
-# FinDash (Appli-Patrimoine) — v4.7.0
+# FinDash (Appli-Patrimoine) — v4.8.1
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### ✨ Évolutions & Correctifs v4.5.1–v4.7.0 — Sécurité avancée, Performance & Allègement Bundle
+### ✨ Évolutions & Correctifs v4.5.1–v4.8.1 — CI, Gouvernance, Accessibilité WCAG AA, Sécurité & Performance
+
+- **CI GitHub Actions, Gouvernance & Tests UI v4.8.1 (Lot 4B)** :
+  - **Intégration continue ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))** : validation automatique `lint`, `test`, `build` et garde-fou anti-secrets `.env` sur chaque `push` et `pull_request` vers `main`.
+  - **Gouvernance & TypeScript strict progressif ([`CONSTRAINTS.md`](CONSTRAINTS.md), `tsconfig.json`)** : documentation des invariants comptables, NAS et sécurité + activation de `alwaysStrict`, `strictBindCallApply`, `strictFunctionTypes`, `noFallthroughCasesInSwitch` et `forceConsistentCasingInFileNames`.
+  - **Couverture UI (`tests/lot4bUiComponents.test.tsx`)** : tests de rendu React sur les 5 parcours clés (*Donut d'allocation*, *Centre d'Action*, *Portail Unifié Bourse & USD*, *Historique IA* et *Modale Gemini*).
+
+- **Accessibilité WCAG 2.2 AA & Mode Discret complet v4.8.0 (Lot 4A)** :
+  - **Tableaux triables & navigation clavier (`src/pages/Crowdfunding.tsx`, `src/pages/DividendsPEA.tsx`, `src/components/UnifiedEntryPortal.tsx`)** : boutons `<button>` dans `<th scope="col" aria-sort=...>` avec annonce lecteur d'écran, libellés `htmlFor`/`id` liés dans la modale d'édition Crowdfunding, et déplacement réel du focus clavier (`ArrowLeft`/`ArrowRight`/`Home`/`End`) entre les onglets du Portail de Saisie.
+  - **Contrastes, Mode Discret multi-devises & Guide (`src/context/PrivacyContext.tsx`, `src/components/Layout.tsx`, `src/components/SettingsV450Panels.tsx`, `src/components/GuideModal.tsx`)** : remplacement des textes `text-zinc-500` par `text-zinc-400`, masquage des comptes GBP/CHF dans le volet latéral et des chiffres de réconciliation Niveau 1 en Mode Discret, en-tête responsive et version dynamique dans `GuideModal` et `SettingsV450Panels`.
 
 - **Sécurité avancée & Allègement Bundle Frontend v4.7.0 (Lot 3B)** :
   - **Sessions & IA durcies (`server/authService.ts`, `server/apiRouter.ts`, `server/routes/geminiRoutes.ts`, `server/geminiService.ts`)** : révocation serveur immédiate des sessions (`jti`) à la déconnexion, suppression du jeton dans le JSON de `/api/auth/login` (cookie `HttpOnly` strict), rate-limit des routes Gemini (20 req/min/IP, payload max 512 Ko) et plafonds `maxOutputTokens` (4096/8192).
