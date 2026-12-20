@@ -72,6 +72,7 @@ export interface GeminiProfilePublic {
 export interface GeminiConfigPublic {
   activeProfileId: string;
   profiles: GeminiProfilePublic[];
+  atRestEncryptionEnabled: boolean;
 }
 
 export interface GeminiRuntimeConfig {
@@ -109,6 +110,11 @@ const DEFAULT_EPOCH_ISO = '1970-01-01T00:00:00.000Z';
 const ENCRYPTED_KEY_PREFIX = 'enc:v1:';
 
 let writeQueue: Promise<void> = Promise.resolve();
+let hasWarnedUnencryptedDisk = false;
+
+export function isAtRestEncryptionEnabled(): boolean {
+  return Boolean(resolveAtRestEncryptionKey());
+}
 
 function resolveAtRestEncryptionKey(): Buffer | null {
   const dataKey = process.env.DATA_ENCRYPTION_KEY?.trim();
@@ -239,6 +245,7 @@ export function toPublicGeminiConfig(
   return {
     activeProfileId: hasMatchingActive ? stored.activeProfileId : DEFAULT_PROFILE_ID,
     profiles: [defaultProfile, ...customProfiles],
+    atRestEncryptionEnabled: isAtRestEncryptionEnabled(),
   };
 }
 
@@ -297,6 +304,12 @@ async function readGeminiConfigFromDisk(): Promise<GeminiConfigStored> {
 }
 
 async function writeGeminiConfigAtomically(data: GeminiConfigStored): Promise<void> {
+  if (data.profiles.length > 0 && !isAtRestEncryptionEnabled() && !hasWarnedUnencryptedDisk) {
+    hasWarnedUnencryptedDisk = true;
+    console.warn(
+      '[geminiConfigStore] ATTENTION : DATA_ENCRYPTION_KEY (ou APP_SESSION_SECRET >= 16 car.) est absente — les clés API Gemini personnalisées sont stockées non chiffrées sur disque (mode 0o600).'
+    );
+  }
   const filePath = resolveGeminiConfigFilePath();
   const dirPath = path.dirname(filePath);
   await fs.mkdir(dirPath, { recursive: true, mode: 0o700 });

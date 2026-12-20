@@ -943,6 +943,7 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
         config: {
           systemInstruction:
             'Tu es un conseiller en gestion de patrimoine et analyste financier expert. Tu fournis une analyse structurée au format JSON strict.',
+          maxOutputTokens: 8192,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1194,6 +1195,7 @@ export async function askPortfolioQuestion(
         contents: prompt,
         config: {
           systemInstruction: ASK_PORTFOLIO_SYSTEM_INSTRUCTION,
+          maxOutputTokens: 4096,
           ...(options?.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
@@ -1225,6 +1227,7 @@ export async function askPortfolioQuestionStream(
           contents: prompt,
           config: {
             systemInstruction: ASK_PORTFOLIO_SYSTEM_INSTRUCTION,
+            maxOutputTokens: 4096,
             ...(options.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
           },
         },
@@ -1322,6 +1325,7 @@ export async function evaluateStockForRetirement(
         contents: prompt,
         config: {
           systemInstruction: STOCK_RETIREMENT_SYSTEM_INSTRUCTION,
+          maxOutputTokens: 4096,
           ...(params.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
@@ -1352,6 +1356,7 @@ export async function evaluateStockForRetirementStream(
           contents: prompt,
           config: {
             systemInstruction: STOCK_RETIREMENT_SYSTEM_INSTRUCTION,
+            maxOutputTokens: 4096,
             ...(params.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
           },
         },
@@ -2662,6 +2667,7 @@ RÈGLES IMPÉRATIVES :
           config: {
             systemInstruction:
               'Tu es un conseiller patrimonial français expert en allocation PEA, PEA-PME, CTO et Revolut. Tu réponds strictement en JSON valide conforme au schéma demandé.',
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json',
             responseSchema: INVESTMENT_PLAN_RESPONSE_SCHEMA,
           },
@@ -2882,6 +2888,7 @@ RÈGLES IMPÉRATIVES :
           config: {
             systemInstruction:
               'Tu es un conseiller patrimonial français expert. Tu affines un plan d’investissement en JSON strict sans jamais violer les règles PEA ou la séparation des budgets Enfants.',
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json',
             responseSchema: INVESTMENT_PLAN_RESPONSE_SCHEMA,
           },

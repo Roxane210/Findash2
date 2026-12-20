@@ -11,6 +11,7 @@ import {
   resolveLedgerFilePath,
 } from './ledgerStore';
 import type { LedgerData } from './portfolioEngine';
+import { sheetsSyncStateSchema } from './sheetsBackupAdapter';
 
 export const BACKUP_RETENTION_DAYS = 30;
 
@@ -151,7 +152,10 @@ function neutralizeSpreadsheetFormula(str: string): string {
   if (/^[=+@\t\r]/.test(str) || /^[=+@]/.test(trimmedStart)) {
     return `'${str}`;
   }
-  if (str.startsWith('-') && !VALID_NEGATIVE_NUMBER_RE.test(str.trim())) {
+  if (
+    (str.startsWith('-') || trimmedStart.startsWith('-')) &&
+    !VALID_NEGATIVE_NUMBER_RE.test(str.trim())
+  ) {
     return `'${str}`;
   }
   return str;
@@ -249,7 +253,13 @@ async function atomicWriteFile(targetPath: string, content: string): Promise<num
   const tmpPath = `${targetPath}.tmp.${process.pid}.${crypto.randomUUID()}`;
   const buffer = Buffer.from(content, 'utf8');
   try {
-    await fs.writeFile(tmpPath, buffer, { mode: 0o600 });
+    const fh = await fs.open(tmpPath, 'w', 0o600);
+    try {
+      await fh.writeFile(buffer);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     await fs.rename(tmpPath, targetPath);
     return buffer.byteLength;
   } catch (err) {
@@ -345,24 +355,40 @@ export async function runBackupNow(options: RunBackupOptions = {}): Promise<Back
   const folderPath = path.join(rootDir, folderName);
   const createdAtIso = nowDate.toISOString();
 
-  let rawSheetsMap: Record<string, SheetRow[]>;
+  let rawSheetsMap: Record<string, SheetRow[]> = {};
   if (options.sheets) {
     rawSheetsMap = options.sheets;
   } else if (testDepsOverride?.fetchSheets) {
-    rawSheetsMap = await testDepsOverride.fetchSheets(
-      [...BACKUP_SHEET_NAMES],
-      Boolean(options.forceRefreshSheets),
-      options.googleOAuthToken
-    );
+    try {
+      rawSheetsMap = await testDepsOverride.fetchSheets(
+        [...BACKUP_SHEET_NAMES],
+        Boolean(options.forceRefreshSheets),
+        options.googleOAuthToken
+      );
+    } catch (err: unknown) {
+      console.warn(
+        '[BackupService] Google Sheets indisponible, poursuite de la sauvegarde locale uniquement:',
+        err instanceof Error ? err.message : err
+      );
+      rawSheetsMap = {};
+    }
   } else {
-    const batch = await getBackendBatchSheetsData(
-      [...BACKUP_SHEET_NAMES],
-      Boolean(options.forceRefreshSheets),
-      options.googleOAuthToken
-    );
-    rawSheetsMap = {};
-    for (const [k, entry] of Object.entries(batch)) {
-      rawSheetsMap[k] = Array.isArray(entry?.data) ? entry.data : [];
+    try {
+      const batch = await getBackendBatchSheetsData(
+        [...BACKUP_SHEET_NAMES],
+        Boolean(options.forceRefreshSheets),
+        options.googleOAuthToken
+      );
+      rawSheetsMap = {};
+      for (const [k, entry] of Object.entries(batch)) {
+        rawSheetsMap[k] = Array.isArray(entry?.data) ? entry.data : [];
+      }
+    } catch (err: unknown) {
+      console.warn(
+        '[BackupService] Google Sheets indisponible, poursuite de la sauvegarde locale uniquement:',
+        err instanceof Error ? err.message : err
+      );
+      rawSheetsMap = {};
     }
   }
 
@@ -380,7 +406,7 @@ export async function runBackupNow(options: RunBackupOptions = {}): Promise<Back
     : await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
   const publicSettings = buildPublicSettingsBackup(settingsData);
 
-  await fs.mkdir(path.join(folderPath, 'csv'), { recursive: true });
+  await fs.mkdir(path.join(folderPath, 'csv'), { recursive: true, mode: 0o700 });
 
   let totalBytes = 0;
   totalBytes += await atomicWriteFile(
@@ -425,6 +451,18 @@ export async function runBackupNow(options: RunBackupOptions = {}): Promise<Back
     totalBytes += await atomicWriteFile(
       path.join(folderPath, 'findash-sync-state.json'),
       syncStateRaw
+    );
+  }
+
+  const aiHistoryPath = path.resolve(
+    path.dirname(ledgerPath),
+    'findash-ai-history.json'
+  );
+  const aiHistoryRaw = await fs.readFile(aiHistoryPath, 'utf8').catch(() => null);
+  if (aiHistoryRaw !== null) {
+    totalBytes += await atomicWriteFile(
+      path.join(folderPath, 'findash-ai-history.json'),
+      aiHistoryRaw
     );
   }
 
@@ -609,7 +647,17 @@ export async function createPermanentLedgerArchive(
   const filename = `${kind}-${stamp}-${crypto.randomBytes(2).toString('hex')}.json`;
   const filePath = path.join(rootDir, filename);
 
-  const ledger = await readLedger(options.ledgerFilePath);
+  let ledger: LedgerData | null = null;
+  let rawCorruptedLedger: string | null = null;
+  let ledgerParseError: string | null = null;
+  try {
+    ledger = await readLedger(options.ledgerFilePath);
+  } catch (err: unknown) {
+    ledgerParseError = err instanceof Error ? err.message : 'Erreur lecture Ledger';
+    const ledgerPath = resolveLedgerFilePath(options.ledgerFilePath);
+    rawCorruptedLedger = await fs.readFile(ledgerPath, 'utf8').catch(() => null);
+  }
+
   const syncPath = resolveSyncStateFilePath(options.syncStateFilePath);
   const syncRaw = await fs.readFile(syncPath, 'utf8').catch(() => null);
   let syncState: unknown = null;
@@ -630,6 +678,7 @@ export async function createPermanentLedgerArchive(
       kind,
       createdAtIso,
       ledger,
+      ...(rawCorruptedLedger !== null ? { rawCorruptedLedger, ledgerParseError } : {}),
       syncState,
       settingsPublic: buildPublicSettingsBackup(settingsData),
     },
@@ -761,8 +810,11 @@ export async function restoreLedgerFromBackup(
   const savedLedger = await replaceLedger(validatedLedger, options.ledgerFilePath);
 
   if (restoredSyncState && typeof restoredSyncState === 'object') {
-    const syncPath = resolveSyncStateFilePath(options.syncStateFilePath);
-    await atomicWriteFile(syncPath, `${JSON.stringify(restoredSyncState, null, 2)}\n`);
+    const parsedSync = sheetsSyncStateSchema.safeParse(restoredSyncState);
+    if (parsedSync.success) {
+      const syncPath = resolveSyncStateFilePath(options.syncStateFilePath);
+      await atomicWriteFile(syncPath, `${JSON.stringify(parsedSync.data, null, 2)}\n`);
+    }
   }
 
   return {
@@ -770,4 +822,44 @@ export async function restoreLedgerFromBackup(
     restoredFrom: safeId,
     ledger: savedLedger,
   };
+}
+
+let dailyBackupStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let dailyBackupIntervalTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Planificateur automatique de sauvegarde quotidienne locale NAS (indépendant de Google Sheets).
+ */
+export function startDailyBackupScheduler(): void {
+  stopDailyBackupScheduler();
+  const runSafe = () => {
+    void ensureDailyBackup().catch((err: unknown) => {
+      console.warn(
+        '[BackupService] Échec sauvegarde quotidienne planifiée:',
+        err instanceof Error ? err.message : err
+      );
+    });
+  };
+  dailyBackupStartupTimer = setTimeout(() => {
+    dailyBackupStartupTimer = null;
+    runSafe();
+  }, 15_000);
+  if (typeof dailyBackupStartupTimer.unref === 'function') {
+    dailyBackupStartupTimer.unref();
+  }
+  dailyBackupIntervalTimer = setInterval(runSafe, 6 * 60 * 60 * 1000);
+  if (typeof dailyBackupIntervalTimer.unref === 'function') {
+    dailyBackupIntervalTimer.unref();
+  }
+}
+
+export function stopDailyBackupScheduler(): void {
+  if (dailyBackupStartupTimer) {
+    clearTimeout(dailyBackupStartupTimer);
+    dailyBackupStartupTimer = null;
+  }
+  if (dailyBackupIntervalTimer) {
+    clearInterval(dailyBackupIntervalTimer);
+    dailyBackupIntervalTimer = null;
+  }
 }

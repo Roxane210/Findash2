@@ -207,12 +207,18 @@ async function renameWithWindowsRetry(tempPath: string, targetPath: string): Pro
 }
 
 async function writeLedgerAtomically(targetPath: string, data: LedgerData): Promise<void> {
-  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  await fs.mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   const tempPath = `${targetPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
 
   try {
-    await fs.writeFile(tempPath, serialized, { encoding: 'utf8', mode: 0o600 });
+    const fh = await fs.open(tempPath, 'w', 0o600);
+    try {
+      await fh.writeFile(serialized, 'utf8');
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     await renameWithWindowsRetry(tempPath, targetPath);
     const st = await fs.stat(targetPath).catch(() => null);
     ledgerMemoryCache = st
@@ -259,8 +265,17 @@ async function readLedgerFromDisk(filePathOverride?: string): Promise<LedgerData
     throw err;
   }
 
-  const parsedJson = JSON.parse(rawText) as unknown;
-  const validated = ledgerDataSchema.parse(parsedJson);
+  let validated: z.infer<typeof ledgerDataSchema>;
+  try {
+    const parsedJson = JSON.parse(rawText) as unknown;
+    validated = ledgerDataSchema.parse(parsedJson);
+  } catch (err: unknown) {
+    ledgerMemoryCache = null;
+    const detail = err instanceof Error ? err.message : 'Format JSON invalide';
+    throw new Error(
+      `Fichier Ledger local corrompu (${targetPath}) : ${detail}. Utilisez Paramètres → Sauvegardes pour restaurer une archive valide.`
+    );
+  }
   const normalized: LedgerData = {
     version: 1,
     updatedAt: validated.updatedAt,
@@ -295,11 +310,14 @@ async function readLedgerFromDisk(filePathOverride?: string): Promise<LedgerData
  */
 function enqueueLedgerMutation<T>(
   mutator: (current: LedgerData) => Promise<{ next: LedgerData; result: T }> | { next: LedgerData; result: T },
-  filePathOverride?: string
+  filePathOverride?: string,
+  options?: { skipReadCurrent?: boolean }
 ): Promise<T> {
   const targetPath = resolveLedgerFilePath(filePathOverride);
   const task = async (): Promise<T> => {
-    const current = await readLedgerFromDisk(targetPath);
+    const current = options?.skipReadCurrent
+      ? createEmptyLedger()
+      : await readLedgerFromDisk(targetPath);
     const { next, result } = await mutator(current);
     const stamped: LedgerData = {
       ...next,
@@ -352,7 +370,8 @@ export async function replaceLedger(
       next: nextLedger,
       result: nextLedger,
     }),
-    filePathOverride
+    filePathOverride,
+    { skipReadCurrent: true }
   );
 }
 
@@ -990,10 +1009,19 @@ export async function deleteCrowdfundingProject(
 
 export async function appendMonthlySnapshot(
   snapshot: MonthlySnapshot,
-  filePathOverride?: string
+  filePathOrOptions?:
+    | string
+    | { filePathOverride?: string; allowSameDayDuplicate?: boolean }
 ): Promise<MonthlySnapshot> {
+  const opts =
+    typeof filePathOrOptions === 'string'
+      ? { filePathOverride: filePathOrOptions, allowSameDayDuplicate: false }
+      : (filePathOrOptions ?? {});
   return enqueueLedgerMutation((current) => {
-    if (current.monthlySnapshots.some((s) => s.id === snapshot.id || s.date === snapshot.date)) {
+    const duplicate = opts.allowSameDayDuplicate
+      ? current.monthlySnapshots.some((s) => s.id === snapshot.id)
+      : current.monthlySnapshots.some((s) => s.id === snapshot.id || s.date === snapshot.date);
+    if (duplicate) {
       throw new LedgerConflictError(
         `Un arrêté mensuel existe déjà pour la date ${snapshot.date} (les arrêtés figés ne sont jamais réécrits).`
       );
@@ -1005,7 +1033,7 @@ export async function appendMonthlySnapshot(
       next: { ...current, monthlySnapshots: nextSnapshots },
       result: snapshot,
     };
-  }, filePathOverride);
+  }, opts.filePathOverride);
 }
 
 const LEGACY_POCKET_ACCOUNT_META: Record<
@@ -1141,4 +1169,11 @@ export async function migrateLegacyCashPocketsToLedger(
       result: { createdAccounts, createdMovements },
     };
   }, filePathOverride);
+}
+
+/**
+ * Attend la fin de toutes les écritures en file sur `findash-ledger.json` avant arrêt du serveur.
+ */
+export async function drainLedgerWrites(): Promise<void> {
+  await writeQueue.catch(() => undefined);
 }

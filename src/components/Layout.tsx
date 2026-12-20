@@ -252,8 +252,10 @@ export default function Layout() {
   const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const mainAreaRef = useRef<HTMLDivElement>(null);
   const bottomNavRef = useRef<HTMLElement>(null);
+  const lastLiveLedgerFetchRef = useRef<number>(0);
 
   const loadLiveLedger = useCallback(async () => {
+    lastLiveLedgerFetchRef.current = Date.now();
     try {
       const res = await apiFetch('/api/ledger/summary');
       if (!res.ok) return;
@@ -280,20 +282,29 @@ export default function Layout() {
   useEffect(() => {
     void loadLiveLedger();
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void loadLiveLedger();
     }, 60_000);
     const onLedgerUpdated = () => {
       void loadLiveLedger();
     };
     const onFocus = () => {
+      if (Date.now() - lastLiveLedgerFetchRef.current < 30_000) return;
       void loadLiveLedger();
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden && Date.now() - lastLiveLedgerFetchRef.current >= 60_000) {
+        void loadLiveLedger();
+      }
     };
     window.addEventListener('findash:ledger-updated', onLedgerUpdated);
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [loadLiveLedger]);
 
@@ -316,6 +327,7 @@ export default function Layout() {
 
   const handleOpenSearch = useCallback(() => setIsSearchOpen(true), []);
   const handleOpenDisplayPrefs = useCallback(() => setIsDisplayPrefsOpen(true), []);
+  const handleNavigateSheets = useCallback(() => navigate('/sheets'), [navigate]);
 
   const handleOpenGeminiConfig = useCallback(() => {
     setHasOpenedGeminiConfig(true);
@@ -1113,7 +1125,7 @@ export default function Layout() {
           activeGeminiLabel={activeGeminiLabel}
           activeGeminiHasKey={activeGeminiHasKey}
           dataSourceMode={totals.dataSourceMode}
-          onNavigateSheets={() => navigate('/sheets')}
+          onNavigateSheets={handleNavigateSheets}
         />
 
         {!isLiveLedgerActive &&

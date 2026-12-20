@@ -69,6 +69,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
         items: canonicalItems,
       });
       setSavedResult(result);
+      window.dispatchEvent(new CustomEvent('findash:ledger-updated'));
       if (onSaved) onSaved();
     } catch (err: any) {
       setError(err?.message || "Impossible d'écrire dans le fichier Google Sheets.");
@@ -89,7 +90,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
       onClose={handleResetAndClose}
       variant="modal"
       lightDismiss={!saving}
-      ariaLabel="Figer le patrimoine dans Google Sheets"
+      ariaLabel="Figer un arrêté patrimonial"
       className="w-full max-w-lg"
     >
       <div className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl shadow-2xl overflow-hidden">
@@ -97,7 +98,7 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
           <div className="flex items-center gap-2.5">
             <Database className="w-4 h-4 text-emerald-400" />
             <h2 className="text-base font-semibold text-zinc-100">
-              Figer le patrimoine dans Google Sheets
+              Figer un arrêté patrimonial
             </h2>
           </div>
           <button
@@ -148,10 +149,11 @@ export const SnapshotPatrimoineModal: React.FC<SnapshotPatrimoineModalProps> = (
           ) : (
             <>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                Cette action utilise les droits <strong className="text-zinc-200">Éditeur</strong> du
-                Compte de Service pour ajouter une photographie horodatée de votre patrimoine brut
-                personnel/foyer (les comptes enfants <span className="font-mono">PEA_Cassio</span> et{' '}
-                <span className="font-mono">PEA_Orphee</span> sont strictement exclus).
+                Cette action enregistre une photographie horodatée de votre patrimoine brut
+                personnel/foyer dans votre <strong className="text-zinc-200">Ledger local</strong>{' '}
+                (et la réplique vers <span className="font-mono">FinDash_Master</span>). Les
+                comptes enfants (<span className="font-mono">PEA_Cassio</span> et{' '}
+                <span className="font-mono">PEA_Orphee</span>) sont strictement exclus.
               </p>
 
               <div className="rounded-xl bg-zinc-950 border border-zinc-800/80 divide-y divide-zinc-800/70 text-sm">

@@ -11,8 +11,9 @@ import {
   setLedgerApiDepsForTests,
   setSyncV450DepsForTests,
 } from '../apiRouter';
-import { appendMonthlySnapshot, resetLedgerCacheForTests } from '../ledgerStore';
+import { appendMonthlySnapshot, readLedger, resetLedgerCacheForTests } from '../ledgerStore';
 import { readSyncState, setSheetsBackupAdapterDepsForTests } from '../sheetsBackupAdapter';
+import { updateAppSettings } from '../settingsStore';
 import type { ValuationMarketData } from '../portfolioEngine';
 
 async function startTestHttpServer() {
@@ -478,6 +479,28 @@ describe('Jalon 5 — API REST CRUD /api/accounts/* & /api/ledger/*', () => {
       assert.equal(resolveJson.resolution.input, 'LU1646360971');
       assert.equal(resolveJson.resolution.isIsin, true);
       assert.equal(resolveJson.resolution.resolvedSymbol, 'MFE.PA');
+
+      // 10. POST /api/sheets/snapshot en mode local_master enregistre bien dans monthlySnapshots
+      await updateAppSettings({ ledgerSourceMode: 'local_master' });
+      const snapRes = await fetch(`${srv.baseUrl}/sheets/snapshot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          netWorth: 12600,
+          includeTableSnapshot: true,
+          items: [{ name: 'PEA Test', value: 2600, isBlocked: true, type: 'Actions' }],
+        }),
+      });
+      assert.equal(snapRes.status, 200);
+      const snapJson = (await snapRes.json()) as {
+        success: boolean;
+        mode?: string;
+        netWorth?: number;
+      };
+      assert.equal(snapJson.success, true);
+      assert.equal(snapJson.mode, 'local_master');
+      const ledgerAfterSnap = await readLedger(ledgerPath);
+      assert.equal(ledgerAfterSnap.monthlySnapshots.some((s) => s.source === 'local'), true);
     } finally {
       await srv.close();
     }

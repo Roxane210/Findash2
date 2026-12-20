@@ -1,6 +1,7 @@
 import https from 'https';
 import { getBackendSheetData } from './googleSheetsService';
 import { getAppSettings, type QuotePriority } from './settingsStore';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../src/config/marketDefaults';
 import {
   collectActiveLedgerQuoteSymbols,
   type LedgerData,
@@ -38,9 +39,33 @@ function dedupeInFlight<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return promise;
 }
 
-// Helper to perform HTTPS GET requests with headers
+const MAX_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024;
+const YAHOO_SYMBOL_RE = /^[A-Za-z0-9._^=-]{1,24}$/;
+
+/**
+ * Valide qu'un symbole boursier Yahoo ne contient aucun caractère de traversée ou injection d'URL.
+ */
+export function isValidYahooSymbol(symbol: string): boolean {
+  const trimmed = String(symbol || '').trim();
+  if (!trimmed || trimmed.includes('..')) return false;
+  return YAHOO_SYMBOL_RE.test(trimmed);
+}
+
+// Helper to perform HTTPS GET requests with headers and bounded body size
 function fetchJson<T>(url: string, headers: Record<string, string> = {}): Promise<T> {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const finishResolve = (val: T) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
     const defaultHeaders = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       Accept: 'application/json, text/plain, */*',
@@ -48,25 +73,43 @@ function fetchJson<T>(url: string, headers: Record<string, string> = {}): Promis
     };
 
     const req = https.get(url, { headers: defaultHeaders, timeout: 8000 }, (res) => {
-      let data = '';
       if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
-        return reject(new Error(`HTTP error ${res.statusCode} from ${url}`));
+        res.resume();
+        finishReject(new Error(`HTTP error ${res.statusCode} from ${url}`));
+        return;
       }
-      res.on('data', (chunk) => (data += chunk));
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+
+      res.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > MAX_HTTP_RESPONSE_BYTES) {
+          res.destroy();
+          req.destroy();
+          finishReject(new Error(`Réponse HTTP trop volumineuse (> 2 Mo) depuis ${url}`));
+          return;
+        }
+        chunks.push(buf);
+      });
+
+      res.on('error', (err) => finishReject(err));
       res.on('end', () => {
+        if (settled) return;
         try {
-          const parsed = JSON.parse(data);
-          resolve(parsed as T);
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          finishResolve(parsed as T);
         } catch (e: any) {
-          reject(new Error(`Failed to parse JSON: ${e.message}`));
+          finishReject(new Error(`Failed to parse JSON: ${e.message}`));
         }
       });
     });
 
-    req.on('error', (err) => reject(err));
+    req.on('error', (err) => finishReject(err));
     req.on('timeout', () => {
       req.destroy();
-      reject(new Error(`Timeout fetching ${url}`));
+      finishReject(new Error(`Timeout fetching ${url}`));
     });
   });
 }
@@ -194,218 +237,265 @@ export async function getCryptoMarketData(
     return cache[cacheKey].data;
   }
 
-  try {
-    const url =
-      'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,ripple,cardano&vs_currencies=eur,usd&include_24hr_change=true&include_market_cap=true';
-    const json: any = options?.coinGeckoFetcher
-      ? await options.coinGeckoFetcher()
-      : await fetchJson(url);
-
-    const hasValidBtc = typeof json?.bitcoin?.eur === 'number' && json.bitcoin.eur > 0;
-    const hasValidEth = typeof json?.ethereum?.eur === 'number' && json.ethereum.eur > 0;
-    const hasValidSol = typeof json?.solana?.eur === 'number' && json.solana.eur > 0;
-    if (!hasValidBtc && !hasValidEth && !hasValidSol) {
-      throw new Error('Réponse CoinGecko vide ou invalide');
+  const runFetch = async (): Promise<Record<string, CryptoQuote>> => {
+    const runNow = Date.now();
+    if (!options?.skipMemoryCache && cache[cacheKey] && runNow - cache[cacheKey].timestamp < CACHE_TTL_MS) {
+      return cache[cacheKey].data;
     }
 
-    const asOfIso = new Date(now).toISOString();
-    const result: Record<string, CryptoQuote> = {
-      BTC: {
-        id: 'bitcoin',
-        symbol: 'BTC',
-        name: 'Bitcoin',
-        priceEur: json?.bitcoin?.eur || 82400,
-        priceUsd: json?.bitcoin?.usd || 89500,
-        change24h: json?.bitcoin?.eur_24h_change ?? 0,
-        change24hUsd: json?.bitcoin?.usd_24h_change ?? 0,
-        marketCapEur: json?.bitcoin?.eur_market_cap,
-        lastUpdated: asOfIso,
-        source: 'yahoo',
-        asOfIso,
-        isStale: false,
-      },
-      ETH: {
-        id: 'ethereum',
-        symbol: 'ETH',
-        name: 'Ethereum',
-        priceEur: json?.ethereum?.eur || 2450,
-        priceUsd: json?.ethereum?.usd || 2660,
-        change24h: json?.ethereum?.eur_24h_change ?? 0,
-        change24hUsd: json?.ethereum?.usd_24h_change ?? 0,
-        marketCapEur: json?.ethereum?.eur_market_cap,
-        lastUpdated: asOfIso,
-        source: 'yahoo',
-        asOfIso,
-        isStale: false,
-      },
-      SOL: {
-        id: 'solana',
-        symbol: 'SOL',
-        name: 'Solana',
-        priceEur: json?.solana?.eur || 142.5,
-        priceUsd: json?.solana?.usd || 155.0,
-        change24h: json?.solana?.eur_24h_change ?? 0,
-        change24hUsd: json?.solana?.usd_24h_change ?? 0,
-        marketCapEur: json?.solana?.eur_market_cap,
-        lastUpdated: asOfIso,
-        source: 'yahoo',
-        asOfIso,
-        isStale: false,
-      },
-    };
+    try {
+      const url =
+        'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,ripple,cardano&vs_currencies=eur,usd&include_24hr_change=true&include_market_cap=true';
+      const json: any = options?.coinGeckoFetcher
+        ? await options.coinGeckoFetcher()
+        : await fetchJson(url);
 
-    if (typeof json?.ripple?.eur === 'number' && json.ripple.eur > 0) {
-      result.XRP = {
-        id: 'ripple',
-        symbol: 'XRP',
-        name: 'XRP',
-        priceEur: json.ripple.eur,
-        priceUsd: json.ripple.usd || json.ripple.eur * 1.08,
-        change24h: json.ripple.eur_24h_change ?? 0,
-        change24hUsd: json.ripple.usd_24h_change ?? 0,
-        marketCapEur: json.ripple.eur_market_cap,
-        lastUpdated: asOfIso,
-        source: 'yahoo',
-        asOfIso,
-        isStale: false,
-      };
-    }
-    if (typeof json?.cardano?.eur === 'number' && json.cardano.eur > 0) {
-      result.ADA = {
-        id: 'cardano',
-        symbol: 'ADA',
-        name: 'Cardano',
-        priceEur: json.cardano.eur,
-        priceUsd: json.cardano.usd || json.cardano.eur * 1.08,
-        change24h: json.cardano.eur_24h_change ?? 0,
-        change24hUsd: json.cardano.usd_24h_change ?? 0,
-        marketCapEur: json.cardano.eur_market_cap,
-        lastUpdated: asOfIso,
-        source: 'yahoo',
-        asOfIso,
-        isStale: false,
-      };
-    }
+      const hasValidBtc = typeof json?.bitcoin?.eur === 'number' && json.bitcoin.eur > 0;
+      const hasValidEth = typeof json?.ethereum?.eur === 'number' && json.ethereum.eur > 0;
+      const hasValidSol = typeof json?.solana?.eur === 'number' && json.solana.eur > 0;
+      if (!hasValidBtc && !hasValidEth && !hasValidSol) {
+        throw new Error('Réponse CoinGecko vide ou invalide');
+      }
 
-    const usdToEur =
-      result.BTC.priceUsd > 0 && result.BTC.priceEur > 0
-        ? Math.round((result.BTC.priceEur / result.BTC.priceUsd) * 100000) / 100000
-        : undefined;
-
-    await mergeAndPersistQuotesDiskCache(
-      {
-        updatedAtIso: asOfIso,
-        ...(usdToEur ? { fxRatesToEur: { USD: usdToEur } } : {}),
-        crypto: {
-          BTC: {
-            priceEur: result.BTC.priceEur,
-            priceUsd: result.BTC.priceUsd,
-            change24hPct: result.BTC.change24h,
-            change24hUsdPct: result.BTC.change24hUsd,
-            asOfIso,
-          },
-          ETH: {
-            priceEur: result.ETH.priceEur,
-            priceUsd: result.ETH.priceUsd,
-            change24hPct: result.ETH.change24h,
-            change24hUsdPct: result.ETH.change24hUsd,
-            asOfIso,
-          },
-          SOL: {
-            priceEur: result.SOL.priceEur,
-            priceUsd: result.SOL.priceUsd,
-            change24hPct: result.SOL.change24h,
-            change24hUsdPct: result.SOL.change24hUsd,
-            asOfIso,
-          },
+      const asOfIso = new Date(runNow).toISOString();
+      const result: Record<string, CryptoQuote> = {
+        BTC: {
+          id: 'bitcoin',
+          symbol: 'BTC',
+          name: 'Bitcoin',
+          priceEur: json?.bitcoin?.eur || 82400,
+          priceUsd: json?.bitcoin?.usd || 89500,
+          change24h: json?.bitcoin?.eur_24h_change ?? 0,
+          change24hUsd: json?.bitcoin?.usd_24h_change ?? 0,
+          marketCapEur: json?.bitcoin?.eur_market_cap,
+          lastUpdated: asOfIso,
+          source: 'yahoo',
+          asOfIso,
+          isStale: false,
         },
-      },
-      options?.cacheFilePath
-    ).catch((persistErr) => {
-      console.warn('[MarketService] Échec persistance cache disque crypto:', persistErr);
-    });
+        ETH: {
+          id: 'ethereum',
+          symbol: 'ETH',
+          name: 'Ethereum',
+          priceEur: json?.ethereum?.eur || 2450,
+          priceUsd: json?.ethereum?.usd || 2660,
+          change24h: json?.ethereum?.eur_24h_change ?? 0,
+          change24hUsd: json?.ethereum?.usd_24h_change ?? 0,
+          marketCapEur: json?.ethereum?.eur_market_cap,
+          lastUpdated: asOfIso,
+          source: 'yahoo',
+          asOfIso,
+          isStale: false,
+        },
+        SOL: {
+          id: 'solana',
+          symbol: 'SOL',
+          name: 'Solana',
+          priceEur: json?.solana?.eur || 142.5,
+          priceUsd: json?.solana?.usd || 155.0,
+          change24h: json?.solana?.eur_24h_change ?? 0,
+          change24hUsd: json?.solana?.usd_24h_change ?? 0,
+          marketCapEur: json?.solana?.eur_market_cap,
+          lastUpdated: asOfIso,
+          source: 'yahoo',
+          asOfIso,
+          isStale: false,
+        },
+      };
 
-    if (!options?.skipMemoryCache) {
-      cache[cacheKey] = { data: result, timestamp: now };
-    }
-    return result;
-  } catch (err: any) {
-    console.warn('CoinGecko fetch failed, checking disk cache:', err.message);
-    const diskCache = await readQuotesDiskCache(options?.cacheFilePath).catch(() => null);
-    if (diskCache && (diskCache.crypto.BTC || diskCache.crypto.ETH || diskCache.crypto.SOL)) {
-      const fromDisk: Record<string, CryptoQuote> = {};
-      const cryptoMeta: Array<{ sym: 'BTC' | 'ETH' | 'SOL'; id: string; name: string }> = [
-        { sym: 'BTC', id: 'bitcoin', name: 'Bitcoin' },
-        { sym: 'ETH', id: 'ethereum', name: 'Ethereum' },
-        { sym: 'SOL', id: 'solana', name: 'Solana' },
-      ];
-      for (const meta of cryptoMeta) {
-        const entry = diskCache.crypto[meta.sym];
-        if (entry) {
-          fromDisk[meta.sym] = {
-            id: meta.id,
-            symbol: meta.sym,
-            name: meta.name,
-            priceEur: entry.priceEur,
-            priceUsd: entry.priceUsd,
-            change24h: entry.change24hPct,
-            change24hUsd: entry.change24hUsdPct ?? entry.change24hPct,
-            lastUpdated: entry.asOfIso,
-            source: 'disk_cache',
-            asOfIso: entry.asOfIso,
-            isStale: true,
-          };
+      if (typeof json?.ripple?.eur === 'number' && json.ripple.eur > 0) {
+        result.XRP = {
+          id: 'ripple',
+          symbol: 'XRP',
+          name: 'XRP',
+          priceEur: json.ripple.eur,
+          priceUsd: json.ripple.usd || json.ripple.eur * DEFAULT_EUR_USD_FALLBACK_RATE,
+          change24h: json.ripple.eur_24h_change ?? 0,
+          change24hUsd: json.ripple.usd_24h_change ?? 0,
+          marketCapEur: json.ripple.eur_market_cap,
+          lastUpdated: asOfIso,
+          source: 'yahoo',
+          asOfIso,
+          isStale: false,
+        };
+      }
+      if (typeof json?.cardano?.eur === 'number' && json.cardano.eur > 0) {
+        result.ADA = {
+          id: 'cardano',
+          symbol: 'ADA',
+          name: 'Cardano',
+          priceEur: json.cardano.eur,
+          priceUsd: json.cardano.usd || json.cardano.eur * DEFAULT_EUR_USD_FALLBACK_RATE,
+          change24h: json.cardano.eur_24h_change ?? 0,
+          change24hUsd: json.cardano.usd_24h_change ?? 0,
+          marketCapEur: json.cardano.eur_market_cap,
+          lastUpdated: asOfIso,
+          source: 'yahoo',
+          asOfIso,
+          isStale: false,
+        };
+      }
+
+      const usdToEur =
+        result.BTC.priceUsd > 0 && result.BTC.priceEur > 0
+          ? Math.round((result.BTC.priceEur / result.BTC.priceUsd) * 100000) / 100000
+          : undefined;
+
+      const cryptoDiskPayload: Record<
+        string,
+        {
+          priceEur: number;
+          priceUsd: number;
+          change24hPct: number;
+          change24hUsdPct?: number;
+          asOfIso: string;
+        }
+      > = {
+        BTC: {
+          priceEur: result.BTC.priceEur,
+          priceUsd: result.BTC.priceUsd,
+          change24hPct: result.BTC.change24h,
+          change24hUsdPct: result.BTC.change24hUsd,
+          asOfIso,
+        },
+        ETH: {
+          priceEur: result.ETH.priceEur,
+          priceUsd: result.ETH.priceUsd,
+          change24hPct: result.ETH.change24h,
+          change24hUsdPct: result.ETH.change24hUsd,
+          asOfIso,
+        },
+        SOL: {
+          priceEur: result.SOL.priceEur,
+          priceUsd: result.SOL.priceUsd,
+          change24hPct: result.SOL.change24h,
+          change24hUsdPct: result.SOL.change24hUsd,
+          asOfIso,
+        },
+      };
+      if (result.XRP) {
+        cryptoDiskPayload.XRP = {
+          priceEur: result.XRP.priceEur,
+          priceUsd: result.XRP.priceUsd,
+          change24hPct: result.XRP.change24h,
+          change24hUsdPct: result.XRP.change24hUsd,
+          asOfIso,
+        };
+      }
+      if (result.ADA) {
+        cryptoDiskPayload.ADA = {
+          priceEur: result.ADA.priceEur,
+          priceUsd: result.ADA.priceUsd,
+          change24hPct: result.ADA.change24h,
+          change24hUsdPct: result.ADA.change24hUsd,
+          asOfIso,
+        };
+      }
+
+      await mergeAndPersistQuotesDiskCache(
+        {
+          updatedAtIso: asOfIso,
+          ...(usdToEur ? { fxRatesToEur: { USD: usdToEur } } : {}),
+          crypto: cryptoDiskPayload,
+        },
+        options?.cacheFilePath
+      ).catch((persistErr) => {
+        console.warn('[MarketService] Échec persistance cache disque crypto:', persistErr);
+      });
+
+      if (!options?.skipMemoryCache) {
+        cache[cacheKey] = { data: result, timestamp: runNow };
+      }
+      return result;
+    } catch (err: any) {
+      console.warn('CoinGecko fetch failed, checking disk cache:', err.message);
+      const diskCache = await readQuotesDiskCache(options?.cacheFilePath).catch(() => null);
+      if (diskCache && Object.keys(diskCache.crypto).length > 0) {
+        const fromDisk: Record<string, CryptoQuote> = {};
+        const cryptoMeta: Array<{
+          sym: 'BTC' | 'ETH' | 'SOL' | 'XRP' | 'ADA';
+          id: string;
+          name: string;
+        }> = [
+          { sym: 'BTC', id: 'bitcoin', name: 'Bitcoin' },
+          { sym: 'ETH', id: 'ethereum', name: 'Ethereum' },
+          { sym: 'SOL', id: 'solana', name: 'Solana' },
+          { sym: 'XRP', id: 'ripple', name: 'XRP' },
+          { sym: 'ADA', id: 'cardano', name: 'Cardano' },
+        ];
+        for (const meta of cryptoMeta) {
+          const entry = diskCache.crypto[meta.sym];
+          if (entry) {
+            fromDisk[meta.sym] = {
+              id: meta.id,
+              symbol: meta.sym,
+              name: meta.name,
+              priceEur: entry.priceEur,
+              priceUsd: entry.priceUsd,
+              change24h: entry.change24hPct,
+              change24hUsd: entry.change24hUsdPct ?? entry.change24hPct,
+              lastUpdated: entry.asOfIso,
+              source: 'disk_cache',
+              asOfIso: entry.asOfIso,
+              isStale: true,
+            };
+          }
+        }
+        if (Object.keys(fromDisk).length > 0) {
+          return fromDisk;
         }
       }
-      if (Object.keys(fromDisk).length > 0) {
-        return fromDisk;
-      }
-    }
 
-    const fallbackIso = new Date(now).toISOString();
-    const fallback: Record<string, CryptoQuote> = {
-      BTC: {
-        id: 'bitcoin',
-        symbol: 'BTC',
-        name: 'Bitcoin',
-        priceEur: 83250,
-        priceUsd: 90200,
-        change24h: 1.85,
-        change24hUsd: 1.9,
-        lastUpdated: fallbackIso,
-        source: 'manual',
-        asOfIso: fallbackIso,
-        isStale: true,
-      },
-      ETH: {
-        id: 'ethereum',
-        symbol: 'ETH',
-        name: 'Ethereum',
-        priceEur: 2480,
-        priceUsd: 2690,
-        change24h: 0.95,
-        change24hUsd: 1.0,
-        lastUpdated: fallbackIso,
-        source: 'manual',
-        asOfIso: fallbackIso,
-        isStale: true,
-      },
-      SOL: {
-        id: 'solana',
-        symbol: 'SOL',
-        name: 'Solana',
-        priceEur: 146.2,
-        priceUsd: 158.5,
-        change24h: 4.1,
-        change24hUsd: 4.2,
-        lastUpdated: fallbackIso,
-        source: 'manual',
-        asOfIso: fallbackIso,
-        isStale: true,
-      },
-    };
-    return fallback;
+      const fallbackIso = new Date(runNow).toISOString();
+      const fallback: Record<string, CryptoQuote> = {
+        BTC: {
+          id: 'bitcoin',
+          symbol: 'BTC',
+          name: 'Bitcoin',
+          priceEur: 83250,
+          priceUsd: 90200,
+          change24h: 1.85,
+          change24hUsd: 1.9,
+          lastUpdated: fallbackIso,
+          source: 'manual',
+          asOfIso: fallbackIso,
+          isStale: true,
+        },
+        ETH: {
+          id: 'ethereum',
+          symbol: 'ETH',
+          name: 'Ethereum',
+          priceEur: 2480,
+          priceUsd: 2690,
+          change24h: 0.95,
+          change24hUsd: 1.0,
+          lastUpdated: fallbackIso,
+          source: 'manual',
+          asOfIso: fallbackIso,
+          isStale: true,
+        },
+        SOL: {
+          id: 'solana',
+          symbol: 'SOL',
+          name: 'Solana',
+          priceEur: 146.2,
+          priceUsd: 158.5,
+          change24h: 4.1,
+          change24hUsd: 4.2,
+          lastUpdated: fallbackIso,
+          source: 'manual',
+          asOfIso: fallbackIso,
+          isStale: true,
+        },
+      };
+      return fallback;
+    }
+  };
+
+  if (!options?.coinGeckoFetcher && !options?.skipMemoryCache && !options?.cacheFilePath) {
+    return dedupeInFlight(cacheKey, runFetch);
   }
+  return runFetch();
 }
 
 // 3. Stock Quotes Batch (Cascade 4 niveaux : Cotations_GF -> Yahoo -> Cache Disque -> Secours/Journal)
@@ -579,9 +669,37 @@ export function clearMarketCache(): number {
   return keys.length;
 }
 
+/**
+ * Invalide de façon ciblée le cache mémoire pour un symbole (et sa résolution ISIN/Yahoo)
+ * sans purger l'ensemble des autres cotations ni le cache crypto/CAC40.
+ */
+export function invalidateMarketSymbol(symbol: string): number {
+  const trimmed = String(symbol || '').trim();
+  if (!trimmed) return 0;
+
+  const upper = trimmed.toUpperCase();
+  const mappedUpper = mapTickerToYahooDefault(upper).toUpperCase();
+  const targets = new Set([upper, mappedUpper]);
+
+  let removed = 0;
+  for (const key of Object.keys(cache)) {
+    const match = /^stock_quote_(?:gf_first|yahoo_first)_(.+)$/.exec(key);
+    if (match && targets.has(match[1].toUpperCase())) {
+      delete cache[key];
+      removed += 1;
+    }
+  }
+  for (const candidate of targets) {
+    if (isinResolutionCache.delete(candidate)) {
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 const DEFAULT_FX_TO_EUR: Record<string, number> = {
   EUR: 1,
-  USD: 1 / 1.085,
+  USD: 1 / DEFAULT_EUR_USD_FALLBACK_RATE,
   GBP: 1.195,
   CHF: 1.068,
 };
@@ -670,6 +788,9 @@ export async function getStockQuotes(
   }));
 
   const defaultYahooFetch = (yahooTicker: string): Promise<any> => {
+    if (!isValidYahooSymbol(yahooTicker)) {
+      return Promise.reject(new Error(`Symbole Yahoo invalide : ${yahooTicker}`));
+    }
     const encoded = encodeURIComponent(yahooTicker);
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`;
     return fetchJson(url);
@@ -679,6 +800,7 @@ export async function getStockQuotes(
   const liveFxRatesToEur: Record<string, number> = { ...diskCache.fxRatesToEur };
   const fxRatesPatch: Record<string, number> = {};
   const quotesPatch: Record<string, DiskCachedQuoteEntry> = {};
+  const inFlightFx = new Map<string, Promise<number>>();
 
   const resolveFxToEur = async (rawCurrency: string): Promise<{ rate: number; divisor: number }> => {
     const trimmed = String(rawCurrency || 'EUR').trim();
@@ -693,35 +815,54 @@ export async function getStockQuotes(
       return { rate: liveFxRatesToEur[cur], divisor };
     }
 
-    const fxYahooPair =
-      cur === 'USD'
-        ? { symbol: 'EURUSD=X', invert: true }
-        : cur === 'GBP'
-          ? { symbol: 'GBPEUR=X', invert: false }
-          : cur === 'CHF'
-            ? { symbol: 'CHFEUR=X', invert: false }
-            : { symbol: `${cur}EUR=X`, invert: false };
-
-    try {
-      const fxJson = await yahooFetch(fxYahooPair.symbol);
-      const rawFxPrice = fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
-      if (typeof rawFxPrice === 'number' && Number.isFinite(rawFxPrice) && rawFxPrice > 0) {
-        const rate = fxYahooPair.invert ? 1 / rawFxPrice : rawFxPrice;
-        const roundedRate = Math.round(rate * 100000) / 100000;
-        liveFxRatesToEur[cur] = roundedRate;
-        fxRatesPatch[cur] = roundedRate;
-        return { rate: roundedRate, divisor };
+    const fetchRateForCurrency = async (): Promise<number> => {
+      if (typeof liveFxRatesToEur[cur] === 'number' && liveFxRatesToEur[cur] > 0 && fxRatesPatch[cur]) {
+        return liveFxRatesToEur[cur];
       }
-    } catch {
-      // Fall back to disk cache or static FX rate
+
+      const fxYahooPair =
+        cur === 'USD'
+          ? { symbol: 'EURUSD=X', invert: true }
+          : cur === 'GBP'
+            ? { symbol: 'GBPEUR=X', invert: false }
+            : cur === 'CHF'
+              ? { symbol: 'CHFEUR=X', invert: false }
+              : { symbol: `${cur}EUR=X`, invert: false };
+
+      try {
+        const fxJson = !options?.yahooFetcher
+          ? await dedupeInFlight(`fx_pair_${cur}`, () => yahooFetch(fxYahooPair.symbol))
+          : await yahooFetch(fxYahooPair.symbol);
+        const rawFxPrice = fxJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+        if (typeof rawFxPrice === 'number' && Number.isFinite(rawFxPrice) && rawFxPrice > 0) {
+          const rate = fxYahooPair.invert ? 1 / rawFxPrice : rawFxPrice;
+          const roundedRate = Math.round(rate * 100000) / 100000;
+          liveFxRatesToEur[cur] = roundedRate;
+          fxRatesPatch[cur] = roundedRate;
+          return roundedRate;
+        }
+      } catch {
+        // Fall back to disk cache or static FX rate
+      }
+
+      const cachedRate = diskCache.fxRatesToEur[cur];
+      if (typeof cachedRate === 'number' && Number.isFinite(cachedRate) && cachedRate > 0) {
+        return cachedRate;
+      }
+
+      return DEFAULT_FX_TO_EUR[cur] ?? 1;
+    };
+
+    let ratePromise = inFlightFx.get(cur);
+    if (!ratePromise) {
+      ratePromise = fetchRateForCurrency().finally(() => {
+        inFlightFx.delete(cur);
+      });
+      inFlightFx.set(cur, ratePromise);
     }
 
-    const cachedRate = diskCache.fxRatesToEur[cur];
-    if (typeof cachedRate === 'number' && Number.isFinite(cachedRate) && cachedRate > 0) {
-      return { rate: cachedRate, divisor };
-    }
-
-    return { rate: DEFAULT_FX_TO_EUR[cur] ?? 1, divisor };
+    const rate = await ratePromise;
+    return { rate, divisor };
   };
 
   const tryGoogleFinance = (sym: string): StockQuote | null => {
@@ -834,12 +975,21 @@ export async function getStockQuotes(
     }
 
     // Niveaux 1 & 2 selon priorité configurée (gf_first par défaut ou yahoo_first)
-    let resolvedQuote: StockQuote | null = null;
-    if (quotePriority === 'yahoo_first') {
-      resolvedQuote = (await tryYahooFinance(sym)) ?? tryGoogleFinance(sym);
-    } else {
-      resolvedQuote = tryGoogleFinance(sym) ?? (await tryYahooFinance(sym));
-    }
+    const canDedupeLive =
+      !options?.skipMemoryCache &&
+      !options?.yahooFetcher &&
+      !options?.yahooSearchFetcher &&
+      !options?.cacheFilePath;
+    const fetchLiveQuote = async (): Promise<StockQuote | null> => {
+      if (quotePriority === 'yahoo_first') {
+        return (await tryYahooFinance(sym)) ?? tryGoogleFinance(sym);
+      }
+      return tryGoogleFinance(sym) ?? (await tryYahooFinance(sym));
+    };
+
+    const resolvedQuote: StockQuote | null = canDedupeLive
+      ? await dedupeInFlight(`stock_quote_live:${quotePriority}:${sym}`, fetchLiveQuote)
+      : await fetchLiveQuote();
 
     if (resolvedQuote) {
       if (!options?.skipMemoryCache) {
@@ -1086,7 +1236,7 @@ export async function getMarketSummary(): Promise<MarketSummary> {
       getStockQuotes(['^GSPC', 'CW8.PA']).catch(() => ({} as Record<string, StockQuote>)),
     ]);
 
-    let eurUsdRate = 1.085;
+    let eurUsdRate = DEFAULT_EUR_USD_FALLBACK_RATE;
     if (crypto.BTC && crypto.BTC.priceEur > 0 && crypto.BTC.priceUsd > 0) {
       eurUsdRate = Math.round((crypto.BTC.priceUsd / crypto.BTC.priceEur) * 10000) / 10000;
     }
@@ -1210,104 +1360,111 @@ export async function getBenchmarkSeries(
     return cache[cacheKey].data;
   }
 
-  const result: Record<string, BenchmarkData> = {};
+  return dedupeInFlight(cacheKey, async () => {
+    const innerNow = Date.now();
+    if (cache[cacheKey] && innerNow - cache[cacheKey].timestamp < BENCHMARK_CACHE_TTL) {
+      return cache[cacheKey].data;
+    }
 
-  const fetchPromises = Object.entries(BENCHMARK_CATALOG).map(async ([key, info]) => {
-    try {
-      const encoded = encodeURIComponent(info.symbol);
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=${targetRange}&interval=${targetInterval}`;
-      const json: any = await fetchJson(url);
-      const chartResult = json?.chart?.result?.[0];
-      const meta = chartResult?.meta;
-      const timestamps: number[] = chartResult?.timestamp || [];
-      const quoteCloses: (number | null)[] = chartResult?.indicators?.quote?.[0]?.close || [];
+    const result: Record<string, BenchmarkData> = {};
 
-      const points: BenchmarkPoint[] = [];
-      for (let i = 0; i < timestamps.length; i++) {
-        const rawClose = quoteCloses[i];
-        if (typeof rawClose === 'number' && !isNaN(rawClose)) {
-          const ts = timestamps[i] * 1000;
-          const d = new Date(ts);
-          const dateStr = d.toISOString().slice(0, 10);
-          points.push({
-            date: dateStr,
-            timestamp: ts,
-            close: Math.round(rawClose * 100) / 100,
+    const fetchPromises = Object.entries(BENCHMARK_CATALOG).map(async ([key, info]) => {
+      try {
+        const encoded = encodeURIComponent(info.symbol);
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=${targetRange}&interval=${targetInterval}`;
+        const json: any = await fetchJson(url);
+        const chartResult = json?.chart?.result?.[0];
+        const meta = chartResult?.meta;
+        const timestamps: number[] = chartResult?.timestamp || [];
+        const quoteCloses: (number | null)[] = chartResult?.indicators?.quote?.[0]?.close || [];
+
+        const points: BenchmarkPoint[] = [];
+        for (let i = 0; i < timestamps.length; i++) {
+          const rawClose = quoteCloses[i];
+          if (typeof rawClose === 'number' && !isNaN(rawClose)) {
+            const ts = timestamps[i] * 1000;
+            const d = new Date(ts);
+            const dateStr = d.toISOString().slice(0, 10);
+            points.push({
+              date: dateStr,
+              timestamp: ts,
+              close: Math.round(rawClose * 100) / 100,
+            });
+          }
+        }
+
+        if (points.length === 0) {
+          throw new Error(`No points found for ${info.symbol}`);
+        }
+
+        const currentPrice = meta?.regularMarketPrice ?? points[points.length - 1].close;
+        const prevClose = meta?.chartPreviousClose ?? meta?.previousClose ?? (points.length > 1 ? points[points.length - 2].close : currentPrice);
+        const change = currentPrice - prevClose;
+        const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
+
+        result[key] = {
+          id: key,
+          symbol: info.symbol,
+          name: info.name,
+          shortName: info.shortName,
+          category: info.category,
+          currency: meta?.currency || info.currency,
+          currentPrice: Math.round(currentPrice * 100) / 100,
+          change: Math.round(change * 100) / 100,
+          changePercent: Math.round(changePercent * 100) / 100,
+          points,
+        };
+      } catch (err: any) {
+        console.warn(`Failed to fetch benchmark ${key} (${info.symbol}):`, err.message);
+        // Generate synthetic points from baseline for resilient preview
+        const basePrices: Record<string, number> = {
+          CAC40: 8065,
+          CAC40GR: 143.5,
+          SP500: 7650,
+          NASDAQ100: 720,
+          MSCI_WORLD: 692,
+          EUROSTOXX50: 6230,
+        };
+        const base = basePrices[key] || 1000;
+        const mockPoints: BenchmarkPoint[] = [];
+        const numDays = targetRange === '1mo' ? 22 : targetRange === '3mo' ? 66 : 130;
+        const startMs = innerNow - numDays * 24 * 3600 * 1000;
+
+        let p = base * 0.95;
+        for (let i = 0; i <= numDays; i++) {
+          const d = new Date(startMs + i * 24 * 3600 * 1000);
+          // skip weekends
+          if (d.getDay() === 0 || d.getDay() === 6) continue;
+          const drift = 1 + (Math.sin(i / 10) * 0.005) + ((i / numDays) * 0.08);
+          p = Math.round(base * drift * 100) / 100;
+          mockPoints.push({
+            date: d.toISOString().slice(0, 10),
+            timestamp: d.getTime(),
+            close: p,
           });
         }
+
+        const cur = mockPoints[mockPoints.length - 1]?.close || base;
+        const prev = mockPoints[mockPoints.length - 2]?.close || cur;
+        result[key] = {
+          id: key,
+          symbol: info.symbol,
+          name: info.name,
+          shortName: info.shortName,
+          category: info.category,
+          currency: info.currency,
+          currentPrice: cur,
+          change: Math.round((cur - prev) * 100) / 100,
+          changePercent: Math.round(((cur - prev) / prev) * 10000) / 100,
+          points: mockPoints,
+        };
       }
+    });
 
-      if (points.length === 0) {
-        throw new Error(`No points found for ${info.symbol}`);
-      }
-
-      const currentPrice = meta?.regularMarketPrice ?? points[points.length - 1].close;
-      const prevClose = meta?.chartPreviousClose ?? meta?.previousClose ?? (points.length > 1 ? points[points.length - 2].close : currentPrice);
-      const change = currentPrice - prevClose;
-      const changePercent = prevClose > 0 ? (change / prevClose) * 100 : 0;
-
-      result[key] = {
-        id: key,
-        symbol: info.symbol,
-        name: info.name,
-        shortName: info.shortName,
-        category: info.category,
-        currency: meta?.currency || info.currency,
-        currentPrice: Math.round(currentPrice * 100) / 100,
-        change: Math.round(change * 100) / 100,
-        changePercent: Math.round(changePercent * 100) / 100,
-        points,
-      };
-    } catch (err: any) {
-      console.warn(`Failed to fetch benchmark ${key} (${info.symbol}):`, err.message);
-      // Generate synthetic points from baseline for resilient preview
-      const basePrices: Record<string, number> = {
-        CAC40: 8065,
-        CAC40GR: 143.5,
-        SP500: 7650,
-        NASDAQ100: 720,
-        MSCI_WORLD: 692,
-        EUROSTOXX50: 6230,
-      };
-      const base = basePrices[key] || 1000;
-      const mockPoints: BenchmarkPoint[] = [];
-      const numDays = targetRange === '1mo' ? 22 : targetRange === '3mo' ? 66 : 130;
-      const startMs = now - numDays * 24 * 3600 * 1000;
-
-      let p = base * 0.95;
-      for (let i = 0; i <= numDays; i++) {
-        const d = new Date(startMs + i * 24 * 3600 * 1000);
-        // skip weekends
-        if (d.getDay() === 0 || d.getDay() === 6) continue;
-        const drift = 1 + (Math.sin(i / 10) * 0.005) + ((i / numDays) * 0.08);
-        p = Math.round(base * drift * 100) / 100;
-        mockPoints.push({
-          date: d.toISOString().slice(0, 10),
-          timestamp: d.getTime(),
-          close: p,
-        });
-      }
-
-      const cur = mockPoints[mockPoints.length - 1]?.close || base;
-      const prev = mockPoints[mockPoints.length - 2]?.close || cur;
-      result[key] = {
-        id: key,
-        symbol: info.symbol,
-        name: info.name,
-        shortName: info.shortName,
-        category: info.category,
-        currency: info.currency,
-        currentPrice: cur,
-        change: Math.round((cur - prev) * 100) / 100,
-        changePercent: Math.round(((cur - prev) / prev) * 10000) / 100,
-        points: mockPoints,
-      };
-    }
+    await Promise.all(fetchPromises);
+    cache[cacheKey] = { data: result, timestamp: innerNow };
+    return result;
   });
-
-  await Promise.all(fetchPromises);
-  cache[cacheKey] = { data: result, timestamp: now };
-  return result;
 }
 
 export interface ResolveMarketDataForLedgerOptions {
@@ -1328,71 +1485,29 @@ export interface ResolveMarketDataForLedgerOptions {
  * - récupère les cotations live (cascade 4 niveaux Cotations_GF -> Yahoo -> Cache Disque)
  * - récupère les cours crypto & FX EUR/USD live avec repli sur le cache disque
  */
-export async function resolveMarketDataForLedger(
-  ledger: LedgerData,
-  options?: ResolveMarketDataForLedgerOptions
-): Promise<ValuationMarketData> {
-  const activeSymbols = collectActiveLedgerQuoteSymbols(ledger);
-  const fetchQuotes = options?.fetchStockQuotesFn ?? getStockQuotes;
-  const fetchSummary =
-    options?.fetchMarketSummaryFn ?? (() => getMarketSummary().catch(() => null));
-
-  const [diskCache, summary, liveQuotes] = await Promise.all([
-    readQuotesDiskCache(options?.quotesCacheFilePath).catch(() => null),
-    fetchSummary().catch(() => null),
-    activeSymbols.length > 0
-      ? fetchQuotes(activeSymbols, {
-          quotePriority: options?.quotePriority,
-          cotationsGfRows: options?.cotationsGfRows,
-          cacheFilePath: options?.quotesCacheFilePath,
-        }).catch(() => ({} as Record<string, StockQuote>))
-      : Promise.resolve({} as Record<string, StockQuote>),
-  ]);
-
-  const quotes: ValuationMarketData['quotes'] = {};
-
-  // 1. Repli cache disque (marqué stale par défaut tant qu'aucune cotation live ne l'écrase)
-  if (diskCache?.quotes) {
-    for (const [k, q] of Object.entries(diskCache.quotes) as Array<
-      [string, DiskCachedQuoteEntry]
-    >) {
-      if (q && typeof q.price === 'number' && Number.isFinite(q.price) && q.price > 0) {
-        quotes[k] = {
-          price: q.price,
-          priceEur: typeof q.priceEur === 'number' && q.priceEur > 0 ? q.priceEur : undefined,
-          currency: q.currency,
-          change: q.change,
-          isStale: true,
-          asOfIso: q.asOfIso,
-        };
-      }
-    }
-  }
-
-  // 2. Cotations live / cascade 4 niveaux (prioritaires sur le cache disque brut)
-  for (const [reqKey, q] of Object.entries(liveQuotes)) {
-    if (!q || typeof q.price !== 'number' || !Number.isFinite(q.price) || q.price <= 0) continue;
-    const entry = {
-      price: q.price,
-      priceEur: typeof q.priceEur === 'number' && q.priceEur > 0 ? q.priceEur : undefined,
-      currency: q.currency,
-      change: q.change,
-      isStale: Boolean(q.isStale),
-      asOfIso: q.asOfIso,
-    };
-    quotes[reqKey] = entry;
-    if (q.ticker && q.ticker !== reqKey) {
-      quotes[q.ticker] = entry;
-    }
-  }
-
-  // 3. Taux FX exprimés en unités de devise par 1 EUR (ex. USD ≈ 1.08)
+/**
+ * Résolution légère des seuls taux de change (sans cotations boursières ni CAC40),
+ * utilisée notamment lors de la mise à jour d'un compte hors-bourse libellé en USD/devise.
+ */
+export async function resolveFxRatesOnly(
+  quotesCacheFilePath?: string,
+  fetchCryptoFn?: () => Promise<Record<string, CryptoQuote> | null>
+): Promise<Record<string, number>> {
   const fxRates: Record<string, number> = {
     EUR: 1,
-    USD: 1.08,
+    USD: DEFAULT_EUR_USD_FALLBACK_RATE,
     GBP: round2(1 / DEFAULT_FX_TO_EUR.GBP),
     CHF: round2(1 / DEFAULT_FX_TO_EUR.CHF),
   };
+
+  const [diskCache, cryptoMap] = await Promise.all([
+    readQuotesDiskCache(quotesCacheFilePath).catch(() => null),
+    (fetchCryptoFn
+      ? fetchCryptoFn()
+      : getCryptoMarketData({ cacheFilePath: quotesCacheFilePath })
+    ).catch(() => null),
+  ]);
+
   if (diskCache?.fxRatesToEur) {
     for (const [ccy, eurPerUnit] of Object.entries(diskCache.fxRatesToEur)) {
       const upper = ccy.trim().toUpperCase();
@@ -1401,44 +1516,141 @@ export async function resolveMarketDataForLedger(
       }
     }
   }
-  if (summary?.eurUsd?.rate && Number.isFinite(summary.eurUsd.rate) && summary.eurUsd.rate > 0) {
-    fxRates.USD = summary.eurUsd.rate;
+
+  const btc = cryptoMap?.BTC;
+  if (btc && btc.priceEur > 0 && btc.priceUsd > 0) {
+    fxRates.USD = Math.round((btc.priceUsd / btc.priceEur) * 10000) / 10000;
   }
 
-  // 4. Cotations Crypto (cache disque puis live)
-  const crypto: NonNullable<ValuationMarketData['crypto']> = {};
-  if (diskCache?.crypto) {
-    for (const [sym, c] of Object.entries(diskCache.crypto) as Array<
-      [string, { priceEur: number; priceUsd?: number; change24hPct?: number }]
-    >) {
-      if (c && typeof c.priceEur === 'number' && Number.isFinite(c.priceEur) && c.priceEur > 0) {
-        crypto[sym.toUpperCase()] = {
-          priceEur: c.priceEur,
-          priceUsd: c.priceUsd,
-          change24hPct: c.change24hPct,
-          isStale: true,
-        };
-      }
-    }
-  }
-  if (summary?.crypto) {
-    for (const [sym, q] of Object.entries(summary.crypto) as Array<[string, CryptoQuote]>) {
-      if (q && typeof q.priceEur === 'number' && Number.isFinite(q.priceEur) && q.priceEur > 0) {
-        crypto[sym.toUpperCase()] = {
-          priceEur: q.priceEur,
-          priceUsd: q.priceUsd,
-          change24hPct: q.change24h,
-          isStale: Boolean(q.isStale),
-        };
-      }
-    }
-  }
+  return fxRates;
+}
 
-  return {
-    quotes,
-    fxRates,
-    crypto,
+export async function resolveMarketDataForLedger(
+  ledger: LedgerData,
+  options?: ResolveMarketDataForLedgerOptions
+): Promise<ValuationMarketData> {
+  const runResolve = async (): Promise<ValuationMarketData> => {
+    const activeSymbols = collectActiveLedgerQuoteSymbols(ledger);
+    const fetchQuotes = options?.fetchStockQuotesFn ?? getStockQuotes;
+    const fetchSummary =
+      options?.fetchMarketSummaryFn ?? (() => getMarketSummary().catch(() => null));
+
+    const [diskCache, summary, liveQuotes] = await Promise.all([
+      readQuotesDiskCache(options?.quotesCacheFilePath).catch(() => null),
+      fetchSummary().catch(() => null),
+      activeSymbols.length > 0
+        ? fetchQuotes(activeSymbols, {
+            quotePriority: options?.quotePriority,
+            cotationsGfRows: options?.cotationsGfRows,
+            cacheFilePath: options?.quotesCacheFilePath,
+          }).catch(() => ({} as Record<string, StockQuote>))
+        : Promise.resolve({} as Record<string, StockQuote>),
+    ]);
+
+    const quotes: ValuationMarketData['quotes'] = {};
+
+    // 1. Repli cache disque (marqué stale par défaut tant qu'aucune cotation live ne l'écrase)
+    if (diskCache?.quotes) {
+      for (const [k, q] of Object.entries(diskCache.quotes) as Array<
+        [string, DiskCachedQuoteEntry]
+      >) {
+        if (q && typeof q.price === 'number' && Number.isFinite(q.price) && q.price > 0) {
+          quotes[k] = {
+            price: q.price,
+            priceEur: typeof q.priceEur === 'number' && q.priceEur > 0 ? q.priceEur : undefined,
+            currency: q.currency,
+            change: q.change,
+            isStale: true,
+            asOfIso: q.asOfIso,
+          };
+        }
+      }
+    }
+
+    // 2. Cotations live / cascade 4 niveaux (prioritaires sur le cache disque brut)
+    for (const [reqKey, q] of Object.entries(liveQuotes)) {
+      if (!q || typeof q.price !== 'number' || !Number.isFinite(q.price) || q.price <= 0) continue;
+      const entry = {
+        price: q.price,
+        priceEur: typeof q.priceEur === 'number' && q.priceEur > 0 ? q.priceEur : undefined,
+        currency: q.currency,
+        change: q.change,
+        isStale: Boolean(q.isStale),
+        asOfIso: q.asOfIso,
+      };
+      quotes[reqKey] = entry;
+      if (q.ticker && q.ticker !== reqKey) {
+        quotes[q.ticker] = entry;
+      }
+    }
+
+    // 3. Taux FX exprimés en unités de devise par 1 EUR (ex. USD ≈ 1.08)
+    const fxRates: Record<string, number> = {
+      EUR: 1,
+      USD: DEFAULT_EUR_USD_FALLBACK_RATE,
+      GBP: round2(1 / DEFAULT_FX_TO_EUR.GBP),
+      CHF: round2(1 / DEFAULT_FX_TO_EUR.CHF),
+    };
+    if (diskCache?.fxRatesToEur) {
+      for (const [ccy, eurPerUnit] of Object.entries(diskCache.fxRatesToEur)) {
+        const upper = ccy.trim().toUpperCase();
+        if (upper && upper !== 'EUR' && typeof eurPerUnit === 'number' && eurPerUnit > 0) {
+          fxRates[upper] = Math.round((1 / eurPerUnit) * 100000) / 100000;
+        }
+      }
+    }
+    if (summary?.eurUsd?.rate && Number.isFinite(summary.eurUsd.rate) && summary.eurUsd.rate > 0) {
+      fxRates.USD = summary.eurUsd.rate;
+    }
+
+    // 4. Cotations Crypto (cache disque puis live)
+    const crypto: NonNullable<ValuationMarketData['crypto']> = {};
+    if (diskCache?.crypto) {
+      for (const [sym, c] of Object.entries(diskCache.crypto) as Array<
+        [string, { priceEur: number; priceUsd?: number; change24hPct?: number }]
+      >) {
+        if (c && typeof c.priceEur === 'number' && Number.isFinite(c.priceEur) && c.priceEur > 0) {
+          crypto[sym.toUpperCase()] = {
+            priceEur: c.priceEur,
+            priceUsd: c.priceUsd,
+            change24hPct: c.change24hPct,
+            isStale: true,
+          };
+        }
+      }
+    }
+    if (summary?.crypto) {
+      for (const [sym, q] of Object.entries(summary.crypto) as Array<[string, CryptoQuote]>) {
+        if (q && typeof q.priceEur === 'number' && Number.isFinite(q.priceEur) && q.priceEur > 0) {
+          crypto[sym.toUpperCase()] = {
+            priceEur: q.priceEur,
+            priceUsd: q.priceUsd,
+            change24hPct: q.change24h,
+            isStale: Boolean(q.isStale),
+          };
+        }
+      }
+    }
+
+    return {
+      quotes,
+      fxRates,
+      crypto,
+    };
   };
+
+  const canDedupe =
+    !options?.fetchStockQuotesFn &&
+    !options?.fetchMarketSummaryFn &&
+    !options?.quotesCacheFilePath &&
+    !options?.cotationsGfRows;
+  if (canDedupe) {
+    return dedupeInFlight(
+      `ledger_market:${ledger.updatedAt}:${options?.quotePriority ?? 'default'}`,
+      runResolve
+    );
+  }
+  return runResolve();
 }
 
 export interface QuoteSymbolPreviewResult {

@@ -1,5 +1,6 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { getClientIp } from '../authService';
 import {
   analyzePortfolio,
   askPortfolioQuestion,
@@ -107,6 +108,65 @@ function initSseResponse(res: Response): AbortController {
 }
 
 export const geminiRoutes = Router();
+
+const GEMINI_RATE_WINDOW_MS = 60_000;
+const GEMINI_MAX_REQUESTS_PER_WINDOW = 20;
+const GEMINI_MAX_BODY_CHARS = 512 * 1024;
+const geminiAttemptsByIp = new Map<string, { count: number; windowStart: number }>();
+
+export function resetGeminiRateLimitForTests(): void {
+  geminiAttemptsByIp.clear();
+}
+
+function cleanupGeminiRateLimits(now: number): void {
+  if (geminiAttemptsByIp.size < 200) return;
+  for (const [ip, entry] of geminiAttemptsByIp.entries()) {
+    if (now - entry.windowStart >= GEMINI_RATE_WINDOW_MS) {
+      geminiAttemptsByIp.delete(ip);
+    }
+  }
+}
+
+export function geminiInferenceRateLimit(req: Request, res: Response, next: NextFunction): void {
+  const payloadSize = JSON.stringify(req.body ?? {}).length;
+  if (payloadSize > GEMINI_MAX_BODY_CHARS) {
+    res.status(413).json({
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'Le contexte transmis à Gemini dépasse la limite autorisée (512 Ko).',
+    });
+    return;
+  }
+
+  const now = Date.now();
+  cleanupGeminiRateLimits(now);
+  const ip = getClientIp(req);
+  const existing = geminiAttemptsByIp.get(ip);
+
+  if (!existing || now - existing.windowStart >= GEMINI_RATE_WINDOW_MS) {
+    geminiAttemptsByIp.set(ip, { count: 1, windowStart: now });
+    next();
+    return;
+  }
+
+  if (existing.count >= GEMINI_MAX_REQUESTS_PER_WINDOW) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((GEMINI_RATE_WINDOW_MS - (now - existing.windowStart)) / 1000)
+    );
+    res.setHeader('Retry-After', String(retryAfterSeconds));
+    res.status(429).json({
+      success: false,
+      code: 'GEMINI_RATE_LIMITED',
+      error: 'Trop de requêtes IA en moins d’une minute. Réessayez dans quelques secondes.',
+      retryAfterSeconds,
+    });
+    return;
+  }
+
+  existing.count += 1;
+  next();
+}
 
 // --- Gemini API Key & Model Profiles Endpoints ---
 
@@ -231,7 +291,7 @@ geminiRoutes.post('/gemini/models', async (req: Request, res: Response) => {
 
 // --- Gemini AI Endpoints ---
 
-geminiRoutes.post('/analyze-portfolio', async (req: Request, res: Response) => {
+geminiRoutes.post('/analyze-portfolio', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, analyzePortfolioBodySchema, req.body ?? {});
     if (!bodyData) return;
@@ -250,7 +310,7 @@ geminiRoutes.post('/analyze-portfolio', async (req: Request, res: Response) => {
   }
 });
 
-geminiRoutes.post('/ask-gemini', async (req: Request, res: Response) => {
+geminiRoutes.post('/ask-gemini', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, askGeminiBodySchema, req.body ?? {});
     if (!bodyData) return;
@@ -273,7 +333,7 @@ geminiRoutes.post('/ask-gemini', async (req: Request, res: Response) => {
   }
 });
 
-geminiRoutes.post('/ask-gemini/stream', async (req: Request, res: Response) => {
+geminiRoutes.post('/ask-gemini/stream', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   const bodyData = validateOrRespond(res, askGeminiBodySchema, req.body ?? {});
   if (!bodyData) return;
 
@@ -311,7 +371,7 @@ geminiRoutes.post('/ask-gemini/stream', async (req: Request, res: Response) => {
   }
 });
 
-geminiRoutes.post('/evaluate-stock-retirement', async (req: Request, res: Response) => {
+geminiRoutes.post('/evaluate-stock-retirement', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, evaluateStockRetirementBodySchema, req.body ?? {});
     if (!bodyData) return;
@@ -336,7 +396,7 @@ geminiRoutes.post('/evaluate-stock-retirement', async (req: Request, res: Respon
   }
 });
 
-geminiRoutes.post('/evaluate-stock-retirement/stream', async (req: Request, res: Response) => {
+geminiRoutes.post('/evaluate-stock-retirement/stream', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   const bodyData = validateOrRespond(res, evaluateStockRetirementBodySchema, req.body ?? {});
   if (!bodyData) return;
 
@@ -379,7 +439,7 @@ geminiRoutes.post('/evaluate-stock-retirement/stream', async (req: Request, res:
   }
 });
 
-geminiRoutes.post('/project-wealth', async (req: Request, res: Response) => {
+geminiRoutes.post('/project-wealth', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, projectWealthBodySchema, req.body ?? {});
     if (!bodyData) return;
@@ -398,7 +458,7 @@ geminiRoutes.post('/project-wealth', async (req: Request, res: Response) => {
 
 // --- FinDash v4.0 — Conseiller d'Investissement IA ---
 
-geminiRoutes.post('/ai/investment-plan', async (req: Request, res: Response) => {
+geminiRoutes.post('/ai/investment-plan', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, investmentPlanRequestSchema, req.body ?? {});
     if (!bodyData) return;
@@ -421,7 +481,7 @@ geminiRoutes.post('/ai/investment-plan', async (req: Request, res: Response) => 
   }
 });
 
-geminiRoutes.post('/ai/investment-refine', async (req: Request, res: Response) => {
+geminiRoutes.post('/ai/investment-refine', geminiInferenceRateLimit, async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, investmentRefineRequestSchema, req.body ?? {});
     if (!bodyData) return;

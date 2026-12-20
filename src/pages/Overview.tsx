@@ -1,6 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { motion } from 'framer-motion';
 import { fetchSheetData, apiFetch } from '../services/googleSheets';
 import type { SheetRow } from '../services/financialParsers';
 import {
@@ -12,8 +11,7 @@ import {
   type MarketSummary,
 } from '../services/marketApi';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
-import { PieChart, Pie, Cell, Tooltip } from 'recharts';
-import { ChartContainer } from '../components/ui/ChartContainer';
+import { OverviewAllocationDonut } from '../components/OverviewAllocationDonut';
 import {
   AlertCircle,
   ArrowRight,
@@ -25,7 +23,6 @@ import {
   Layers,
   ListFilter,
   Lock,
-  PieChart as PieIcon,
   RefreshCw,
   Save,
   Search,
@@ -38,7 +35,6 @@ import {
   Wallet,
   Home,
 } from 'lucide-react';
-import OverviewHistoryChart from '../components/OverviewHistoryChart';
 import { SnapshotPatrimoineModal } from '../components/SnapshotPatrimoineModal';
 import { OverviewActionCenter } from '../components/OverviewActionCenter';
 import { BilanVivantTable } from '../components/BilanVivantTable';
@@ -68,6 +64,7 @@ import type {
 } from '../services/bilanVivantEngine';
 
 const PatrimoineHealthBanner = lazy(() => import('../components/PatrimoineHealthBanner'));
+const OverviewHistoryChart = lazy(() => import('../components/OverviewHistoryChart'));
 
 const HERO_HORIZON_OPTIONS: ReadonlyArray<{ id: HeroVariationHorizon; label: string }> = [
   { id: 'LAST', label: 'Dernier' },
@@ -184,10 +181,6 @@ interface ChartCategorySlice {
   share: number;
   color: string;
   count: number;
-}
-
-interface AllocationTooltipItem {
-  payload?: ChartCategorySlice;
 }
 
 const CATEGORY_CONFIG: Record<
@@ -432,7 +425,6 @@ export default function Overview() {
   >(initialDispo);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
-  const [activePieIndex, setActivePieIndex] = useState<number | null>(null);
   const [overviewTab, setOverviewTab] = useState<'synthese' | 'inventaire' | 'tout'>('synthese');
 
   useEffect(() => {
@@ -1244,6 +1236,14 @@ export default function Overview() {
     setOverviewTab('inventaire');
   }, []);
 
+  const handleSelectAllocationCategory = useCallback(
+    (categoryKey: string) => {
+      setSelectedCategoryFilter(categoryKey);
+      if (overviewTab === 'synthese') setOverviewTab('inventaire');
+    },
+    [overviewTab]
+  );
+
   const peaShareOfEquitiesPct =
     effectiveConsolidatedEquities > 0
       ? (localCashStats.peaLockedStocksEur / effectiveConsolidatedEquities) * 100
@@ -1281,43 +1281,12 @@ export default function Overview() {
     );
   }
 
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    visible: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.06,
-        delayChildren: 0.03,
-      },
-    },
-  };
-
-  const itemVariants = {
-    hidden: { opacity: 0, y: 12 },
-    visible: {
-      opacity: 1,
-      y: 0,
-      transition: {
-        duration: 0.4,
-        ease: [0.25, 0.1, 0.25, 1] as const,
-      },
-    },
-  };
-
   return (
-    <motion.div
-      variants={containerVariants}
-      initial="hidden"
-      animate="visible"
-      className="space-y-8 pb-16"
-    >
+    <div className="space-y-8 pb-16">
       {/* ====================================================================
           ÉTAGE 1 — En-tête épuré & Carte Héros (Lecture en 3 secondes)
           ==================================================================== */}
-      <motion.div
-        variants={itemVariants}
-        className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
-      >
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
@@ -1376,12 +1345,11 @@ export default function Overview() {
             <ArrowRight className="w-4 h-4 shrink-0" aria-hidden="true" />
           </Link>
         </div>
-      </motion.div>
+      </div>
 
       {/* Hero Net Worth Card */}
-      <motion.section
+      <section
         aria-label="Synthèse de la valeur nette du patrimoine"
-        variants={itemVariants}
         className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-zinc-900 via-zinc-900/90 to-zinc-950 border border-white/10 p-6 sm:p-8 shadow-xl"
       >
         <div
@@ -1620,7 +1588,7 @@ export default function Overview() {
             <ArrowRight className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
           </button>
         </div>
-      </motion.section>
+      </section>
 
       {/* ====================================================================
           ÉTAGE 1b / 2 — Centre d'Action unifié (replié par défaut)
@@ -1638,7 +1606,7 @@ export default function Overview() {
         </div>
       )}
 
-      <motion.div variants={itemVariants}>
+      <div>
         <OverviewActionCenter
           isUsingCachedFallback={isLocalLedgerActive ? false : isUsingCachedFallback}
           isLoading={loading}
@@ -1661,15 +1629,12 @@ export default function Overview() {
             }
           }}
         />
-      </motion.div>
+      </div>
 
       {/* ====================================================================
           ÉTAGE 3 — Bilan Vivant, Graphiques Principaux & Bloc PEA Enfants
           ==================================================================== */}
-      <motion.div
-        variants={itemVariants}
-        className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3"
-      >
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
         <div
           role="tablist"
           aria-label="Sections de la vue d'ensemble"
@@ -1711,12 +1676,12 @@ export default function Overview() {
             Filtre actif · {displayItems.length} résultat{displayItems.length > 1 ? 's' : ''} →
           </button>
         )}
-      </motion.div>
+      </div>
 
       {(overviewTab === 'synthese' || overviewTab === 'tout') && (
         <>
           {/* Bilan Vivant & Match Marché par poche */}
-          <motion.div variants={itemVariants} className="space-y-4">
+          <div className="space-y-4">
             <BilanVivantTable
               bilanInput={bilanInput}
               benchmarksLoading={benchmarksLoading}
@@ -1769,144 +1734,27 @@ export default function Overview() {
                 </CardContent>
               </Card>
             )}
-          </motion.div>
+          </div>
 
           {/* Graphiques Principaux : Évolution Historique */}
           {historyRaw && historyRaw.length > 0 && (
-            <motion.div variants={itemVariants}>
+            <Suspense fallback={<SkeletonBlock className="h-[340px] w-full rounded-2xl" />}>
               <OverviewHistoryChart
                 historyRaw={historyRaw}
                 currentNetWorth={metrics.netWorth}
               />
-            </motion.div>
+            </Suspense>
           )}
 
           {/* Graphiques Principaux : Répartition Donut & Piliers Principaux */}
-          <motion.div variants={itemVariants} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <Card className="lg:col-span-6 bg-zinc-900/60 border-white/10">
-              <CardHeader className="pb-2">
-                <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <PieIcon className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-                  <span>Répartition par Classe d&apos;Actifs</span>
-                </CardTitle>
-                <CardDescription>
-                  Pondération brute de votre patrimoine foyer (espèces PEA incluses)
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-4 min-h-[280px]">
-                  <div className="md:col-span-7 relative flex items-center justify-center h-[250px] w-full min-w-0">
-                    <ChartContainer>
-                      <PieChart>
-                        <Pie
-                          data={metrics.chartData}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={64}
-                          outerRadius={100}
-                          paddingAngle={3}
-                          dataKey="value"
-                          nameKey="name"
-                          stroke="#18181b"
-                          strokeWidth={2}
-                          isAnimationActive={true}
-                          animationDuration={700}
-                          animationEasing="ease-out"
-                          onMouseEnter={(_, index) => setActivePieIndex(index)}
-                          onMouseLeave={() => setActivePieIndex(null)}
-                        >
-                          {metrics.chartData.map((entry, index) => (
-                            <Cell
-                              key={entry.key}
-                              fill={entry.color}
-                              className="transition-all duration-200 cursor-pointer"
-                              style={{
-                                filter: activePieIndex === index ? 'brightness(1.2)' : 'brightness(1)',
-                                transform: activePieIndex === index ? 'scale(1.03)' : 'scale(1)',
-                                transformOrigin: 'center center',
-                              }}
-                            />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          content={({ active, payload }) => {
-                            const typedPayload = payload as ReadonlyArray<AllocationTooltipItem> | undefined;
-                            const slice = active && typedPayload ? typedPayload[0]?.payload : undefined;
-                            if (!slice) return null;
-                            return (
-                              <div className="p-3 bg-zinc-900 border border-zinc-700 rounded-xl shadow-xl text-xs space-y-1">
-                                <div className="font-semibold text-zinc-100 flex items-center gap-2">
-                                  <span
-                                    className="w-2.5 h-2.5 rounded-full"
-                                    style={{ backgroundColor: slice.color }}
-                                  />
-                                  <span>{slice.name}</span>
-                                </div>
-                                <div className="text-sm font-bold font-mono tabular-nums text-white">
-                                  {formatEUR(slice.value)}
-                                </div>
-                                <div className="text-zinc-400 font-mono tabular-nums">
-                                  {slice.share.toFixed(1)}% du patrimoine
-                                </div>
-                              </div>
-                            );
-                          }}
-                        />
-                      </PieChart>
-                    </ChartContainer>
-
-                    <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                      <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-                        Total Brut
-                      </span>
-                      <span className="text-sm sm:text-base font-bold font-mono tabular-nums text-zinc-100">
-                        {formatEUR(metrics.grossAssets, { compact: true })}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="md:col-span-5 space-y-2">
-                    {metrics.chartData.map((cat, idx) => (
-                      <button
-                        type="button"
-                        key={cat.key}
-                        aria-pressed={selectedCategoryFilter === cat.key}
-                        onClick={() => {
-                          setSelectedCategoryFilter(cat.key);
-                          if (overviewTab === 'synthese') setOverviewTab('inventaire');
-                        }}
-                        onMouseEnter={() => setActivePieIndex(idx)}
-                        onMouseLeave={() => setActivePieIndex(null)}
-                        className={`w-full text-left p-2 rounded-lg cursor-pointer transition-all border ${
-                          selectedCategoryFilter === cat.key
-                            ? 'bg-zinc-800/80 border-emerald-500/40'
-                            : 'bg-zinc-900/40 border-transparent hover:bg-zinc-800/40'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-medium text-zinc-300 flex items-center gap-1.5 truncate">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: cat.color }}
-                            />
-                            <span className="truncate">{cat.name}</span>
-                          </span>
-                          <span className="font-mono tabular-nums font-semibold text-zinc-100">
-                            {cat.share.toFixed(1)}%
-                          </span>
-                        </div>
-                        <div className="w-full bg-zinc-800 h-1.5 rounded-full mt-1.5 overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none"
-                            style={{ width: `${cat.share}%`, backgroundColor: cat.color }}
-                          />
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <OverviewAllocationDonut
+              chartData={metrics.chartData}
+              grossAssets={metrics.grossAssets}
+              selectedCategoryFilter={selectedCategoryFilter}
+              onSelectCategory={handleSelectAllocationCategory}
+              formatEUR={formatEUR}
+            />
 
             {/* Piliers Principaux du Patrimoine */}
             <Card className="lg:col-span-6 bg-zinc-900/60 border-white/10 flex flex-col justify-between">
@@ -1982,11 +1830,10 @@ export default function Overview() {
                 })}
               </CardContent>
             </Card>
-          </motion.div>
+          </div>
 
           {/* Bloc Isolé PEA Enfants (Strictement hors patrimoine personnel & foyer) */}
-          <motion.section
-            variants={itemVariants}
+          <section
             aria-labelledby={childrenSectionId}
             className="rounded-2xl bg-zinc-900/60 border border-amber-500/25 p-5 sm:p-6 shadow-sm space-y-4"
           >
@@ -2095,10 +1942,10 @@ export default function Overview() {
                 </div>
               </div>
             </div>
-          </motion.section>
+          </section>
 
           {/* Objectif Rente Passive & FIRE 4 % (Lazy Loaded sous la ligne de flottaison) */}
-          <motion.div variants={itemVariants} className="cv-auto">
+          <div className="cv-auto">
             <Suspense fallback={<SkeletonBlock className="h-36 w-full rounded-2xl" />}>
               <PatrimoineHealthBanner
                 mode="fire-only"
@@ -2111,11 +1958,11 @@ export default function Overview() {
                 annualCrowdfundingInterestEur={crowdfundingAnnualInterestEur}
               />
             </Suspense>
-          </motion.div>
+          </div>
 
           {/* Répartition par Type de Support (Google Sheet + Cash PEA) */}
           {metrics.typeBreakdown.length > 0 && (
-            <motion.div variants={itemVariants} className="cv-auto">
+            <div className="cv-auto">
               <Card className="bg-zinc-900/60 border-white/10">
                 <CardHeader className="pb-3">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -2215,13 +2062,13 @@ export default function Overview() {
                   </div>
                 </CardContent>
               </Card>
-            </motion.div>
+            </div>
           )}
         </>
       )}
 
       {(overviewTab === 'inventaire' || overviewTab === 'tout') && (
-        <motion.div variants={itemVariants} className="cv-auto">
+        <div className="cv-auto">
           <Card className="bg-zinc-900/60 border-white/10">
             <CardHeader>
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -2593,7 +2440,7 @@ export default function Overview() {
               </div>
             </CardContent>
           </Card>
-        </motion.div>
+        </div>
       )}
 
       <SnapshotPatrimoineModal
@@ -2603,6 +2450,6 @@ export default function Overview() {
         items={patrimoineSnapshotItems}
         onSaved={() => void loadData()}
       />
-    </motion.div>
+    </div>
   );
 }

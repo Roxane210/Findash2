@@ -233,83 +233,96 @@ describe('FinDash v4.3.1 — Lot 1 Sécurité NAS, Correctifs & Performance', ()
   });
 
   describe('compressionMiddleware — Compression native br et gzip', () => {
-    it('compresse en gzip et brotli les payloads JSON >= 1 Ko et ignore les petites réponses', () => {
-      const invokeCompression = (acceptEncoding: string, payload: unknown) => {
-        const headersMap = new Map<string, string>();
-        const sentChunks: Buffer[] = [];
-        const varyHeaders: string[] = [];
+    it('compresse de manière asynchrone en gzip et brotli les payloads JSON >= 1 Ko, ignore les petites réponses et laisse passer SSE', async () => {
+      const invokeCompression = (
+        acceptEncoding: string,
+        payload: unknown,
+        contentType = 'application/json; charset=utf-8'
+      ) =>
+        new Promise<{
+          varyHeaders: string[];
+          headers: Map<string, string>;
+          body: Buffer;
+        }>((resolve) => {
+          const headersMap = new Map<string, string>();
+          const sentChunks: Buffer[] = [];
+          const varyHeaders: string[] = [];
 
-        const req = {
-          method: 'GET',
-          headers: { 'accept-encoding': acceptEncoding },
-        } as unknown as express.Request;
+          const req = {
+            method: 'GET',
+            headers: { 'accept-encoding': acceptEncoding },
+          } as unknown as express.Request;
 
-        const res = {
-          statusCode: 200,
-          headersSent: false,
-          vary(field: string) {
-            varyHeaders.push(field);
-            return this;
-          },
-          setHeader(name: string, value: string | number | readonly string[]) {
-            headersMap.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value));
-            return this;
-          },
-          getHeader(name: string) {
-            return headersMap.get(name.toLowerCase());
-          },
-          removeHeader(name: string) {
-            headersMap.delete(name.toLowerCase());
-          },
-          write(chunk: unknown) {
-            sentChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'));
-            return true;
-          },
-          end(chunk?: unknown) {
-            if (chunk !== undefined && chunk !== null) {
+          const res = {
+            statusCode: 200,
+            headersSent: false,
+            vary(field: string) {
+              varyHeaders.push(field);
+              return this;
+            },
+            setHeader(name: string, value: string | number | readonly string[]) {
+              headersMap.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value));
+              return this;
+            },
+            getHeader(name: string) {
+              return headersMap.get(name.toLowerCase());
+            },
+            removeHeader(name: string) {
+              headersMap.delete(name.toLowerCase());
+            },
+            write(chunk: unknown) {
               sentChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'));
-            }
-            this.headersSent = true;
-            return this;
-          },
-        } as unknown as express.Response;
+              return true;
+            },
+            end(chunk?: unknown) {
+              if (chunk !== undefined && chunk !== null) {
+                sentChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'));
+              }
+              this.headersSent = true;
+              resolve({
+                varyHeaders,
+                headers: headersMap,
+                body: Buffer.concat(sentChunks),
+              });
+              return this;
+            },
+          } as unknown as express.Response;
 
-        let nextCalled = false;
-        compressionMiddleware(req, res, () => {
-          nextCalled = true;
+          let nextCalled = false;
+          compressionMiddleware(req, res, () => {
+            nextCalled = true;
+          });
+          assert.equal(nextCalled, true);
+
+          res.setHeader('Content-Type', contentType);
+          const bodyStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
+          res.setHeader('Content-Length', Buffer.byteLength(bodyStr, 'utf8'));
+          res.end(bodyStr);
         });
-        assert.equal(nextCalled, true);
-
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        const bodyJson = JSON.stringify(payload);
-        res.setHeader('Content-Length', Buffer.byteLength(bodyJson, 'utf8'));
-        res.end(bodyJson);
-
-        return {
-          varyHeaders,
-          headers: headersMap,
-          body: Buffer.concat(sentChunks),
-        };
-      };
 
       const largePayload = {
         items: Array.from({ length: 80 }, (_, i) => ({ id: i, label: `Position_${i}` })),
       };
 
-      const brRes = invokeCompression('br, gzip', largePayload);
+      const brRes = await invokeCompression('br, gzip', largePayload);
       assert.ok(brRes.varyHeaders.includes('Accept-Encoding'));
       assert.equal(brRes.headers.get('content-encoding'), 'br');
       const brDecoded = JSON.parse(zlib.brotliDecompressSync(brRes.body).toString('utf8'));
       assert.equal(brDecoded.items.length, 80);
 
-      const gzRes = invokeCompression('gzip', largePayload);
+      const gzRes = await invokeCompression('gzip', largePayload);
       assert.equal(gzRes.headers.get('content-encoding'), 'gzip');
       const gzDecoded = JSON.parse(zlib.gunzipSync(gzRes.body).toString('utf8'));
       assert.equal(gzDecoded.items.length, 80);
 
-      const smallRes = invokeCompression('br, gzip', { ok: true });
+      const smallRes = await invokeCompression('br, gzip', { ok: true });
       assert.equal(smallRes.headers.get('content-encoding'), undefined);
       assert.deepEqual(JSON.parse(smallRes.body.toString('utf8')), { ok: true });
+
+      const ssePayload = `data: ${'x'.repeat(2048)}\n\n`;
+      const sseRes = await invokeCompression('br, gzip', ssePayload, 'text/event-stream; charset=utf-8');
+      assert.equal(sseRes.headers.get('content-encoding'), undefined);
+      assert.equal(sseRes.body.toString('utf8'), ssePayload);
     });
   });
 

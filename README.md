@@ -1,8 +1,22 @@
-# FinDash (Appli-Patrimoine) — v4.5.6
+# FinDash (Appli-Patrimoine) — v4.7.0
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### ✨ Évolutions & Correctifs v4.5.1–v4.5.6 — Import complet `FinDash_Master`, Cotations live & ISIN, Comptes Hors-Bourse USD & Hotfix Lot 1
+### ✨ Évolutions & Correctifs v4.5.1–v4.7.0 — Sécurité avancée, Performance & Allègement Bundle
+
+- **Sécurité avancée & Allègement Bundle Frontend v4.7.0 (Lot 3B)** :
+  - **Sessions & IA durcies (`server/authService.ts`, `server/apiRouter.ts`, `server/routes/geminiRoutes.ts`, `server/geminiService.ts`)** : révocation serveur immédiate des sessions (`jti`) à la déconnexion, suppression du jeton dans le JSON de `/api/auth/login` (cookie `HttpOnly` strict), rate-limit des routes Gemini (20 req/min/IP, payload max 512 Ko) et plafonds `maxOutputTokens` (4096/8192).
+  - **Chiffrement au repos, OAuth & Conteneur (`server/geminiConfigStore.ts`, `src/components/GeminiConfigModal.tsx`, `src/services/googleAuth.ts`, `server/backupService.ts`, `docker-compose.yml`)** : alerte explicite si `DATA_ENCRYPTION_KEY` est absente, scopes Google OAuth réduits (`spreadsheets` + `drive.file`, sans `drive.readonly`), neutralisation CSV renforcée, et conteneur Docker `read_only: true` + `tmpfs` + limites mémoire/PIDs.
+  - **Chargement initial allégé (`src/App.tsx`, `src/services/googleSheets.ts`, `src/pages/Overview.tsx`, `src/components/OverviewAllocationDonut.tsx`)** : import dynamique de `papaparse`, chargement différé (`lazy`) de `Overview` et `OverviewHistoryChart`, isolation du survol Donut dans `OverviewAllocationDonut` et affichage immédiat du titre et de la Carte Héros (LCP).
+
+- **Performance Backend & Déduplication Réseau v4.6.1 (Lot 3A)** :
+  - **Compression HTTP asynchrone (`server/compressionMiddleware.ts`)** : passage de `brotliCompressSync`/`gzipSync` aux API asynchrones sur le threadpool Node.js afin de ne jamais bloquer la boucle d'événements, avec passthrough SSE préservé.
+  - **Déduplication & Cache court (`server/marketService.ts`, `server/apiRouter.ts`, `server/sheetsBackupAdapter.ts`)** : déduplication des requêtes simultanées sur crypto, benchmarks, FX, cotations unitaires et résumé Ledger ; cache résumé 10 s + `mtimeMs` sur `readSyncState` ; conversion hors-bourse USD allégée (`resolveFxRatesOnly`) sans charger les cours boursiers ; invalidation ciblée d'un seul ticker lors d'une correction ISIN ; persistance disque pour `XRP` et `ADA` ; bornage HTTP à 2 Mo et validation stricte des symboles Yahoo.
+  - **Polling & Montage Frontend (`src/components/Layout.tsx`, `src/components/OverviewActionCenter.tsx`)** : pause du polling quand l'onglet est masqué (`document.hidden`), cooldown 30 s au retour de focus, et montage paresseux de la bannières Routine du 5 / Radar Cash uniquement à l'ouverture du Centre d'Action., Comptes Hors-Bourse USD
+
+- **Unification complète sur la Source de Vérité Locale v4.6.0** : les pages **Échéancier (`/echeancier`)**, **Dividendes (`/dividendes`)**, l'**Analyse IA (`geminiClient.ts`)**, l'**API Agent / Briefing mensuel / Alertes (`agentPortfolioService.ts`)** et la **Modale d'Arrêté (`SnapshotPatrimoineModal`)** consomment et écrivent désormais directement dans `findash-ledger.json` en mode `local_master`, garantissant des chiffres 100 % cohérents sur toute l'application.
+
+- **Résilience NAS & sauvegardes locales autonomes v4.5.7** : planificateur quotidien local indépendant de Google Sheets (`findash-ledger.json`, `findash-sync-state.json`, `settings-public.json`, `findash-ai-history.json`), restauration fonctionnelle même sur Ledger corrompu, écritures atomiques durcies par `fsync` + `0o700`, anti-wipe étendu aux portefeuilles dynamiques et cron d'arrêtés locaux actif sans Compte de Service.
 
 - **Hotfix critique & durcissement v4.5.6** : réparation de la modale « Corriger ISIN / ticker » (`isOpen` + contrat `resolution`), correctif `formatMoney` sur l'Historique IA, déblocage `SPLIT`/`REGROUPEMENT` et dates dynamiques dans `/portal`, surbrillance exacte de la barre latérale sur les comptes hors-bourse, purge complète du `localStorage` financier à la déconnexion, écoute dev `127.0.0.1` / `127.0.0.1:8085:3000` et mise à jour `vite >= 6.4.6` / `react-router-dom >= 7.13.2`.
 

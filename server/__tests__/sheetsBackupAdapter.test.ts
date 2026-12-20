@@ -391,4 +391,94 @@ describe('Jalon 4 — Adaptateur sauvegarde Google Sheets (sens unique) & Observ
     assert.equal(res.state.status, 'ERROR');
     assert.match(res.state.lastError ?? '', /bloquée par sécurité/);
   });
+
+  it('préserve un onglet ré-enfilé pendant un flush en cours, autorise allowSameDayDuplicate et exporte les comptes hors-bourse USD', async () => {
+    const unfcu = await createAccount(
+      { name: 'UNFCU', type: 'SAVINGS', scope: 'household', locked: true, currency: 'USD' },
+      ledgerPath
+    );
+    await upsertOffMarketBalance(unfcu.id, 10_000, '2026-12-20', {
+      currency: 'USD',
+      balanceOrigin: 10_800,
+      filePathOverride: ledgerPath,
+    });
+
+    const marketData: ValuationMarketData = {
+      quotes: {},
+      fxRates: { EUR: 1, USD: 1.08 },
+      crypto: {},
+    };
+    const ledger = await readLedger(ledgerPath);
+
+    // 1. Export Patrimoine en EUR (10000 €) vs Comptes en devise d'origine USD (10800 USD)
+    const patrimoinePayload = buildSheetTabExportPayload('Patrimoine', ledger, marketData);
+    assert.deepEqual(patrimoinePayload.values[1], ['UNFCU', 10000, 'TRUE', 'Livret']);
+
+    const comptesPayload = buildSheetTabExportPayload('Comptes', ledger, marketData);
+    const unfcuRow = comptesPayload.values.find((r) => r[0] === unfcu.id);
+    assert.ok(unfcuRow);
+    assert.equal(unfcuRow[5], 'USD');
+    assert.equal(unfcuRow[9], 10800);
+
+    // 2. Race condition : un enqueueTabsForSync sur Actions PEA pendant le flush d'Actions PEA ne doit pas être effacé
+    let reEnqueued = false;
+    const raceDeps: SheetsBackupAdapterDeps = {
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      debounceMs: 60_000,
+      paceDelayMs: 0,
+      maxRetries: 1,
+      assertTarget: () => FIN_DASH_MASTER_SPREADSHEET_ID,
+      listTabs: async () => ['Actions PEA'],
+      createTab: async (name) => ({ created: true, sheetName: name }),
+      updateRange: async (rangeA1, values) => {
+        if (!reEnqueued && rangeA1.startsWith("'Actions PEA'")) {
+          reEnqueued = true;
+          await enqueueTabsForSync(['Actions PEA'], raceDeps);
+        }
+        return { updatedRows: values.length, updatedRange: rangeA1 };
+      },
+      clearTrailingRows: async (sheetName, s, e, r) => ({
+        clearedRange: `${sheetName}!${s}${r}:${e}`,
+      }),
+      getMarketData: async () => marketData,
+    };
+
+    await enqueueTabsForSync(['Actions PEA'], raceDeps);
+    const flushRes = await flushPendingSync(raceDeps);
+    assert.equal(reEnqueued, true);
+    assert.ok(flushRes.state.pendingTabs.includes('Actions PEA'));
+
+    // 3. Arrêtés locaux : skip par défaut le même jour, puis autorisé avec allowSameDayDuplicate: true
+    const firstSnap = await generateLocalMonthlySnapshot({
+      nowDate: new Date('2026-12-20T10:00:00.000Z'),
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      marketData,
+      enqueueSync: async () => readSyncState(syncPath),
+    });
+    assert.equal(firstSnap.executed, true);
+
+    const dupSkipped = await generateLocalMonthlySnapshot({
+      nowDate: new Date('2026-12-20T11:00:00.000Z'),
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      marketData,
+      enqueueSync: async () => readSyncState(syncPath),
+    });
+    assert.equal(dupSkipped.executed, false);
+    assert.equal(dupSkipped.skippedDuplicate, true);
+
+    const dupAllowed = await generateLocalMonthlySnapshot({
+      nowDate: new Date('2026-12-20T12:00:00.000Z'),
+      allowSameDayDuplicate: true,
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      marketData,
+      enqueueSync: async () => readSyncState(syncPath),
+    });
+    assert.equal(dupAllowed.executed, true);
+    const ledgerAfterSnaps = await readLedger(ledgerPath);
+    assert.equal(ledgerAfterSnaps.monthlySnapshots.length, 2);
+  });
 });

@@ -257,6 +257,7 @@ Réponds impérativement en français au format JSON strict conforme au schéma 
           config: {
             systemInstruction:
               'Tu es un actuaire et analyste financier senior spécialisé dans la modélisation prévisionnelle du patrimoine. Tu fournis une analyse quantitative et qualitative prospective rigoureuse au format JSON strict.',
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,

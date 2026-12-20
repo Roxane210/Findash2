@@ -12,7 +12,7 @@ import {
   loadLocalPeaCashPockets,
   type DataSourceMode,
 } from './settingsClient';
-import type { PeaCashPocketsMap } from './peaCashDomain';
+import { asEurAmount, type PeaCashPocketsMap } from './peaCashDomain';
 import { apiFetch } from './appAuth';
 
 export interface AIAnalysisResult {
@@ -116,6 +116,247 @@ function buildCotationsGfPriceMap(rows: any[]): Map<string, { price: number; chg
 }
 
 export async function fetchAllPortfolioData(): Promise<AllPortfolioData> {
+  // Chemin prioritaire : Source de Vérité Locale (/api/ledger/summary)
+  try {
+    const ledgerRes = await apiFetch('/api/ledger/summary', { cache: 'no-store' });
+    if (ledgerRes.ok) {
+      const ledgerJson = (await ledgerRes.json()) as {
+        success?: boolean;
+        dataSourceMode?: string;
+        ledger?: {
+          accounts?: Array<{
+            id: string;
+            name: string;
+            type: string;
+            scope: string;
+            locked: boolean;
+            currency: string;
+            status: 'active' | 'closed';
+          }>;
+          crowdfundingProjects?: Array<{
+            id: string;
+            name: string;
+            platform: string;
+            initialAmount: number;
+            startDate: string;
+            annualRate: number;
+            endDate: string;
+            realizedInterest: number;
+            expectedInterest: number;
+            remainingCapital: number;
+            status: 'ACTIVE' | 'REPAID';
+          }>;
+        };
+        marketData?: { fxRates?: Record<string, number> };
+        summary?: {
+          accountsById?: Record<
+            string,
+            {
+              cashEur?: number;
+              positions?: Array<{
+                ticker: string;
+                name: string;
+                currency: string;
+                qty: number;
+                pruOrigin: number;
+                costEur: number;
+                currentPriceEur: number;
+                valueEur: number;
+                dailyChangeEur: number;
+                dailyChangePct: number | null;
+                latentGainEur: number;
+                latentGainPct: number | null;
+                dividendsOrigin: number;
+              }>;
+              cryptoPositions?: Array<{
+                symbol: string;
+                name: string;
+                qty: number;
+                costEur: number;
+                priceEur: number;
+                valueEur: number;
+              }>;
+            }
+          >;
+          household?: {
+            bilanVivantEnvelopes?: Array<{
+              account: {
+                id: string;
+                name: string;
+                type: string;
+                locked: boolean;
+                currency: string;
+              };
+              totalValueEur: number;
+            }>;
+          };
+        };
+      };
+
+      if (
+        ledgerJson?.success &&
+        ledgerJson.dataSourceMode === 'local_master' &&
+        Array.isArray(ledgerJson.ledger?.accounts) &&
+        ledgerJson.ledger.accounts.length > 0 &&
+        ledgerJson.summary
+      ) {
+        const round2 = (v: number) => Math.round(v * 100) / 100;
+        const accounts = ledgerJson.ledger.accounts;
+        const accountsById = ledgerJson.summary.accountsById ?? {};
+        const fxRates = ledgerJson.marketData?.fxRates ?? { EUR: 1, USD: 1.08 };
+        const eurUsd = fxRates.USD && fxRates.USD > 0 ? fxRates.USD : 1.08;
+
+        const patrimoine = (ledgerJson.summary.household?.bilanVivantEnvelopes ?? []).map((env) => ({
+          Nom: env.account.name,
+          'Valeur EUR': round2(env.totalValueEur),
+          Bloqué: env.account.locked ? 'TRUE' : 'FALSE',
+          Type: env.account.type,
+        }));
+
+        const mapStandardPosition = (
+          p: NonNullable<NonNullable<typeof accountsById>[string]['positions']>[number],
+          compteLabel: string
+        ) => {
+          const ccy = String(p.currency || 'EUR').toUpperCase();
+          const divRate = ccy === 'EUR' ? 1 : fxRates[ccy] || eurUsd;
+          const dividendsEur = round2(ccy === 'EUR' ? p.dividendsOrigin : p.dividendsOrigin / divRate);
+          return {
+            nom: p.name,
+            ticker: p.ticker,
+            compte: compteLabel,
+            actions: Math.round(p.qty * 1000) / 1000,
+            cours: round2(p.currentPriceEur),
+            pru: round2(p.qty > 0 ? p.costEur / p.qty : p.pruOrigin),
+            valeur: round2(p.valueEur),
+            coutAchat: round2(p.costEur),
+            pvMv: round2(p.latentGainEur),
+            perfPct: round2(p.latentGainPct ?? 0),
+            dividendes: dividendsEur,
+            chgtJourEur: round2(p.dailyChangeEur),
+            chgtJourPct: round2(p.dailyChangePct ?? 0),
+          };
+        };
+
+        const cleanedPea: any[] = [];
+        const cleanedPeaFrance: any[] = [];
+        const cleanedCto: any[] = [];
+        const cleanedPeaPme: any[] = [];
+        const cleanedRevolut: any[] = [];
+
+        for (const acc of accounts) {
+          if (acc.status !== 'active' || acc.scope !== 'household' || acc.type !== 'STOCK_PORTFOLIO') {
+            continue;
+          }
+          const positions = accountsById[acc.id]?.positions ?? [];
+          if (acc.id === 'pea_principal') {
+            cleanedPea.push(...positions.map((p) => mapStandardPosition(p, 'PEA')));
+          } else if (acc.id === 'pea_france') {
+            cleanedPeaFrance.push(...positions.map((p) => mapStandardPosition(p, 'PEA France')));
+          } else if (acc.id === 'pea_pme') {
+            cleanedPeaPme.push(...positions.map((p) => mapStandardPosition(p, 'PEA PME')));
+          } else if (acc.id === 'revolut') {
+            cleanedRevolut.push(
+              ...positions.map((p) => {
+                const ccy = String(p.currency || 'USD').toUpperCase();
+                const fx = fxRates[ccy] || eurUsd;
+                const dividendesEur = round2(ccy === 'EUR' ? p.dividendsOrigin : p.dividendsOrigin / fx);
+                return {
+                  nom: p.name,
+                  ticker: p.ticker,
+                  compte: 'Revolut Actions',
+                  devise: ccy,
+                  actions: Math.round(p.qty * 1000) / 1000,
+                  pruEur: round2(p.qty > 0 ? p.costEur / p.qty : p.pruOrigin / fx),
+                  valeur: round2(p.valueEur),
+                  valeurEur: round2(p.valueEur),
+                  coutAchatEur: round2(p.costEur),
+                  pvMv: round2(p.latentGainEur),
+                  perfPct: round2(p.latentGainPct ?? 0),
+                  dividendesEur,
+                };
+              })
+            );
+          } else if (acc.name.toLowerCase().includes('pea')) {
+            cleanedPea.push(...positions.map((p) => mapStandardPosition(p, acc.name)));
+          } else {
+            cleanedCto.push(...positions.map((p) => mapStandardPosition(p, acc.name)));
+          }
+        }
+
+        const cryptoAcc = accounts.find((a) => a.status === 'active' && a.type === 'CRYPTO');
+        const crypto = (cryptoAcc ? accountsById[cryptoAcc.id]?.cryptoPositions ?? [] : []).map((c) => ({
+          Actif: c.symbol,
+          Nom: c.name || c.symbol,
+          Quantité: c.qty,
+          Cours: round2(c.priceEur),
+          Valeur: round2(c.valueEur),
+          Cout_Achat: round2(c.costEur),
+        }));
+
+        const todayDate = new Date();
+        todayDate.setHours(0, 0, 0, 0);
+        const cleanedCrowdfunding = (ledgerJson.ledger.crowdfundingProjects ?? []).map((p) => {
+          const isCompleted = p.status === 'REPAID' || Number(p.remainingCapital ?? 0) <= 0;
+          const valeurEncoreInvestie = isCompleted ? 0 : round2(p.remainingCapital);
+          const endMs = /^\d{4}-\d{2}-\d{2}/.test(p.endDate || '')
+            ? new Date(`${p.endDate.slice(0, 10)}T00:00:00`).getTime()
+            : NaN;
+          const isPast = Number.isFinite(endMs) && endMs < todayDate.getTime();
+          const isOverdue = !isCompleted && isPast && valeurEncoreInvestie > 0;
+          const daysOverdue = isOverdue
+            ? Math.max(1, Math.floor((todayDate.getTime() - endMs) / (24 * 3600 * 1000)))
+            : 0;
+          const statut = isCompleted
+            ? 'Finalisé / Clôturé (Remboursé)'
+            : isOverdue
+              ? `En retard (J+${daysOverdue})`
+              : 'En cours';
+          return {
+            projet: p.name,
+            plateforme: p.platform,
+            montantInvesti: round2(p.initialAmount),
+            valeurEncoreInvestie,
+            tauxPct: round2(p.annualRate),
+            dateDebut: p.startDate,
+            dateFin: p.endDate,
+            interetsRealises: round2(p.realizedInterest),
+            interetsPrevus: round2(p.expectedInterest),
+            isOverdue,
+            daysOverdue,
+            statut,
+          };
+        });
+
+        const cashOf = (accId: string) => round2(accountsById[accId]?.cashEur ?? 0);
+        const peaCashPockets: PeaCashPocketsMap = {
+          PEA: asEurAmount(cashOf('pea_principal')),
+          PEA_FRANCE: asEurAmount(cashOf('pea_france')),
+          PEA_PME: asEurAmount(cashOf('pea_pme')),
+          CTO: asEurAmount(cashOf('cto')),
+          REVOLUT: asEurAmount(cashOf('revolut')),
+          PEA_CASSIO: asEurAmount(cashOf('pea_cassio')),
+          PEA_ORPHEE: asEurAmount(cashOf('pea_orphee')),
+        };
+
+        return {
+          patrimoine,
+          pea: cleanedPea,
+          peaFrance: cleanedPeaFrance,
+          cto: cleanedCto,
+          peaPme: cleanedPeaPme,
+          revolut: cleanedRevolut,
+          crypto,
+          crowdfunding: cleanedCrowdfunding,
+          peaCashPockets,
+          dataSourceMode: 'journal_first',
+          lastFetchedAt: new Date().toISOString(),
+        };
+      }
+    }
+  } catch {
+    // Repli transparent vers Google Sheets si le Ledger local n'est pas actif
+  }
+
   const sheets = await fetchMultipleSheetsData([
     'Patrimoine',
     'Actions PEA',

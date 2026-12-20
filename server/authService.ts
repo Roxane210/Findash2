@@ -16,12 +16,27 @@ interface RateLimitEntry {
 
 interface SessionPayload {
   u: string; // username
+  jti?: string; // unique token id for server-side revocation on logout
   iat: number; // issued at (ms)
   exp: number; // expires at (ms)
   fp: string; // credential fingerprint (invalidates sessions if password changes)
 }
 
 const loginAttemptsByIp = new Map<string, RateLimitEntry>();
+const revokedSessionIds = new Map<string, number>();
+
+function cleanupRevokedSessions(now: number): void {
+  if (revokedSessionIds.size < 200) return;
+  for (const [jti, exp] of revokedSessionIds.entries()) {
+    if (exp <= now) {
+      revokedSessionIds.delete(jti);
+    }
+  }
+}
+
+export function resetRevokedSessionsForTests(): void {
+  revokedSessionIds.clear();
+}
 
 function cleanEnvSecret(raw: string | undefined): string {
   if (!raw) return '';
@@ -109,6 +124,7 @@ export function createSessionToken(username: string, rememberMe: boolean): {
 
   const payload: SessionPayload = {
     u: username,
+    jti: crypto.randomUUID(),
     iat: now,
     exp: expiresAt,
     fp: getCredentialFingerprint(),
@@ -152,11 +168,23 @@ export function verifySessionToken(token: string | null | undefined): SessionPay
     if (!payload || typeof payload !== 'object') return null;
     if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
     if (payload.fp !== getCredentialFingerprint()) return null;
+    if (payload.jti && revokedSessionIds.has(payload.jti)) return null;
 
     return payload;
   } catch {
     return null;
   }
+}
+
+/**
+ * Révoque côté serveur un jeton de session valide via son `jti` jusqu'à son expiration naturelle.
+ */
+export function revokeSessionToken(token: string | null | undefined): boolean {
+  const payload = verifySessionToken(token);
+  if (!payload?.jti) return false;
+  cleanupRevokedSessions(Date.now());
+  revokedSessionIds.set(payload.jti, payload.exp);
+  return true;
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {

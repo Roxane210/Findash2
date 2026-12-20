@@ -6,6 +6,77 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.7.0] - 2026-12-20
+
+### 🛡️ Sécurité avancée & Allègement Bundle Frontend (Lot 3B)
+
+- **Révocation de session & Authentification stricte (`server/authService.ts`, `server/apiRouter.ts`)** :
+  - Génération d'un identifiant unique `jti` par session et révocation immédiate côté serveur via `revokeSessionToken()` lors de `POST /api/auth/logout`.
+  - Retrait de la propriété `token` du corps JSON de `POST /api/auth/login` (session portée exclusivement par le cookie `HttpOnly; SameSite=Strict`).
+- **Protection des coûts & payloads Gemini (`server/routes/geminiRoutes.ts`, `server/geminiService.ts`, `server/gemini/forecastService.ts`)** :
+  - Rate-limiter dédié aux 8 routes d'inférence Gemini (`geminiInferenceRateLimit` : 20 requêtes/minute/IP en `429` + rejet en `413` au-dessus de 512 Ko).
+  - Plafonnement explicite de `maxOutputTokens` (`8192` pour les plans/audits/prévisions structurés, `4096` pour les questions et audits boursiers).
+- **Transparence chiffrement au repos (`server/geminiConfigStore.ts`, `src/services/geminiConfigClient.ts`, `src/components/GeminiConfigModal.tsx`)** :
+  - Exposition de `atRestEncryptionEnabled` et bandeau d'avertissement ambre dans la modale Gemini (plus log serveur) lorsque `DATA_ENCRYPTION_KEY` n'est pas configurée.
+- **Moindre privilège OAuth, CSV & Docker (`src/services/googleAuth.ts`, `server/backupService.ts`, `docker-compose.yml`)** :
+  - Réduction des scopes Google OAuth à `spreadsheets` + `drive.file` (retrait de `drive.readonly` et `spreadsheets.readonly`).
+  - Neutralisation CSV étendue aux formules `-...` précédées d'espaces/tabulations.
+  - Durcissement Docker (`read_only: true`, `tmpfs /tmp:size=64m,noexec,nosuid`, `mem_limit: 512m`, `pids_limit: 128`).
+- **Allègement Bundle & Rendu initial (`src/services/googleSheets.ts`, `src/App.tsx`, `src/components/OverviewAllocationDonut.tsx`, `src/pages/Overview.tsx`)** :
+  - Import dynamique à la demande de `papaparse`, chargement paresseux (`lazy`) de `Overview` et `OverviewHistoryChart`, isolation du state `activePieIndex` dans `OverviewAllocationDonut` (`React.memo`), et suppression des transitions initiales `opacity: 0` sur l'en-tête et la Carte Héros.
+
+---
+
+## [4.6.1] - 2026-12-20
+
+### ⚡ Performance Backend, Déduplication Réseau & Optimisation UI (Lot 3A)
+
+- **Compression HTTP asynchrone (`server/compressionMiddleware.ts`)** : remplacement de `zlib.brotliCompressSync` et `zlib.gzipSync` par leurs versions asynchrones non bloquantes sur le threadpool libuv, avec garde anti-double `res.end` et passthrough SSE (`text/event-stream`) inchangé.
+- **Déduplication & Résilience réseau (`server/marketService.ts`)** :
+  - Ajout de `dedupeInFlight` sur `getCryptoMarketData`, `getBenchmarkSeries`, `resolveFxToEur` (intra-batch et inter-requêtes), les cotations unitaires et `resolveMarketDataForLedger`.
+  - Plafond HTTP de 2 Mo dans `fetchJson`, validation stricte des symboles Yahoo (`isValidYahooSymbol` bloquant les traversées `..`), et helper ciblé `invalidateMarketSymbol()` pour éviter de purger tout le cache lors du changement d'un seul ticker/ISIN.
+  - Persistance et rechargement hors-ligne de `XRP` et `ADA` (en plus de `BTC`/`ETH`/`SOL`) dans le cache disque crypto.
+  - Export de `resolveFxRatesOnly()` et centralisation du fallback EUR/USD (`DEFAULT_EUR_USD_FALLBACK_RATE`).
+- **Caches & Routes API (`server/apiRouter.ts`, `server/sheetsBackupAdapter.ts`)** :
+  - Déduplication in-flight et cache mémoire court (10 s, indexé sur `ledger.updatedAt`) pour `GET /api/ledger/summary` et `GET /api/accounts`, invalidé immédiatement à chaque écriture Ledger.
+  - `PUT /api/ledger/off-market/:accountId` utilise `resolveFxRatesOnly()` au lieu de recharger toutes les cotations boursières.
+  - `evaluateCrowdfundingAlerts` fonctionne également en mode `local_master` sans Compte de Service.
+  - Cache mémoire basé sur `mtimeMs`/`size` dans `readSyncState()` avec clonage défensif et invalidation à chaque écriture atomique.
+- **Frontend (`src/components/Layout.tsx`, `src/components/OverviewActionCenter.tsx`)** :
+  - Suspension du polling 60 s lorsque l'onglet est en arrière-plan (`document.visibilityState === 'hidden'`), cooldown de 30 s au focus fenêtre, et mémoïsation du callback `onNavigateSheets`.
+  - Montage différé de `MonthlyRoutineBanner` et `CashDriftRadarCard` uniquement à l'ouverture du panneau *Centre d'Action* sur `/`.
+
+---
+
+## [4.6.0] - 2026-12-20
+
+### 🔗 Cohérence Source de Vérité Locale (Lot 2B)
+
+- **Échéancier & Radar (`/echeancier`, `src/pages/Echeancier.tsx`)** : lecture prioritaire depuis `/api/ledger/summary` en mode `local_master` (et écoute de `findash:ledger-updated`) — vos prorogations et clôtures manuelles sur `/crowdfunding`, vos nouveaux portefeuilles dynamiques et vos dividendes saisis dans le Portail apparaissent immédiatement dans l'échéancier.
+- **Dividendes & Rente Passive (`/dividendes`, `src/pages/DividendsPEA.tsx`)** : alimentation directe depuis le Ledger local (`DIVIDENDE` et `ROMPUS` de toutes les enveloppes foyer, dont `PEA France` et comptes dynamiques) et projections basées sur vos positions réelles locales.
+- **Analyse IA (`src/services/geminiClient.ts`) & API Agent / Briefing / Alertes (`server/agentPortfolioService.ts`)** :
+  - `fetchAllPortfolioData()` et `buildAgentSnapshotFromLocalLedger()` lisent désormais le Ledger local (`findash-ledger.json`, cotations live, comptes USD, prorogations Crowdfunding et portefeuilles dynamiques) en priorité avant tout repli Sheets, avec invalidation de cache indexée sur `ledger.updatedAt`.
+- **Modale d'Arrêté patrimonial (`server/apiRouter.ts`, `src/components/SnapshotPatrimoineModal.tsx`)** : `POST /api/sheets/snapshot` en mode `local_master` enregistre directement dans `monthlySnapshots` local (`generateLocalMonthlySnapshot`) avant de mettre en file `Historique` / `Historique_Tableau`, puis notifie l'interface via `findash:ledger-updated`.
+
+---
+
+## [4.5.7] - 2026-12-20
+
+### 🛡️ Résilience NAS, Sauvegardes & Fiabilité Sheets (Lot 2A)
+
+- **Sauvegardes quotidiennes NAS autonomes en mode local (`server/backupService.ts`, `server.ts`)** :
+  - Ajout du planificateur `startDailyBackupScheduler()` (15 s après le démarrage puis toutes les 6 h) pour garantir 1 sauvegarde quotidienne locale sur NAS même sans passage par les anciennes routes Sheets.
+  - `runBackupNow()` poursuit désormais la sauvegarde locale (`findash-ledger.json`, `findash-sync-state.json`, `settings-public.json` et `findash-ai-history.json`) même si Google Sheets est inaccessible ou non configuré.
+- **Restauration débloquée sur fichier corrompu & durabilité disque (`server/backupService.ts`, `server/ledgerStore.ts`, `server/sheetsBackupAdapter.ts`)** :
+  - `createPermanentLedgerArchive()` capture le contenu brut en cas d'erreur de parsing pour que `restoreLedgerFromBackup()` reste toujours exécutable même si `findash-ledger.json` est corrompu.
+  - Validation Zod de `findash-sync-state.json` à la restauration, permissions répertoires `0o700`, appel `fsync` (`fh.sync()`) avant renommage atomique, message explicite en cas de Ledger corrompu et drainage des écritures à l'arrêt du serveur (`SIGTERM`/`SIGINT`).
+- **Fiabilité & anti-wipe Google Sheets (`server/sheetsBackupAdapter.ts`)** :
+  - Extension de `assertNoCorruptedZeroQtyEquityExport()` aux portefeuilles dynamiques (`#4`), blocage de création d'onglet si la liste distante n'a pas pu être récupérée, nettoyage des lignes excédentaires de `Cotations_GF!G:I`, correction du repli `priceEur` (`GBp`) et utilisation de `DEFAULT_EUR_USD_FALLBACK_RATE`.
+  - Élimination de la perte d'onglets ré-enfilés pendant un `flushPendingSync()` en cours et sérialisation de `runFullBackupToSheets()` dans la file `flushQueue`.
+- **Arrêtés mensuels locaux (`server/snapshotCronService.ts`)** : activation du cron d'arrêtés locaux en mode `local_master` sans exiger un Compte de Service Google et prise en charge effective de `allowSameDayDuplicate`.
+
+---
+
 ## [4.5.6] - 2026-12-20
 
 ### 🛠️ Corrigé — Lot 1 Hotfix critique (Modale ISIN, Historique IA, Portail, Sidebar & Sécurité)

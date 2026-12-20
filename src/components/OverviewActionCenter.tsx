@@ -56,6 +56,7 @@ export const OverviewActionCenter = memo<OverviewActionCenterProps>(function Ove
   alertsInput,
   onOpenSnapshotModal,
 }) {
+  const [hasOpenedDetails, setHasOpenedDetails] = useState(false);
   const [routineStatus, setRoutineStatus] = useState<MonthlyRoutineStatus>({
     stepsDone: 0,
     totalSteps: 0,
@@ -95,6 +96,9 @@ export const OverviewActionCenter = memo<OverviewActionCenterProps>(function Ove
   return (
     <section aria-label="Centre d'action mensuel et signaux">
       <details
+        onToggle={(e) => {
+          if (e.currentTarget.open) setHasOpenedDetails(true);
+        }}
         className={`findash-disclosure rounded-2xl border transition-colors ${
           summary.urgentCount > 0
             ? 'border-amber-500/30 bg-zinc-900/70'
@@ -198,12 +202,16 @@ export const OverviewActionCenter = memo<OverviewActionCenterProps>(function Ove
             </div>
           )}
 
-          <MonthlyRoutineBanner
-            onOpenSnapshotModal={onOpenSnapshotModal}
-            onStatusChange={handleRoutineStatusChange}
-          />
+          {hasOpenedDetails && (
+            <>
+              <MonthlyRoutineBanner
+                onOpenSnapshotModal={onOpenSnapshotModal}
+                onStatusChange={handleRoutineStatusChange}
+              />
 
-          <CashDriftRadarCard scope="global" />
+              <CashDriftRadarCard scope="global" />
+            </>
+          )}
 
           <SmartAlertsBar alertsInput={alertsInput} isLoading={isLoading} />
         </div>

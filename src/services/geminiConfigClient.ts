@@ -16,6 +16,7 @@ export const geminiProfilePublicSchema = z.object({
 export const geminiConfigPublicSchema = z.object({
   activeProfileId: z.string().min(1),
   profiles: z.array(geminiProfilePublicSchema),
+  atRestEncryptionEnabled: z.boolean().optional().default(true),
 });
 
 const geminiConfigResponseSchema = z.object({
@@ -94,6 +95,7 @@ export const FALLBACK_GEMINI_MODELS: ReadonlyArray<GeminiModelOption> = [
 
 export const FALLBACK_GEMINI_CONFIG: GeminiConfigPublic = {
   activeProfileId: 'default',
+  atRestEncryptionEnabled: true,
   profiles: [
     {
       id: 'default',

@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import {
   appendBackendSheetRows,
   clearSheetsCache,
@@ -17,7 +18,7 @@ import {
 } from './marketService';
 import { sendWebhookNotification } from './notificationService';
 import { DEFAULT_APP_SETTINGS, getAppSettings } from './settingsStore';
-import { appendMonthlySnapshot, readLedger } from './ledgerStore';
+import { appendMonthlySnapshot, readLedger, resolveLedgerFilePath } from './ledgerStore';
 import {
   computeUnifiedPatrimoineSummary,
   type MonthlySnapshot,
@@ -205,12 +206,15 @@ export function matchesCronSchedule(schedule: string, date: Date = new Date()): 
   return false;
 }
 
+function isSnapshotSourceReady(): boolean {
+  return getServiceAccountStatus().isConfigured || fsSync.existsSync(resolveLedgerFilePath());
+}
+
 export function getSnapshotCronStatus(): SnapshotCronStatus {
   const schedule = String(process.env.SNAPSHOT_CRON_SCHEDULE || '').trim() || null;
-  const saConfigured = getServiceAccountStatus().isConfigured;
   return {
     ...statusState,
-    enabled: Boolean(schedule && saConfigured),
+    enabled: Boolean(schedule && isSnapshotSourceReady()),
     schedule,
     running: isRunningJob,
   };
@@ -305,7 +309,8 @@ export async function generateLocalMonthlySnapshot(
   const isoDate = `${yearPart}-${monthPart}-${dayPart}`;
 
   const ledger = await readLedger(options.ledgerFilePath);
-  if (ledger.monthlySnapshots.some((s) => s.date === isoDate)) {
+  const alreadyExistsToday = ledger.monthlySnapshots.some((s) => s.date === isoDate);
+  if (!options.allowSameDayDuplicate && alreadyExistsToday) {
     const msg = `Arrêté local déjà figé pour le ${paris.dateFr} (aucune réécriture rétroactive).`;
     statusState.lastStatus = 'skipped_duplicate';
     statusState.lastMessage = msg;
@@ -330,7 +335,9 @@ export async function generateLocalMonthlySnapshot(
   }));
 
   const snapshot: MonthlySnapshot = {
-    id: `snap_local_${isoDate}`,
+    id: alreadyExistsToday
+      ? `snap_local_${isoDate}_${Date.now().toString().slice(-4)}`
+      : `snap_local_${isoDate}`,
     date: isoDate,
     timestampStr: paris.timestampStr,
     netWorthEur: summary.household.totalValueEur,
@@ -342,7 +349,10 @@ export async function generateLocalMonthlySnapshot(
     source: 'local',
   };
 
-  await appendMonthlySnapshot(snapshot, options.ledgerFilePath);
+  await appendMonthlySnapshot(snapshot, {
+    filePathOverride: options.ledgerFilePath,
+    allowSameDayDuplicate: options.allowSameDayDuplicate,
+  });
   const enqueueFn = options.enqueueSync ?? enqueueTabsForSync;
   await enqueueFn(['Historique', 'Historique_Tableau'], {
     ledgerFilePath: options.ledgerFilePath,
@@ -592,7 +602,6 @@ export async function triggerAutoSnapshotNow(options?: {
 
 export function startSnapshotCronScheduler(): void {
   const schedule = String(process.env.SNAPSHOT_CRON_SCHEDULE || '').trim();
-  const saConfigured = getServiceAccountStatus().isConfigured;
 
   if (!schedule) {
     statusState.enabled = false;
@@ -600,8 +609,10 @@ export function startSnapshotCronScheduler(): void {
     return;
   }
 
-  if (!saConfigured) {
-    console.warn('[SnapshotCron] SNAPSHOT_CRON_SCHEDULE défini mais Compte de Service non configuré : planificateur inactif.');
+  if (!isSnapshotSourceReady()) {
+    console.warn(
+      '[SnapshotCron] SNAPSHOT_CRON_SCHEDULE défini mais ni Ledger local ni Compte de Service configuré : planificateur inactif.'
+    );
     statusState.enabled = false;
     statusState.schedule = schedule;
     return;

@@ -20,10 +20,20 @@ import {
   purgeOldBackups,
   restoreLedgerFromBackup,
   runBackupNow,
+  setBackupDepsForTests,
 } from '../backupService';
-import { LedgerConflictError, createAccount, readLedger, resetLedgerCacheForTests } from '../ledgerStore';
+import {
+  LedgerConflictError,
+  createAccount,
+  createCrowdfundingProject,
+  readLedger,
+  resetLedgerCacheForTests,
+  updateCrowdfundingProject,
+  upsertOffMarketBalance,
+} from '../ledgerStore';
 import { getAppSettings, updateAppSettings } from '../settingsStore';
 import { apiRouter, setMigrationV450DepsForTests } from '../apiRouter';
+import { buildAgentSnapshotFromLocalLedger } from '../agentPortfolioService';
 import { asEurAmount } from '../../src/services/peaCashDomain';
 import type { SheetRow } from '../../src/services/financialParsers';
 import {
@@ -251,6 +261,7 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
   });
 
   afterEach(async () => {
+    setBackupDepsForTests(null);
     setMigrationV450DepsForTests(null);
     resetLedgerCacheForTests();
     if (origSettings === undefined) delete process.env.SETTINGS_FILE_PATH;
@@ -785,5 +796,115 @@ describe('Jalon 3 — Import initial FinDash_Master, Réconciliation 2 niveaux &
     assert.equal(ledger.crowdfundingProjects[0].realizedInterest, 91.94);
     assert.equal(ledger.crowdfundingProjects[0].expectedInterest, 129.95);
     assert.equal(ledger.crowdfundingProjects[0].status, 'ACTIVE');
+  });
+
+  it('sauvegarde localement findash-ledger.json même si Google Sheets est inaccessible, et restaure un ledger corrompu', async () => {
+    await createAccount(
+      { name: 'Livret Secours', type: 'SAVINGS', scope: 'household', locked: false },
+      ledgerPath
+    );
+
+    // 1. Google Sheets inaccessible -> runBackupNow doit malgré tout réussir et copier findash-ledger.json
+    setBackupDepsForTests({
+      backupsDir,
+      fetchSheets: async () => {
+        throw new Error('Sheets network offline');
+      },
+      getSettings: async () => getAppSettings(),
+    });
+
+    const offlineBackup = await runBackupNow({
+      backupsDir,
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      nowDate: new Date('2026-12-20T09:00:00.000Z'),
+    });
+    assert.equal(offlineBackup.executed, true);
+    const savedLedgerInDaily = JSON.parse(
+      await fs.readFile(path.join(offlineBackup.folderPath, 'findash-ledger.json'), 'utf8')
+    ) as { accounts: Array<{ name: string }> };
+    assert.equal(savedLedgerInDaily.accounts.some((a) => a.name === 'Livret Secours'), true);
+
+    // 2. Corruption du fichier findash-ledger.json courant -> la lecture échoue proprement mais la restauration réussit
+    await fs.writeFile(ledgerPath, '{corrupted json', 'utf8');
+    resetLedgerCacheForTests();
+    await assert.rejects(() => readLedger(ledgerPath), /Fichier Ledger local corrompu/);
+
+    const restoreRes = await restoreLedgerFromBackup(offlineBackup.folderName, {
+      backupsDir,
+      ledgerFilePath: ledgerPath,
+      syncStateFilePath: syncPath,
+      nowDate: new Date('2026-12-20T09:15:00.000Z'),
+    });
+    assert.equal(restoreRes.restoredFrom, offlineBackup.folderName);
+    assert.equal(restoreRes.preRestoreArchive.kind, 'pre-restore');
+    assert.equal(restoreRes.ledger.accounts.some((a) => a.name === 'Livret Secours'), true);
+
+    // L'archive pre-restore conserve bien l'état brut corrompu pour investigation
+    const preRestoreParsed = JSON.parse(
+      await fs.readFile(restoreRes.preRestoreArchive.filePath, 'utf8')
+    ) as { ledger: unknown; rawCorruptedLedger?: string };
+    assert.equal(preRestoreParsed.ledger, null);
+    assert.equal(preRestoreParsed.rawCorruptedLedger, '{corrupted json');
+  });
+
+  it('construit buildAgentSnapshotFromLocalLedger en cohérence avec les clôtures Crowdfunding manuelles et comptes USD', async () => {
+    const unfcu = await createAccount(
+      { name: 'UNFCU', type: 'SAVINGS', scope: 'household', locked: true, currency: 'USD' },
+      ledgerPath
+    );
+    await upsertOffMarketBalance(unfcu.id, 10_000, '2026-12-20', {
+      currency: 'USD',
+      balanceOrigin: 10_800,
+      filePathOverride: ledgerPath,
+    });
+
+    const cfAcc = await createAccount(
+      { name: 'Crowdfunding', type: 'CROWDFUNDING', scope: 'household', locked: true, currency: 'EUR' },
+      ledgerPath
+    );
+    const cfOverdue = await createCrowdfundingProject(
+      {
+        accountId: cfAcc.id,
+        name: 'Projet Retard Actif',
+        platform: 'Raizers',
+        initialAmount: 2000,
+        startDate: '2025-01-01',
+        annualRate: 10,
+        endDate: '2026-06-01',
+      },
+      ledgerPath
+    );
+    const cfClosed = await createCrowdfundingProject(
+      {
+        accountId: cfAcc.id,
+        name: 'Projet Clôturé Manuellement',
+        platform: 'Anaxago',
+        initialAmount: 1500,
+        startDate: '2025-01-01',
+        annualRate: 9,
+        endDate: '2026-05-01',
+      },
+      ledgerPath
+    );
+    // Clôture manuelle : ne doit plus apparaître en retard dans l'échéancier agent
+    await updateCrowdfundingProject(cfClosed.id, { status: 'REPAID' }, ledgerPath);
+
+    const ledger = await readLedger(ledgerPath);
+    const snap = buildAgentSnapshotFromLocalLedger({
+      ledger,
+      marketData: {
+        quotes: {},
+        fxRates: { EUR: 1, USD: 1.08 },
+        crypto: {},
+      },
+      nowDate: new Date('2026-12-20T12:00:00.000Z'),
+    });
+
+    assert.equal(snap.dataSource, 'local_master');
+    // UNFCU USD converti (10800 / 1.08 = 10000 €) + Projet Retard Actif (2000 €) = 12000 €
+    assert.equal(snap.householdSummary.grossNetWorthEur, 12_000);
+    assert.equal(snap.echeancier.overdueCrowdfundingCount, 1);
+    assert.equal(snap.echeancier.overdueCrowdfundingAlerts[0].project, cfOverdue.name);
   });
 });

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
+  apiFetch,
   fetchMultipleSheetsData,
   parseNumericString,
   parseFinancialDate,
@@ -198,10 +199,71 @@ function parseDateComponents(dateVal: any, secondaryDateVal?: any) {
   return parseFinancialDate(dateVal, secondaryDateVal);
 }
 
+interface LiveLedgerDividendsPayload {
+  success: boolean;
+  dataSourceMode: string;
+  ledger: {
+    accounts: Array<{
+      id: string;
+      name: string;
+      type: string;
+      scope: string;
+      status: 'active' | 'closed';
+    }>;
+    transactions: Array<{
+      id: string;
+      accountId: string;
+      universe: string;
+      date: string;
+      opType: string;
+      ticker?: string;
+      name?: string;
+      tickerYahoo?: string;
+      totalAmount?: number;
+      currency?: string;
+    }>;
+  };
+  marketData?: {
+    fxRates?: Record<string, number>;
+  };
+  summary: {
+    accountsById: Record<
+      string,
+      {
+        positions?: Array<{
+          ticker: string;
+          name: string;
+          qty: number;
+          currentPriceEur: number;
+        }>;
+      }
+    >;
+  };
+}
+
+function mapAccountToDividendBucket(account: {
+  id: string;
+  name: string;
+}): 'PEA' | 'CTO' | 'PEA PME' | 'Revolut' {
+  if (account.id === 'revolut') return 'Revolut';
+  if (account.id === 'pea_pme' || account.name.toLowerCase().includes('pme')) {
+    return 'PEA PME';
+  }
+  if (
+    account.id === 'pea_principal' ||
+    account.id === 'pea_france' ||
+    account.name.toLowerCase().includes('pea')
+  ) {
+    return 'PEA';
+  }
+  return 'CTO';
+}
+
 export default function DividendsPEA() {
   const navigate = useNavigate();
   const { isPrivate } = usePrivacy();
   const { syncVersion, crowdfundingAnnualInterestEur, dataSourceMode, peaCashPockets } = usePortfolioTotals();
+  const [liveLedgerPayload, setLiveLedgerPayload] = useState<LiveLedgerDividendsPayload | null>(null);
   const [actionsPeaRaw, setActionsPeaRaw] = useState<any[]>([]);
   const [actionsCtoPmeRaw, setActionsCtoPmeRaw] = useState<any[]>([]);
   const [travailCtoPmeRaw, setTravailCtoPmeRaw] = useState<any[]>([]);
@@ -238,21 +300,38 @@ export default function DividendsPEA() {
     setLoading(true);
     setError(null);
     try {
-      const [sheets, upcomingDivs, mktSummary] = await Promise.all([
-        fetchMultipleSheetsData(
-          [
-            'Actions PEA',
-            'Actions_CTO_PEA_PME',
-            'Travail_CTO_PEAPME',
-            'Revolut_action_data',
-            'Travail_PEA',
-            'Cotations_GF',
-          ],
-          false
-        ),
+      const [ledgerJson, upcomingDivs, mktSummary] = await Promise.all([
+        apiFetch('/api/ledger/summary', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null) as Promise<LiveLedgerDividendsPayload | null>,
         fetchUpcomingDividends().catch(() => []),
         fetchMarketSummary().catch(() => getCachedMarketSummary()),
       ]);
+
+      if (
+        ledgerJson?.success &&
+        ledgerJson.dataSourceMode === 'local_master' &&
+        Array.isArray(ledgerJson.ledger?.accounts) &&
+        ledgerJson.ledger.accounts.length > 0
+      ) {
+        setLiveLedgerPayload(ledgerJson);
+        setMarketSummary(mktSummary ?? null);
+        setUpcomingDividendsList(upcomingDivs || []);
+        return;
+      }
+
+      setLiveLedgerPayload(null);
+      const sheets = await fetchMultipleSheetsData(
+        [
+          'Actions PEA',
+          'Actions_CTO_PEA_PME',
+          'Travail_CTO_PEAPME',
+          'Revolut_action_data',
+          'Travail_PEA',
+          'Cotations_GF',
+        ],
+        false
+      );
       const dataPea = sheets['Actions PEA'] || [];
       const dataCtoPme = sheets['Actions_CTO_PEA_PME'] || [];
       const dataTravail = sheets['Travail_CTO_PEAPME'] || [];
@@ -287,6 +366,11 @@ export default function DividendsPEA() {
 
   useEffect(() => {
     loadData();
+    const onLedgerUpdated = () => {
+      void loadData();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
+    return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncVersion, dataSourceMode]);
 
@@ -323,9 +407,63 @@ export default function DividendsPEA() {
     travailCtoPmeRaw,
   ]);
 
-  // 1. Filter and parse all dividend transactions from unified journals & Revolut parser
+  // 1. Filter and parse all dividend transactions from local Ledger (prioritaire) or Sheets fallback
   const allDividendTransactions: DividendTransaction[] = useMemo(() => {
     const list: DividendTransaction[] = [];
+
+    if (liveLedgerPayload) {
+      const accountById = new Map<
+        string,
+        LiveLedgerDividendsPayload['ledger']['accounts'][number]
+      >(
+        liveLedgerPayload.ledger.accounts
+          .filter((a) => a.status === 'active' && a.scope === 'household')
+          .map((a) => [a.id, a])
+      );
+      const fxRates = liveLedgerPayload.marketData?.fxRates ?? {
+        EUR: 1,
+        USD: DEFAULT_EUR_USD_FALLBACK_RATE,
+      };
+      const seenTxIds = new Set<string>();
+
+      for (const tx of liveLedgerPayload.ledger.transactions) {
+        if (
+          tx.universe !== 'BOURSE' ||
+          (tx.opType !== 'DIVIDENDE' && tx.opType !== 'ROMPUS') ||
+          seenTxIds.has(tx.id)
+        ) {
+          continue;
+        }
+        const acc = accountById.get(tx.accountId);
+        if (!acc) continue;
+        const rawAmount = Number(tx.totalAmount ?? 0);
+        if (!Number.isFinite(rawAmount) || rawAmount <= 0) continue;
+        seenTxIds.add(tx.id);
+
+        const ccy = String(tx.currency || 'EUR').trim().toUpperCase();
+        const rate = ccy === 'EUR' ? 1 : fxRates[ccy] || DEFAULT_EUR_USD_FALLBACK_RATE;
+        const amountEur = Math.round((ccy === 'EUR' ? rawAmount : rawAmount / rate) * 100) / 100;
+        const parsed = parseDateComponents(tx.date);
+        const bucket = mapAccountToDividendBucket(acc);
+
+        list.push({
+          id: tx.id,
+          date: parsed.formatted,
+          isoDate: parsed.isoDate,
+          timestamp: parsed.timestamp,
+          year: parsed.year,
+          month: parsed.month,
+          ticker: tx.ticker || '',
+          name: tx.name || tx.ticker || `Action ${bucket}`,
+          compte: bucket,
+          amount: amountEur,
+          tickerYahoo: tx.tickerYahoo || tx.ticker || '',
+        });
+      }
+
+      return list;
+    }
+
     const seenMap = new Set<string>();
 
     // A. Parse from Actions PEA journal
@@ -471,7 +609,7 @@ export default function DividendsPEA() {
     }
 
     return list;
-  }, [consolidatedPortfolio, dataSourceMode, travailCtoPmeRaw, travailRevolutRaw]);
+  }, [liveLedgerPayload, consolidatedPortfolio, dataSourceMode, travailCtoPmeRaw, travailRevolutRaw]);
 
   // Filter transactions by selected account filter ('all' | 'PEA' | 'CTO' | 'PEA PME' | 'Revolut')
   const rawDividendTransactions = useMemo(() => {
@@ -846,8 +984,27 @@ export default function DividendsPEA() {
       return { totalPaid, months, payments: matched };
     };
 
-    // A. PEA Active Holdings (from unified engine)
-    consolidatedPortfolio.details.peaPositions.forEach((pos, idx) => {
+    const peaPositionsSource = liveLedgerPayload
+      ? liveLedgerPayload.ledger.accounts
+          .filter(
+            (a) =>
+              a.status === 'active' &&
+              a.scope === 'household' &&
+              a.type === 'STOCK_PORTFOLIO' &&
+              mapAccountToDividendBucket(a) === 'PEA'
+          )
+          .flatMap((a) =>
+            (liveLedgerPayload.summary.accountsById[a.id]?.positions ?? []).map((p) => ({
+              ticker: p.ticker,
+              name: p.name,
+              shares: p.qty,
+              currentPriceEur: p.currentPriceEur,
+            }))
+          )
+      : consolidatedPortfolio.details.peaPositions;
+
+    // A. PEA Active Holdings (from Ledger local or unified engine)
+    peaPositionsSource.forEach((pos, idx) => {
       const shares = pos.shares;
       if (shares > 0.001) {
         const ticker = pos.ticker.toUpperCase();
@@ -942,8 +1099,29 @@ export default function DividendsPEA() {
       }
     });
 
-    // B. PEA PME & CTO Active Holdings (from unified engine)
-    [...consolidatedPortfolio.details.peaPmePositions, ...consolidatedPortfolio.details.ctoPositions].forEach(
+    const ctoPmePositionsSource = liveLedgerPayload
+      ? liveLedgerPayload.ledger.accounts
+          .filter((a) => {
+            if (a.status !== 'active' || a.scope !== 'household' || a.type !== 'STOCK_PORTFOLIO') {
+              return false;
+            }
+            const b = mapAccountToDividendBucket(a);
+            return b === 'PEA PME' || b === 'CTO';
+          })
+          .flatMap((a) => {
+            const b = mapAccountToDividendBucket(a);
+            return (liveLedgerPayload.summary.accountsById[a.id]?.positions ?? []).map((p) => ({
+              ticker: p.ticker,
+              name: p.name,
+              shares: p.qty,
+              currentPriceEur: p.currentPriceEur,
+              envelope: b === 'PEA PME' ? ('PEA_PME' as const) : ('CTO' as const),
+            }));
+          })
+      : [...consolidatedPortfolio.details.peaPmePositions, ...consolidatedPortfolio.details.ctoPositions];
+
+    // B. PEA PME & CTO Active Holdings
+    ctoPmePositionsSource.forEach(
       (pos, idx) => {
         const shares = pos.shares;
         if (shares > 0.001) {
@@ -1069,7 +1247,26 @@ export default function DividendsPEA() {
       ZTS: { divPerShareEur: 1.59, yieldPct: 1.1, name: 'Zoetis Inc.' },
     };
 
-    consolidatedPortfolio.details.revolut.activePositions.forEach((pos, idx) => {
+    const revolutPositionsSource = liveLedgerPayload
+      ? liveLedgerPayload.ledger.accounts
+          .filter(
+            (a) =>
+              a.status === 'active' &&
+              a.scope === 'household' &&
+              a.type === 'STOCK_PORTFOLIO' &&
+              mapAccountToDividendBucket(a) === 'Revolut'
+          )
+          .flatMap((a) =>
+            (liveLedgerPayload.summary.accountsById[a.id]?.positions ?? []).map((p) => ({
+              ticker: p.ticker,
+              name: p.name,
+              shares: p.qty,
+              currentPriceEur: p.currentPriceEur,
+            }))
+          )
+      : consolidatedPortfolio.details.revolut.activePositions;
+
+    revolutPositionsSource.forEach((pos, idx) => {
       const ticker = pos.ticker.toUpperCase();
       if (pos.shares > 0.05 && US_PROFILES[ticker]) {
         const profile = US_PROFILES[ticker];
@@ -1194,7 +1391,7 @@ export default function DividendsPEA() {
       accountBreakdown,
       monthlyForecast,
     };
-  }, [allDividendTransactions, consolidatedPortfolio, forecastAccountFilter, forecastSearchTerm]);
+  }, [liveLedgerPayload, allDividendTransactions, consolidatedPortfolio, forecastAccountFilter, forecastSearchTerm]);
 
   // 9. Future projections based on consolidated calendar baseline
   const projectionData = useMemo(() => {

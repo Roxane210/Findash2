@@ -386,7 +386,15 @@ export function detectPatrimoineDuplicates(
     const typeRaw = resolvePatrimoineType(row);
     if (!isDuplicateBoursePatrimoineLabel(rawName, typeRaw)) continue;
     const parsedVal =
-      parseNum(row['Valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant'] ?? row['Total'] ?? row.valeur) ?? 0;
+      parseNum(
+        row['Valeur'] ??
+          row['Valeur EUR'] ??
+          row['Valeur Actuelle €'] ??
+          row['Valeur actuelle €'] ??
+          row['Montant'] ??
+          row['Total'] ??
+          row.valeur
+      ) ?? 0;
     if (parsedVal === 0) continue;
     found.push({
       name: rawName,
@@ -433,7 +441,15 @@ export function summarizePatrimoineRows(
     }
 
     const parsedVal =
-      parseNum(row['Valeur'] ?? row['Valeur Actuelle €'] ?? row['Montant'] ?? row['Total'] ?? row.valeur) ?? 0;
+      parseNum(
+        row['Valeur'] ??
+          row['Valeur EUR'] ??
+          row['Valeur Actuelle €'] ??
+          row['Valeur actuelle €'] ??
+          row['Montant'] ??
+          row['Total'] ??
+          row.valeur
+      ) ?? 0;
     let numericVal = parsedVal;
 
     const typeRaw = resolvePatrimoineType(row);

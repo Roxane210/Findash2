@@ -8,6 +8,8 @@ import {
   getMarketSummary,
   getBenchmarkSeries,
   clearMarketCache,
+  invalidateMarketSymbol,
+  resolveFxRatesOnly,
   resolveMarketDataForLedger,
   resolveQuoteSymbolPreview,
   type MarketSummary,
@@ -68,6 +70,7 @@ import {
   type LedgerData,
   type LedgerTransaction,
   type TransactionUniverse,
+  type UnifiedPatrimoineSummary,
   type ValuationMarketData,
 } from './portfolioEngine';
 import {
@@ -77,6 +80,7 @@ import {
   verifyCredentials,
   createSessionToken,
   verifySessionToken,
+  revokeSessionToken,
   extractTokenFromRequest,
   buildSessionCookie,
   buildClearSessionCookie,
@@ -99,6 +103,7 @@ import {
 import { isAgentApiEnabled } from './agentAuthMiddleware';
 import {
   computeCronSnapshotPayload,
+  generateLocalMonthlySnapshot,
   getSnapshotCronStatus,
   triggerAutoSnapshotNow,
 } from './snapshotCronService';
@@ -109,6 +114,7 @@ import {
 } from './monthlyBriefingService';
 import { getWebhookStatus, sendWebhookNotification } from './notificationService';
 import {
+  DEFAULT_APP_SETTINGS,
   ENVELOPE_FISCAL_KEYS,
   getAppSettings,
   updateAppSettings,
@@ -222,8 +228,25 @@ export interface LedgerApiTestDeps {
 
 let ledgerApiTestDeps: LedgerApiTestDeps | null = null;
 
+const LEDGER_SUMMARY_CACHE_TTL_MS = 10_000;
+interface CachedSummaryEntry {
+  readonly summary: UnifiedPatrimoineSummary;
+  readonly marketData: ValuationMarketData;
+  readonly timestamp: number;
+}
+const cachedLedgerSummaries = new Map<string, CachedSummaryEntry>();
+const inFlightLedgerSummaries = new Map<
+  string,
+  Promise<{ summary: UnifiedPatrimoineSummary; marketData: ValuationMarketData }>
+>();
+
+export function clearLedgerSummaryCache(): void {
+  cachedLedgerSummaries.clear();
+}
+
 export function setLedgerApiDepsForTests(deps: LedgerApiTestDeps | null): void {
   ledgerApiTestDeps = deps;
+  clearLedgerSummaryCache();
 }
 
 const createAccountBodySchema = z.object({
@@ -339,6 +362,46 @@ const updatePositionSymbolBodySchema = z.object({
   tickerYahoo: z.string().trim().min(1).max(40),
 });
 
+async function getComputedLedgerSummary(
+  ledger: LedgerData,
+  quotePriority?: 'gf_first' | 'yahoo_first'
+): Promise<{ summary: UnifiedPatrimoineSummary; marketData: ValuationMarketData }> {
+  if (ledgerApiTestDeps?.marketData) {
+    return {
+      summary: computeUnifiedPatrimoineSummary(ledger, ledgerApiTestDeps.marketData),
+      marketData: ledgerApiTestDeps.marketData,
+    };
+  }
+
+  const cacheKey = `${ledgerApiTestDeps?.ledgerFilePath ?? 'default'}|${ledger.updatedAt}|${quotePriority ?? 'default'}`;
+  const now = Date.now();
+  const cached = cachedLedgerSummaries.get(cacheKey);
+  if (cached && now - cached.timestamp < LEDGER_SUMMARY_CACHE_TTL_MS) {
+    return { summary: cached.summary, marketData: cached.marketData };
+  }
+
+  const existingInFlight = inFlightLedgerSummaries.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const promise = (async () => {
+    const marketData = await resolveLedgerMarketData(ledger, quotePriority);
+    const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+    if (cachedLedgerSummaries.size >= 8) {
+      const oldestKey = cachedLedgerSummaries.keys().next().value;
+      if (oldestKey !== undefined) cachedLedgerSummaries.delete(oldestKey);
+    }
+    cachedLedgerSummaries.set(cacheKey, { summary, marketData, timestamp: Date.now() });
+    return { summary, marketData };
+  })().finally(() => {
+    inFlightLedgerSummaries.delete(cacheKey);
+  });
+
+  inFlightLedgerSummaries.set(cacheKey, promise);
+  return promise;
+}
+
 async function resolveLedgerMarketData(
   ledger: LedgerData,
   quotePriority?: 'gf_first' | 'yahoo_first'
@@ -365,6 +428,7 @@ function getEffectiveSyncAdapterDeps(): SheetsBackupAdapterDeps | undefined {
 }
 
 async function queueSyncTabsSafely(tabs: ReadonlyArray<string>): Promise<void> {
+  clearLedgerSummaryCache();
   try {
     await enqueueTabsForSync(tabs, getEffectiveSyncAdapterDeps());
   } catch (err) {
@@ -571,7 +635,6 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
     res.setHeader('Set-Cookie', buildSessionCookie(req, token, maxAgeSeconds));
     return res.json({
       success: true,
-      token,
       username: canonicalUser,
       expiresAt,
     });
@@ -585,6 +648,7 @@ apiRouter.post('/auth/login', async (req: Request, res: Response) => {
 });
 
 apiRouter.post('/auth/logout', (req: Request, res: Response) => {
+  revokeSessionToken(extractTokenFromRequest(req));
   res.setHeader('Set-Cookie', buildClearSessionCookie(req));
   res.json({ success: true });
 });
@@ -644,7 +708,8 @@ function evaluatePeaMaturityAlerts(settings: AppSettingsData, now: Date): Evalua
 }
 
 async function evaluateCrowdfundingAlerts(thresholdDays: number): Promise<EvaluatedAlertItem[]> {
-  if (!getServiceAccountStatus().isConfigured) {
+  const settings = await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
+  if (settings.ledgerSourceMode !== 'local_master' && !getServiceAccountStatus().isConfigured) {
     return [];
   }
 
@@ -869,6 +934,7 @@ apiRouter.post('/cache/refresh', (_req: Request, res: Response) => {
   try {
     const clearedSheets = clearSheetsCache();
     const clearedMarket = clearMarketCache();
+    clearLedgerSummaryCache();
     clearAgentPortfolioCache();
     res.json({
       success: true,
@@ -889,6 +955,25 @@ apiRouter.post('/sheets/snapshot', async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, snapshotBodySchema, req.body ?? {});
     if (!bodyData) return;
+
+    const appSettings = await getAppSettings().catch(() => DEFAULT_APP_SETTINGS);
+    const ledger = await readLedger(ledgerApiTestDeps?.ledgerFilePath).catch(() => null);
+    if (appSettings.ledgerSourceMode === 'local_master' && ledger && ledger.accounts.length > 0) {
+      const snapRes = await generateLocalMonthlySnapshot({
+        allowSameDayDuplicate: true,
+        ledgerFilePath: ledgerApiTestDeps?.ledgerFilePath,
+        syncStateFilePath: ledgerApiTestDeps?.syncStateFilePath,
+        marketData: ledgerApiTestDeps?.marketData,
+        adapterDeps: getEffectiveSyncAdapterDeps(),
+      });
+      return res.json({
+        success: snapRes.executed,
+        timestamp: snapRes.timestamp || '',
+        netWorth: snapRes.netWorthEur ?? Math.round(Number(bodyData.netWorth) * 100) / 100,
+        tableRowsAdded: snapRes.tableRowsAdded ?? 0,
+        mode: 'local_master',
+      });
+    }
 
     const { netWorth: numericNetWorth, includeTableSnapshot, items } = bodyData;
 
@@ -1549,8 +1634,7 @@ apiRouter.get('/accounts', async (req: Request, res: Response) => {
       readLedger(ledgerApiTestDeps?.ledgerFilePath),
       getAppSettings(),
     ]);
-    const marketData = await resolveLedgerMarketData(ledger, settings.quotePriority);
-    const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+    const { summary } = await getComputedLedgerSummary(ledger, settings.quotePriority);
     const accounts = ledger.accounts
       .filter((a) => (includeClosed ? true : a.status === 'active'))
       .map((a) => ({
@@ -1650,8 +1734,7 @@ apiRouter.get('/ledger/summary', async (_req: Request, res: Response) => {
         ledgerApiTestDeps?.syncStateFilePath ?? syncV450TestDeps?.syncStateFilePath
       ),
     ]);
-    const marketData = await resolveLedgerMarketData(ledger, settings.quotePriority);
-    const summary = computeUnifiedPatrimoineSummary(ledger, marketData);
+    const { summary, marketData } = await getComputedLedgerSummary(ledger, settings.quotePriority);
     res.json({
       success: true,
       dataSourceMode: settings.ledgerSourceMode,
@@ -1821,11 +1904,13 @@ apiRouter.put('/ledger/off-market/:accountId', async (req: Request, res: Respons
     let balanceOriginToStore = bodyData.balanceOrigin;
 
     if (effectiveCurrency !== 'EUR' && bodyData.balanceOrigin !== undefined) {
-      const marketData = await resolveLedgerMarketData(ledger);
+      const fxRates =
+        ledgerApiTestDeps?.marketData?.fxRates ??
+        (await resolveFxRatesOnly(ledgerApiTestDeps?.quotesCacheFilePath));
       balanceEurToStore = convertOriginToEur(
         bodyData.balanceOrigin,
         effectiveCurrency,
-        marketData.fxRates
+        fxRates
       );
       balanceOriginToStore = bodyData.balanceOrigin;
     } else if (bodyData.balanceEur === undefined && bodyData.balanceOrigin !== undefined) {
@@ -1932,7 +2017,9 @@ apiRouter.patch('/ledger/position-symbol', async (req: Request, res: Response) =
       bodyData.tickerYahoo,
       ledgerApiTestDeps?.ledgerFilePath
     );
-    clearMarketCache();
+    invalidateMarketSymbol(bodyData.ticker);
+    invalidateMarketSymbol(bodyData.tickerYahoo);
+    clearLedgerSummaryCache();
     await queueSyncTabsSafely([result.sheetTabName]);
     res.json({ success: true, ...result });
   } catch (error: unknown) {

@@ -1,7 +1,18 @@
-import Papa from 'papaparse';
 import { getAccessToken } from './googleAuth';
 import { apiFetch } from './appAuth';
 import { parsePatrimoineBlocked, resolvePatrimoineType } from './patrimoineParser';
+
+let papaPromise: Promise<typeof import('papaparse')> | null = null;
+async function loadPapa(): Promise<typeof import('papaparse')> {
+  if (!papaPromise) {
+    papaPromise = import('papaparse');
+  }
+  const mod = await papaPromise;
+  return (
+    ('default' in mod ? (mod as unknown as { default?: typeof import('papaparse') }).default : undefined) ??
+    mod
+  );
+}
 
 export { apiFetch };
 
@@ -61,11 +72,12 @@ export { parseNumericString, parseNumberOrZero, parseFinancialDate };
 export type { ParsedFinancialDate };
 
 // Deduplicate raw CSV header line to avoid PapaParse duplicate header warnings
-function deduplicateCsvHeaderLine(csvText: string): string {
+async function deduplicateCsvHeaderLine(csvText: string): Promise<string> {
   if (!csvText) return csvText;
   const firstNewlineIndex = csvText.indexOf('\n');
   if (firstNewlineIndex === -1) return csvText;
 
+  const Papa = await loadPapa();
   const headerLine = csvText.substring(0, firstNewlineIndex).replace(/\r$/, '');
   const rest = csvText.substring(firstNewlineIndex);
 
@@ -89,8 +101,9 @@ function deduplicateCsvHeaderLine(csvText: string): string {
 }
 
 // Parse raw CSV text using PapaParse with field trimming and numeric cleanup
-function parseCsvSafely(csvText: string): any[] {
-  const sanitizedCsv = deduplicateCsvHeaderLine(csvText);
+async function parseCsvSafely(csvText: string): Promise<any[]> {
+  const Papa = await loadPapa();
+  const sanitizedCsv = await deduplicateCsvHeaderLine(csvText);
   const result = Papa.parse(sanitizedCsv, {
     header: true,
     dynamicTyping: true,
@@ -302,7 +315,7 @@ async function fetchPatrimoineDetailFallback(): Promise<any[]> {
     }
     if (!res.ok) return [];
     const text = await res.text();
-    const parsed = parseCsvSafely(text);
+    const parsed = await parseCsvSafely(text);
 
     // Group by asset Nom taking the most recent entry for each asset
     const latestByNom = new Map<string, any>();
@@ -665,7 +678,7 @@ async function fetchSheetDataNetwork(sheetName: string, maxRetries = 4, forceRef
       }
 
       const csvText = await response.text();
-      let parsedData = parseCsvSafely(csvText);
+      let parsedData = await parseCsvSafely(csvText);
 
       if (sheetName === 'Patrimoine') {
         const validPatrimoineRows = parsedData.filter((r) => {
@@ -685,6 +698,7 @@ async function fetchSheetDataNetwork(sheetName: string, maxRetries = 4, forceRef
       }
 
       if (sheetName === 'Dividendes_Annuel') {
+        const Papa = await loadPapa();
         const rawRows = Papa.parse(csvText, { header: false, dynamicTyping: true, skipEmptyLines: true }).data as any[];
         const divItems: any[] = [];
         rawRows.forEach((row) => {

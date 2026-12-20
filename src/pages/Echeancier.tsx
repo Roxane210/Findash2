@@ -18,6 +18,7 @@ import {
 } from 'recharts';
 import { ChartContainer } from '../components/ui/ChartContainer';
 import {
+  apiFetch,
   fetchMultipleSheetsData,
   parseNumericString,
   parseFinancialDate,
@@ -66,7 +67,252 @@ export default function Echeancier() {
     const loadSchedule = async () => {
       if (events.length === 0) setLoading(true);
       try {
-        const [sheets, upcomingDivsCatalog, marketSum] = await Promise.all([
+        const ledgerToday = new Date();
+        ledgerToday.setHours(0, 0, 0, 0);
+        const ledgerHorizonEnd = new Date(ledgerToday);
+        ledgerHorizonEnd.setMonth(ledgerHorizonEnd.getMonth() + 12);
+        const ledgerOneYearAgo = new Date(ledgerToday);
+        ledgerOneYearAgo.setFullYear(ledgerOneYearAgo.getFullYear() - 1);
+
+        const [ledgerJson, upcomingDivsCatalog] = await Promise.all([
+          apiFetch('/api/ledger/summary', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null) as Promise<{
+            success?: boolean;
+            dataSourceMode?: string;
+            ledger?: {
+              accounts?: Array<{
+                id: string;
+                name: string;
+                type: string;
+                scope: string;
+                status: 'active' | 'closed';
+              }>;
+              transactions?: Array<{
+                id: string;
+                accountId: string;
+                universe: string;
+                date: string;
+                opType: string;
+                ticker?: string;
+                name?: string;
+                totalAmount?: number;
+                currency?: string;
+              }>;
+              crowdfundingProjects?: Array<{
+                id: string;
+                accountId: string;
+                name: string;
+                platform: string;
+                initialAmount: number;
+                annualRate: number;
+                endDate: string;
+                realizedInterest: number;
+                expectedInterest: number;
+                remainingCapital: number;
+                status: 'ACTIVE' | 'REPAID';
+              }>;
+            };
+            marketData?: { fxRates?: Record<string, number> };
+            summary?: {
+              accountsById?: Record<
+                string,
+                {
+                  positions?: Array<{
+                    ticker: string;
+                    name: string;
+                    qty: number;
+                  }>;
+                }
+              >;
+            };
+          } | null>,
+          fetchUpcomingDividends().catch(() => []),
+        ]);
+
+        // Chemin prioritaire : Source de Vérité Locale (findash-ledger.json)
+        if (
+          ledgerJson?.success &&
+          ledgerJson.dataSourceMode === 'local_master' &&
+          Array.isArray(ledgerJson.ledger?.accounts) &&
+          ledgerJson.ledger.accounts.length > 0
+        ) {
+          const list: CashflowScheduleEvent[] = [];
+          const activeHouseholdStockAccounts = ledgerJson.ledger.accounts.filter(
+            (a) => a.status === 'active' && a.scope === 'household' && a.type === 'STOCK_PORTFOLIO'
+          );
+          const stockAccountById = new Map(activeHouseholdStockAccounts.map((a) => [a.id, a]));
+          const fxRates = ledgerJson.marketData?.fxRates ?? { EUR: 1, USD: 1.08 };
+
+          // 1. Crowdfunding depuis le Ledger local (prorogations & clôtures manuelles prises en compte)
+          for (const p of ledgerJson.ledger.crowdfundingProjects ?? []) {
+            if (p.status === 'REPAID' || Number(p.remainingCapital ?? 0) <= 0 || !p.endDate) {
+              continue;
+            }
+            const dEnd = parseFinancialDate(p.endDate);
+            if (dEnd.year < 2019) continue;
+
+            const isOverdue = dEnd.timestamp < ledgerToday.getTime();
+            const daysOverdue = isOverdue
+              ? Math.max(1, Math.floor((ledgerToday.getTime() - dEnd.timestamp) / (1000 * 3600 * 24)))
+              : 0;
+            const remainingCap = Number(p.remainingCapital);
+            const pendingInterest = Math.max(
+              0,
+              Number(p.expectedInterest ?? 0) - Number(p.realizedInterest ?? 0)
+            );
+            const grossTotal = remainingCap + pendingInterest;
+            const netTotal = remainingCap + pendingInterest * (1 - PFU_FLAT_TAX_RATE);
+
+            list.push({
+              id: `cf-sched-${p.id}`,
+              isoDate: dEnd.isoDate,
+              dateFormatted: dEnd.formatted,
+              timestamp: dEnd.timestamp,
+              monthKey: `${dEnd.year}-${String(dEnd.month).padStart(2, '0')}`,
+              kind: 'Crowdfunding',
+              title: p.name,
+              envelope: p.platform || 'Crowdfunding',
+              grossAmountEur: grossTotal,
+              netAmountEur: netTotal,
+              capitalEur: remainingCap,
+              interestEur: pendingInterest,
+              ratePct: Number(p.annualRate ?? 0),
+              status: isOverdue ? 'En retard' : 'À venir',
+              daysOverdue: isOverdue ? daysOverdue : undefined,
+            });
+          }
+
+          // 2. Positions actions foyer actives
+          const heldByRoot = new Map<
+            string,
+            Array<{ name: string; shares: number; envelope: string; isPea: boolean }>
+          >();
+          const registerHolding = (
+            rawTicker: string,
+            rawName: string,
+            shares: number,
+            envelope: string,
+            isPea: boolean
+          ) => {
+            if (shares <= 0.0001) return;
+            const root = normalizeTickerRoot(rawTicker);
+            if (!root) return;
+            const arr = heldByRoot.get(root) || [];
+            arr.push({ name: rawName || root, shares, envelope, isPea });
+            heldByRoot.set(root, arr);
+          };
+
+          for (const acc of activeHouseholdStockAccounts) {
+            const isPea =
+              acc.id.includes('pea') || acc.name.toLowerCase().includes('pea');
+            const positions = ledgerJson.summary?.accountsById?.[acc.id]?.positions ?? [];
+            for (const pos of positions) {
+              registerHolding(pos.ticker, pos.name, pos.qty, acc.name, isPea);
+            }
+          }
+
+          const addedDivKeys = new Set<string>();
+          upcomingDivsCatalog.forEach((div, idx) => {
+            const root = normalizeTickerRoot(div.ticker);
+            const holders = heldByRoot.get(root);
+            if (!holders || holders.length === 0) return;
+
+            let payParsed = parseFinancialDate(div.payDate || div.exDate);
+            while (payParsed.timestamp < ledgerToday.getTime()) {
+              const nextDate = new Date(payParsed.timestamp);
+              if (div.frequency === 'Trimestriel') nextDate.setMonth(nextDate.getMonth() + 3);
+              else if (div.frequency === 'Semestriel') nextDate.setMonth(nextDate.getMonth() + 6);
+              else nextDate.setFullYear(nextDate.getFullYear() + 1);
+              payParsed = parseFinancialDate(nextDate);
+            }
+            if (payParsed.timestamp > ledgerHorizonEnd.getTime()) return;
+
+            holders.forEach((h) => {
+              const gross = h.shares * div.amountEur;
+              if (gross < 1) return;
+              const net = gross * (1 - (h.isPea ? PEA_PS_RATE : PFU_FLAT_TAX_RATE));
+              const key = `${root}-${h.envelope}-${payParsed.year}-${payParsed.month}`;
+              if (addedDivKeys.has(key)) return;
+              addedDivKeys.add(key);
+
+              list.push({
+                id: `div-cat-${idx}-${h.envelope}`,
+                isoDate: payParsed.isoDate,
+                dateFormatted: payParsed.formatted,
+                timestamp: payParsed.timestamp,
+                monthKey: `${payParsed.year}-${String(payParsed.month).padStart(2, '0')}`,
+                kind: 'Dividende',
+                title: `${div.name} (${div.amountEur.toFixed(2)} € / action)`,
+                envelope: h.envelope,
+                grossAmountEur: gross,
+                netAmountEur: net,
+                status: div.status === 'Confirmé' ? 'À venir' : 'Estimé',
+              });
+            });
+          });
+
+          for (const tx of ledgerJson.ledger.transactions ?? []) {
+            if (
+              tx.universe !== 'BOURSE' ||
+              (tx.opType !== 'DIVIDENDE' && tx.opType !== 'ROMPUS')
+            ) {
+              continue;
+            }
+            const acc = stockAccountById.get(tx.accountId);
+            if (!acc) continue;
+            const rawAmount = Number(tx.totalAmount ?? 0);
+            if (rawAmount <= 0) continue;
+            const ccy = String(tx.currency || 'EUR').trim().toUpperCase();
+            const rate = ccy === 'EUR' ? 1 : fxRates[ccy] || 1.086;
+            const amountEur = ccy === 'EUR' ? rawAmount : rawAmount / rate;
+            if (amountEur < 1) continue;
+
+            const dOrig = parseFinancialDate(tx.date);
+            if (dOrig.timestamp < ledgerOneYearAgo.getTime() || dOrig.timestamp > ledgerToday.getTime()) {
+              continue;
+            }
+            const root = normalizeTickerRoot(tx.ticker || '');
+            if (root && heldByRoot.size > 0 && !heldByRoot.has(root)) continue;
+
+            const nextYearDate = new Date(
+              Date.UTC(dOrig.year + 1, dOrig.month - 1, Math.min(28, dOrig.day))
+            );
+            if (
+              nextYearDate.getTime() < ledgerToday.getTime() ||
+              nextYearDate.getTime() > ledgerHorizonEnd.getTime()
+            ) {
+              continue;
+            }
+            const projParsed = parseFinancialDate(nextYearDate);
+            const dedupKey = `${root || tx.name || tx.ticker}-${acc.name}-${projParsed.year}-${projParsed.month}`;
+            if (addedDivKeys.has(dedupKey)) continue;
+            addedDivKeys.add(dedupKey);
+
+            const isPea =
+              acc.id.includes('pea') || acc.name.toLowerCase().includes('pea');
+            list.push({
+              id: `div-proj-${tx.id}`,
+              isoDate: projParsed.isoDate,
+              dateFormatted: projParsed.formatted,
+              timestamp: projParsed.timestamp,
+              monthKey: `${projParsed.year}-${String(projParsed.month).padStart(2, '0')}`,
+              kind: 'Dividende',
+              title: `${tx.name || tx.ticker || root} (projection N+1)`,
+              envelope: acc.name,
+              grossAmountEur: amountEur,
+              netAmountEur: amountEur * (1 - (isPea ? PEA_PS_RATE : PFU_FLAT_TAX_RATE)),
+              status: 'Estimé',
+            });
+          }
+
+          list.sort((a, b) => a.timestamp - b.timestamp);
+          if (mounted) setEvents(list);
+          return;
+        }
+
+        // Repli Google Sheets hérité uniquement si local_master non actif
+        const [sheets, marketSum] = await Promise.all([
           fetchMultipleSheetsData(
             [
               'Crowdfunding',
@@ -80,7 +326,6 @@ export default function Echeancier() {
             ],
             false
           ),
-          fetchUpcomingDividends().catch(() => []),
           fetchMarketSummary().catch(() => getCachedMarketSummary()),
         ]);
 
@@ -362,8 +607,13 @@ export default function Echeancier() {
       }
     };
     loadSchedule();
+    const onLedgerUpdated = () => {
+      void loadSchedule();
+    };
+    window.addEventListener('findash:ledger-updated', onLedgerUpdated);
     return () => {
       mounted = false;
+      window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
     };
   }, [syncVersion, dataSourceMode]);
 

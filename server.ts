@@ -4,7 +4,12 @@ import dotenv from 'dotenv';
 import { apiRouter } from './server/apiRouter';
 import { compressionMiddleware } from './server/compressionMiddleware';
 import { getServiceAccountStatus, verifyFinDashMasterEditorAccess } from './server/googleSheetsService';
-import { startupCatchupSync } from './server/sheetsBackupAdapter';
+import {
+  startupCatchupSync,
+  stopSheetsBackupAdapter,
+} from './server/sheetsBackupAdapter';
+import { startDailyBackupScheduler, stopDailyBackupScheduler } from './server/backupService';
+import { drainLedgerWrites } from './server/ledgerStore';
 import { isAppAuthEnabled } from './server/authService';
 import { isAgentApiEnabled } from './server/agentAuthMiddleware';
 import { startSnapshotCronScheduler, stopSnapshotCronScheduler } from './server/snapshotCronService';
@@ -99,6 +104,7 @@ const server = app.listen(Number(PORT), '0.0.0.0', () => {
   );
   startSnapshotCronScheduler();
   startMonthlyBriefingScheduler();
+  startDailyBackupScheduler();
 
   if (saStatus.isConfigured) {
     void verifyFinDashMasterEditorAccess()
@@ -133,8 +139,11 @@ const shutdown = (signal: string) => {
   console.log(`[FinDash] ${signal} received, closing HTTP server...`);
   stopSnapshotCronScheduler();
   stopMonthlyBriefingScheduler();
-  server.close(() => {
-    process.exit(0);
+  stopDailyBackupScheduler();
+  void Promise.allSettled([drainLedgerWrites(), stopSheetsBackupAdapter()]).finally(() => {
+    server.close(() => {
+      process.exit(0);
+    });
   });
   setTimeout(() => process.exit(0), 5000).unref();
 };

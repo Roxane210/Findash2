@@ -27,6 +27,7 @@ import {
   type ValuationMarketData,
 } from './portfolioEngine';
 import { readQuotesDiskCache } from './quotesCacheStore';
+import { DEFAULT_EUR_USD_FALLBACK_RATE } from '../src/config/marketDefaults';
 
 export type SyncStatus = 'SYNCED' | 'SYNCING' | 'ERROR';
 
@@ -96,7 +97,7 @@ const syncLogEntrySchema = z.object({
   message: z.string(),
 });
 
-const sheetsSyncStateSchema = z.object({
+export const sheetsSyncStateSchema = z.object({
   status: z.enum(['SYNCED', 'SYNCING', 'ERROR']).default('SYNCED'),
   pendingTabs: z.array(z.string()).default([]),
   pendingCount: z.number().int().nonnegative().default(0),
@@ -113,6 +114,29 @@ let flushQueue: Promise<FlushSyncResult> = Promise.resolve({
   state: createDefaultSyncState(),
 });
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let tabEnqueueSeq = 0;
+const tabLatestEnqueueSeq = new Map<string, number>();
+const syncStateCache = new Map<
+  string,
+  { mtimeMs: number; size: number; state: SheetsSyncState }
+>();
+
+function cloneSyncState(state: SheetsSyncState): SheetsSyncState {
+  return {
+    status: state.status,
+    pendingTabs: [...state.pendingTabs],
+    pendingCount: state.pendingCount,
+    lastSuccessAt: state.lastSuccessAt,
+    lastError: state.lastError,
+    history: state.history.map((h) => ({
+      id: h.id,
+      timestampIso: h.timestampIso,
+      tabs: [...h.tabs],
+      status: h.status,
+      message: h.message,
+    })),
+  };
+}
 
 export function setSheetsBackupAdapterDepsForTests(
   deps: SheetsBackupAdapterDeps | null
@@ -122,6 +146,18 @@ export function setSheetsBackupAdapterDepsForTests(
     clearTimeout(debounceTimer);
     debounceTimer = null;
   }
+  tabEnqueueSeq = 0;
+  tabLatestEnqueueSeq.clear();
+  syncStateCache.clear();
+}
+
+export async function stopSheetsBackupAdapter(): Promise<void> {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  await flushQueue.catch(() => undefined);
+  await syncStateQueue.catch(() => undefined);
 }
 
 export function createDefaultSyncState(): SheetsSyncState {
@@ -144,14 +180,21 @@ export function resolveAdapterSyncStateFilePath(override?: string): string {
 }
 
 async function writeSyncStateAtomically(targetPath: string, state: SheetsSyncState): Promise<void> {
-  await fs.mkdir(path.dirname(targetPath), { recursive: true });
+  await fs.mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   const tempPath = `${targetPath}.${process.pid}.${crypto.randomBytes(5).toString('hex')}.tmp`;
   const payload = `${JSON.stringify(state, null, 2)}\n`;
   try {
-    await fs.writeFile(tempPath, payload, { encoding: 'utf8', mode: 0o600 });
+    const fh = await fs.open(tempPath, 'w', 0o600);
+    try {
+      await fh.writeFile(payload, 'utf8');
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       try {
         await fs.rename(tempPath, targetPath);
+        syncStateCache.delete(targetPath);
         return;
       } catch (err: unknown) {
         const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -171,10 +214,19 @@ async function writeSyncStateAtomically(targetPath: string, state: SheetsSyncSta
 export async function readSyncState(filePathOverride?: string): Promise<SheetsSyncState> {
   const targetPath = resolveAdapterSyncStateFilePath(filePathOverride);
   try {
+    const stat = await fs.stat(targetPath);
+    const cached = syncStateCache.get(targetPath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return cloneSyncState(cached.state);
+    }
+
     const raw = await fs.readFile(targetPath, 'utf8');
     const parsed = sheetsSyncStateSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success) return createDefaultSyncState();
-    return {
+    if (!parsed.success) {
+      syncStateCache.delete(targetPath);
+      return createDefaultSyncState();
+    }
+    const normalized: SheetsSyncState = {
       status: parsed.data.status,
       pendingTabs: [...parsed.data.pendingTabs],
       pendingCount: parsed.data.pendingTabs.length,
@@ -188,7 +240,14 @@ export async function readSyncState(filePathOverride?: string): Promise<SheetsSy
         message: h.message,
       })),
     };
+    syncStateCache.set(targetPath, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      state: cloneSyncState(normalized),
+    });
+    return normalized;
   } catch {
+    syncStateCache.delete(targetPath);
     return createDefaultSyncState();
   }
 }
@@ -816,6 +875,7 @@ async function resolveAdapterMarketData(
   for (const [k, q] of Object.entries(cache.quotes)) {
     quotes[k] = {
       price: q.price,
+      priceEur: q.priceEur,
       currency: q.currency,
       change: q.change,
       isStale: false,
@@ -832,7 +892,7 @@ async function resolveAdapterMarketData(
   }
   const fxRates: Record<string, number> = {
     EUR: 1,
-    USD: 1.08,
+    USD: DEFAULT_EUR_USD_FALLBACK_RATE,
   };
   for (const [ccy, eurPerUnit] of Object.entries(cache.fxRatesToEur)) {
     const upper = ccy.trim().toUpperCase();
@@ -857,8 +917,14 @@ const PROTECTED_EQUITY_TABS: Readonly<Record<string, ReadonlyArray<string>>> = {
 };
 
 function assertNoCorruptedZeroQtyEquityExport(tabName: string, ledger: LedgerData): void {
-  const accountIds = PROTECTED_EQUITY_TABS[tabName];
-  if (!accountIds) return;
+  let accountIds: ReadonlyArray<string> | undefined = PROTECTED_EQUITY_TABS[tabName];
+  if (!accountIds) {
+    const dynAccounts = ledger.accounts
+      .filter((a) => a.type === 'STOCK_PORTFOLIO' && a.sheetTabName === tabName)
+      .map((a) => a.id);
+    if (dynAccounts.length === 0) return;
+    accountIds = dynAccounts;
+  }
   const buyLikeTxs = ledger.transactions.filter(
     (t) =>
       accountIds.includes(t.accountId) &&
@@ -879,6 +945,7 @@ async function syncSingleTabToMaster(
   ledger: LedgerData,
   marketData: ValuationMarketData,
   existingTabsCache: Set<string>,
+  tabsListLoaded: boolean,
   deps: SheetsBackupAdapterDeps | null
 ): Promise<void> {
   const assertFn = deps?.assertTarget ?? assertFinDashMasterTarget;
@@ -887,7 +954,11 @@ async function syncSingleTabToMaster(
 
   const payload = buildSheetTabExportPayload(tabName, ledger, marketData);
 
-  if (payload.createIfMissing && !existingTabsCache.has(payload.sheetName.toLowerCase())) {
+  if (
+    payload.createIfMissing &&
+    tabsListLoaded &&
+    !existingTabsCache.has(payload.sheetName.toLowerCase())
+  ) {
     const createTabFn = deps?.createTab ?? createSheetTab;
     await createTabFn(payload.sheetName);
     existingTabsCache.add(payload.sheetName.toLowerCase());
@@ -917,6 +988,9 @@ async function syncSingleTabToMaster(
   if (payload.extraWrites) {
     for (const extra of payload.extraWrites) {
       await updateFn(extra.rangeA1, extra.values);
+      if (extra.rangeA1.startsWith('Cotations_GF!G1:I')) {
+        await clearFn('Cotations_GF', 'G', 'I', extra.values.length + 1);
+      }
     }
   }
 }
@@ -954,21 +1028,36 @@ export function flushPendingSync(
     const flushedTabs: string[] = [];
     const failedTabs: string[] = [];
     let lastErrorMsg: string | null = null;
+    const flushStartSeqByTab = new Map<string, number>();
+    for (const tab of initialState.pendingTabs) {
+      flushStartSeqByTab.set(tab, tabLatestEnqueueSeq.get(tab) ?? 0);
+    }
 
     try {
       const assertFn = deps?.assertTarget ?? assertFinDashMasterTarget;
       assertFn();
 
+      let tabsListLoaded = true;
       const [ledger, marketData, existingTabsList] = await Promise.all([
         readLedger(deps?.ledgerFilePath),
         resolveAdapterMarketData(deps),
-        (deps?.listTabs ?? listSpreadsheetTabNames)().catch(() => [] as string[]),
+        (deps?.listTabs ?? listSpreadsheetTabNames)().catch(() => {
+          tabsListLoaded = false;
+          return [] as string[];
+        }),
       ]);
       const existingTabsCache = new Set(existingTabsList.map((t) => t.toLowerCase()));
 
       for (const tab of initialState.pendingTabs) {
         try {
-          await syncSingleTabToMaster(tab, ledger, marketData, existingTabsCache, deps);
+          await syncSingleTabToMaster(
+            tab,
+            ledger,
+            marketData,
+            existingTabsCache,
+            tabsListLoaded,
+            deps
+          );
           flushedTabs.push(tab);
         } catch (err: unknown) {
           failedTabs.push(tab);
@@ -989,7 +1078,11 @@ export function flushPendingSync(
     const finalState = await mutateSyncState((cur) => {
       const remaining = Array.from(
         new Set([
-          ...cur.pendingTabs.filter((t) => !flushedTabs.includes(t)),
+          ...cur.pendingTabs.filter((t) => {
+            if (!flushedTabs.includes(t)) return true;
+            // Conserver tout onglet ré-enfilé après le démarrage de ce flush
+            return (tabLatestEnqueueSeq.get(t) ?? 0) !== (flushStartSeqByTab.get(t) ?? 0);
+          }),
           ...failedTabs,
         ])
       );
@@ -1037,6 +1130,10 @@ export async function enqueueTabsForSync(
 ): Promise<SheetsSyncState> {
   const deps = overrides ?? adapterDepsOverride;
   const cleanTabs = Array.from(new Set(tabs.map((t) => t.trim()).filter(Boolean)));
+  for (const tab of cleanTabs) {
+    tabEnqueueSeq += 1;
+    tabLatestEnqueueSeq.set(tab, tabEnqueueSeq);
+  }
   const state = await mutateSyncState((cur) => {
     const merged = Array.from(new Set([...cur.pendingTabs, ...cleanTabs]));
     return {
@@ -1093,108 +1190,136 @@ export async function startupCatchupSync(
  * « Sauvegarde complète vers Sheets » : réplique l'ensemble des onglets Annexe 2.4
  * avec étalement entre onglets et retry sur erreur transitoire.
  */
-export async function runFullBackupToSheets(
+export function runFullBackupToSheets(
   overrides?: SheetsBackupAdapterDeps
 ): Promise<FlushSyncResult> {
-  const deps = overrides ?? adapterDepsOverride;
-  const ledger = await readLedger(deps?.ledgerFilePath);
-  const dynamicTabs = ledger.accounts
-    .filter((a) => a.type === 'STOCK_PORTFOLIO' && a.sheetTabName)
-    .map((a) => a.sheetTabName);
+  const run = async (): Promise<FlushSyncResult> => {
+    const deps = overrides ?? adapterDepsOverride;
+    const fullBackupStartSeq = tabEnqueueSeq;
+    const ledger = await readLedger(deps?.ledgerFilePath);
+    const dynamicTabs = ledger.accounts
+      .filter((a) => a.type === 'STOCK_PORTFOLIO' && a.sheetTabName)
+      .map((a) => a.sheetTabName);
 
-  const allTabs = Array.from(
-    new Set([
-      'Actions PEA',
-      'Actions_CTO_PEA_PME',
-      'PEA_France',
-      'PEA_Cassio',
-      'PEA_Orphee',
-      'Revolut_action_data',
-      ...dynamicTabs,
-      'Crypto',
-      'Crowdfunding',
-      'Patrimoine',
-      'Cotations_GF',
-      'Comptes',
-      'Mouvements_Cash',
-      'Historique',
-      'Historique_Tableau',
-    ])
-  );
+    const allTabs = Array.from(
+      new Set([
+        'Actions PEA',
+        'Actions_CTO_PEA_PME',
+        'PEA_France',
+        'PEA_Cassio',
+        'PEA_Orphee',
+        'Revolut_action_data',
+        ...dynamicTabs,
+        'Crypto',
+        'Crowdfunding',
+        'Patrimoine',
+        'Cotations_GF',
+        'Comptes',
+        'Mouvements_Cash',
+        'Historique',
+        'Historique_Tableau',
+      ])
+    );
 
-  const assertFn = deps?.assertTarget ?? assertFinDashMasterTarget;
-  assertFn();
+    const assertFn = deps?.assertTarget ?? assertFinDashMasterTarget;
+    assertFn();
 
-  await mutateSyncState(
-    (cur) => ({
-      ...cur,
-      status: 'SYNCING',
-      pendingTabs: allTabs,
-      pendingCount: allTabs.length,
-    }),
-    deps?.syncStateFilePath
-  );
+    await mutateSyncState(
+      (cur) => ({
+        ...cur,
+        status: 'SYNCING',
+        pendingTabs: allTabs,
+        pendingCount: allTabs.length,
+      }),
+      deps?.syncStateFilePath
+    );
 
-  const paceDelayMs = deps?.paceDelayMs ?? DEFAULT_PACE_DELAY_MS;
-  const maxRetries = Math.max(1, deps?.maxRetries ?? 2);
-  const nowIso = (deps?.nowProvider?.() ?? new Date()).toISOString();
+    const paceDelayMs = deps?.paceDelayMs ?? DEFAULT_PACE_DELAY_MS;
+    const maxRetries = Math.max(1, deps?.maxRetries ?? 2);
+    const nowIso = (deps?.nowProvider?.() ?? new Date()).toISOString();
 
-  const [marketData, existingTabsList] = await Promise.all([
-    resolveAdapterMarketData(deps),
-    (deps?.listTabs ?? listSpreadsheetTabNames)().catch(() => [] as string[]),
-  ]);
-  const existingTabsCache = new Set(existingTabsList.map((t) => t.toLowerCase()));
+    let tabsListLoaded = true;
+    const [marketData, existingTabsList] = await Promise.all([
+      resolveAdapterMarketData(deps),
+      (deps?.listTabs ?? listSpreadsheetTabNames)().catch(() => {
+        tabsListLoaded = false;
+        return [] as string[];
+      }),
+    ]);
+    const existingTabsCache = new Set(existingTabsList.map((t) => t.toLowerCase()));
 
-  const flushedTabs: string[] = [];
-  const failedTabs: string[] = [];
-  let lastErrorMsg: string | null = null;
+    const flushedTabs: string[] = [];
+    const failedTabs: string[] = [];
+    let lastErrorMsg: string | null = null;
 
-  for (let i = 0; i < allTabs.length; i += 1) {
-    const tab = allTabs[i];
-    let ok = false;
-    for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
-      try {
-        await syncSingleTabToMaster(tab, ledger, marketData, existingTabsCache, deps);
-        ok = true;
-        break;
-      } catch (err: unknown) {
-        lastErrorMsg =
-          err instanceof Error ? err.message : `Échec sauvegarde onglet ${tab}`;
-        if (attempt < maxRetries && paceDelayMs > 0) {
-          await new Promise((r) => setTimeout(r, paceDelayMs * attempt));
+    for (let i = 0; i < allTabs.length; i += 1) {
+      const tab = allTabs[i];
+      let ok = false;
+      for (let attempt = 1; attempt <= maxRetries; attempt += 1) {
+        try {
+          await syncSingleTabToMaster(
+            tab,
+            ledger,
+            marketData,
+            existingTabsCache,
+            tabsListLoaded,
+            deps
+          );
+          ok = true;
+          break;
+        } catch (err: unknown) {
+          lastErrorMsg =
+            err instanceof Error ? err.message : `Échec sauvegarde onglet ${tab}`;
+          if (attempt < maxRetries && paceDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, paceDelayMs * attempt));
+          }
         }
       }
+      if (ok) flushedTabs.push(tab);
+      else failedTabs.push(tab);
+
+      if (i < allTabs.length - 1 && paceDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, paceDelayMs));
+      }
     }
-    if (ok) flushedTabs.push(tab);
-    else failedTabs.push(tab);
 
-    if (i < allTabs.length - 1 && paceDelayMs > 0) {
-      await new Promise((r) => setTimeout(r, paceDelayMs));
-    }
-  }
+    const finalState = await mutateSyncState((cur) => {
+      const newlyEnqueued = cur.pendingTabs.filter(
+        (t) => (tabLatestEnqueueSeq.get(t) ?? 0) > fullBackupStartSeq
+      );
+      const remaining = Array.from(new Set([...failedTabs, ...newlyEnqueued]));
+      const hasFailures = failedTabs.length > 0;
+      const entry: SyncLogEntry = {
+        id: `sync_full_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        timestampIso: nowIso,
+        tabs: hasFailures ? failedTabs : flushedTabs,
+        status: hasFailures ? 'ERROR' : 'SUCCESS',
+        message: hasFailures
+          ? lastErrorMsg || `Sauvegarde complète partielle (échec : ${failedTabs.join(', ')})`
+          : `Sauvegarde complète réussie (${flushedTabs.length} onglets répliqués vers FinDash_Master).`,
+      };
+      return {
+        status: hasFailures ? 'ERROR' : remaining.length > 0 ? 'SYNCING' : 'SYNCED',
+        pendingTabs: remaining,
+        pendingCount: remaining.length,
+        lastSuccessAt: !hasFailures ? nowIso : cur.lastSuccessAt,
+        lastError: hasFailures ? entry.message : null,
+        history: [entry, ...cur.history].slice(0, MAX_HISTORY_ENTRIES),
+      };
+    }, deps?.syncStateFilePath);
 
-  const finalState = await mutateSyncState((cur) => {
-    const hasFailures = failedTabs.length > 0;
-    const entry: SyncLogEntry = {
-      id: `sync_full_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
-      timestampIso: nowIso,
-      tabs: hasFailures ? failedTabs : flushedTabs,
-      status: hasFailures ? 'ERROR' : 'SUCCESS',
-      message: hasFailures
-        ? lastErrorMsg || `Sauvegarde complète partielle (échec : ${failedTabs.join(', ')})`
-        : `Sauvegarde complète réussie (${flushedTabs.length} onglets répliqués vers FinDash_Master).`,
-    };
-    return {
-      status: hasFailures ? 'ERROR' : 'SYNCED',
-      pendingTabs: failedTabs,
-      pendingCount: failedTabs.length,
-      lastSuccessAt: !hasFailures ? nowIso : cur.lastSuccessAt,
-      lastError: hasFailures ? entry.message : null,
-      history: [entry, ...cur.history].slice(0, MAX_HISTORY_ENTRIES),
-    };
-  }, deps?.syncStateFilePath);
+    return { flushedTabs, failedTabs, state: finalState };
+  };
 
-  return { flushedTabs, failedTabs, state: finalState };
+  const p = flushQueue.then(run, run);
+  flushQueue = p.catch(
+    (): FlushSyncResult => ({
+      flushedTabs: [],
+      failedTabs: [],
+      state: createDefaultSyncState(),
+    })
+  );
+  return p;
 }
 
 export async function getSheetsSyncObservabilityStatus(

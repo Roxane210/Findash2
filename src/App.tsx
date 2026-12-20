@@ -21,12 +21,13 @@ import { GoogleAuthProviderContext } from './context/GoogleAuthContext';
 import { AppAuthProvider, useAppAuth } from './context/AppAuthContext';
 import Layout from './components/Layout';
 import LoginPage from './pages/LoginPage';
-import Overview from './pages/Overview';
 import { DashboardPageSkeleton } from './components/ui/Skeleton';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
 import type { MockOpType, MockTransaction } from './services/v450LedgerTypes';
 import type { PortalTabId } from './components/UnifiedEntryPortal';
+
+const Overview = lazy(() => import('./pages/Overview'));
 
 const DividendsPEA = lazy(() => import('./pages/DividendsPEA'));
 const Crypto = lazy(() => import('./pages/Crypto'));

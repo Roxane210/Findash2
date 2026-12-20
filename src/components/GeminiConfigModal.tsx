@@ -441,6 +441,20 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="p-5 space-y-5 overflow-y-auto">
+          {config.atRestEncryptionEnabled === false && (
+            <div
+              role="status"
+              className="px-3.5 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs flex items-start gap-2"
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+              <span>
+                Chiffrement au repos inactif : définissez{' '}
+                <code className="font-mono text-amber-100">DATA_ENCRYPTION_KEY</code> dans Portainer /{' '}
+                <code className="font-mono text-amber-100">.env</code> pour chiffrer vos clés API Gemini en AES-256-GCM sur le disque.
+              </span>
+            </div>
+          )}
+
           {/* Status / Live region */}
           <div aria-live="polite" className="min-h-0 space-y-2">
             {loadError && (

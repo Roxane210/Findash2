@@ -8,9 +8,7 @@ export const DRIVE_ARCHIVE_REQUIRES_OAUTH_MESSAGE =
 // Configure Google Auth Provider with minimal Google Workspace scopes
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/spreadsheets.readonly',
   DRIVE_FILE_SCOPE,
-  'https://www.googleapis.com/auth/drive.readonly',
 ];
 
 export interface DriveArchiveCopyResult {

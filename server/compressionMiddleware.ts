@@ -47,9 +47,10 @@ export function compressionMiddleware(req: Request, res: Response, next: NextFun
   const origWrite = res.write.bind(res);
   const origEnd = res.end.bind(res);
 
-  const chunks: Buffer[] = [];
+  let chunks: Buffer[] = [];
   let totalBytes = 0;
   let passthrough = false;
+  let ended = false;
 
   const toBuffer = (chunk: unknown, enc?: BufferEncoding): Buffer => {
     if (Buffer.isBuffer(chunk)) return chunk;
@@ -107,7 +108,18 @@ export function compressionMiddleware(req: Request, res: Response, next: NextFun
     cb?: () => void
   ): Response => {
     const enc = typeof encodingOrCb === 'string' ? encodingOrCb : undefined;
-    const callback = typeof encodingOrCb === 'function' ? encodingOrCb : cb;
+    const callback =
+      typeof chunk === 'function'
+        ? (chunk as () => void)
+        : typeof encodingOrCb === 'function'
+          ? encodingOrCb
+          : cb;
+
+    if (ended) {
+      callback?.();
+      return res;
+    }
+    ended = true;
 
     if (passthrough) {
       return origEnd(chunk as never, encodingOrCb as never, cb as never);
@@ -120,26 +132,46 @@ export function compressionMiddleware(req: Request, res: Response, next: NextFun
     }
 
     const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
-    chunks.length = 0;
+    chunks = [];
 
-    if (!canAttemptCompression() || combined.length < MIN_COMPRESS_BYTES) {
+    if (
+      !canAttemptCompression() ||
+      combined.length < MIN_COMPRESS_BYTES ||
+      combined.length > MAX_BUFFER_BYTES
+    ) {
       return origEnd(combined, callback as never);
     }
 
-    const compressed =
-      encoding === 'br'
-        ? zlib.brotliCompressSync(combined, {
-            params: {
-              [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
-            },
-          })
-        : zlib.gzipSync(combined, { level: 6 });
+    const onCompressed = (err: Error | null, compressed?: Buffer): void => {
+      if (res.headersSent) {
+        callback?.();
+        return;
+      }
+      if (err || !compressed) {
+        origEnd(combined, callback as never);
+        return;
+      }
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Encoding', encoding);
+      res.setHeader('Content-Length', String(compressed.length));
+      origEnd(compressed, callback as never);
+    };
 
-    res.removeHeader('Content-Length');
-    res.setHeader('Content-Encoding', encoding);
-    res.setHeader('Content-Length', String(compressed.length));
+    if (encoding === 'br') {
+      zlib.brotliCompress(
+        combined,
+        {
+          params: {
+            [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
+          },
+        },
+        onCompressed
+      );
+    } else {
+      zlib.gzip(combined, { level: 6 }, onCompressed);
+    }
 
-    return origEnd(compressed, callback as never);
+    return res;
   }) as Response['end'];
 
   next();
