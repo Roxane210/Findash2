@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   LineChart,
@@ -211,6 +211,11 @@ export default function Layout() {
 
   const location = useLocation();
   const navigate = useNavigate();
+  const activePortalAccountId =
+    location.pathname === '/portal'
+      ? new URLSearchParams(location.search).get('accountId')
+      : null;
+  const isPortalCtaActive = location.pathname === '/portal' && !activePortalAccountId;
 
   const loadGeminiConfig = useCallback(async () => {
     setIsLoadingGeminiConfig(true);
@@ -628,20 +633,19 @@ export default function Layout() {
                   Synthèse &amp; Saisie
                 </div>
 
-                <NavLink
+                <Link
                   to="/portal"
+                  aria-current={isPortalCtaActive ? 'page' : undefined}
                   onClick={() => setIsSidebarOpen(false)}
-                  className={({ isActive }) =>
-                    `w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors ${
-                      isActive
-                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                        : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
-                    }`
-                  }
+                  className={`w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl border transition-colors ${
+                    isPortalCtaActive
+                      ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
+                      : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
+                  }`}
                 >
                   <PlusCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>Portail de Saisie</span>
-                </NavLink>
+                </Link>
 
                 {/* Vue d'ensemble */}
                 <NavLink
@@ -797,19 +801,9 @@ export default function Layout() {
                               ? HeartHandshake
                               : LineChart;
 
-                    return (
-                      <NavLink
-                        key={acc.id}
-                        to={resolveLiveAccountPath(acc)}
-                        onClick={() => setIsSidebarOpen(false)}
-                        className={({ isActive }) =>
-                          `block w-full text-left px-3 py-2 rounded-lg border transition-colors ${
-                            isActive
-                              ? 'bg-zinc-900 border-emerald-500/40 text-zinc-100'
-                              : 'border-transparent hover:bg-zinc-900/60 text-zinc-300'
-                          }`
-                        }
-                      >
+                    const targetPath = resolveLiveAccountPath(acc);
+                    const rowContent = (
+                      <>
                         <div className="flex items-center justify-between gap-2">
                           <span className="flex items-center gap-2 text-xs font-medium min-w-0">
                             <Icon className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
@@ -848,6 +842,43 @@ export default function Layout() {
                               : `${formatEURGlobal(dailyEur, { showSign: true })} (${dailyPct! >= 0 ? '+' : ''}${dailyPct!.toFixed(2)} %)`}
                           </div>
                         )}
+                      </>
+                    );
+
+                    if (targetPath.startsWith('/portal?')) {
+                      const isExactActive =
+                        location.pathname === '/portal' && activePortalAccountId === acc.id;
+                      return (
+                        <Link
+                          key={acc.id}
+                          to={targetPath}
+                          aria-current={isExactActive ? 'page' : undefined}
+                          onClick={() => setIsSidebarOpen(false)}
+                          className={`block w-full text-left px-3 py-2 rounded-lg border transition-colors ${
+                            isExactActive
+                              ? 'bg-zinc-900 border-emerald-500/40 text-zinc-100'
+                              : 'border-transparent hover:bg-zinc-900/60 text-zinc-300'
+                          }`}
+                        >
+                          {rowContent}
+                        </Link>
+                      );
+                    }
+
+                    return (
+                      <NavLink
+                        key={acc.id}
+                        to={targetPath}
+                        onClick={() => setIsSidebarOpen(false)}
+                        className={({ isActive }) =>
+                          `block w-full text-left px-3 py-2 rounded-lg border transition-colors ${
+                            isActive
+                              ? 'bg-zinc-900 border-emerald-500/40 text-zinc-100'
+                              : 'border-transparent hover:bg-zinc-900/60 text-zinc-300'
+                          }`
+                        }
+                      >
+                        {rowContent}
                       </NavLink>
                     );
                   })

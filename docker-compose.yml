@@ -1,14 +1,14 @@
 services:
   findash:
     container_name: findash
-    image: findash:4.5.5
+    image: findash:4.5.6
     build:
       context: .
       dockerfile: Dockerfile
     pull_policy: build
     ports:
       # Exposition restreinte à localhost derrière le Reverse Proxy NAS "127.0.0.1:8085:3000" (remplacer par "8085:3000" si accès LAN direct sans proxy)
-      - "8085:3000"
+      - "127.0.0.1:8085:3000"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -16,6 +16,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - TRUST_PROXY=${TRUST_PROXY:-loopback,172.16.0.0/12}
       - APP_USERNAME=${APP_USERNAME:-admin}
       - APP_PASSWORD=${APP_PASSWORD:-}
       - APP_SESSION_SECRET=${APP_SESSION_SECRET:-}

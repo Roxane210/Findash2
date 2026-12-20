@@ -1,8 +1,10 @@
-# FinDash (Appli-Patrimoine) — v4.5.5
+# FinDash (Appli-Patrimoine) — v4.5.6
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### ✨ Évolutions & Correctifs v4.5.1–v4.5.5 — Import complet `FinDash_Master`, Cotations live & ISIN, Comptes Hors-Bourse USD & Pilotage manuel Crowdfunding
+### ✨ Évolutions & Correctifs v4.5.1–v4.5.6 — Import complet `FinDash_Master`, Cotations live & ISIN, Comptes Hors-Bourse USD & Hotfix Lot 1
+
+- **Hotfix critique & durcissement v4.5.6** : réparation de la modale « Corriger ISIN / ticker » (`isOpen` + contrat `resolution`), correctif `formatMoney` sur l'Historique IA, déblocage `SPLIT`/`REGROUPEMENT` et dates dynamiques dans `/portal`, surbrillance exacte de la barre latérale sur les comptes hors-bourse, purge complète du `localStorage` financier à la déconnexion, écoute dev `127.0.0.1` / `127.0.0.1:8085:3000` et mise à jour `vite >= 6.4.6` / `react-router-dom >= 7.13.2`.
 
 - **Comptes Hors-Bourse nativement en USD (`server/portfolioEngine.ts`, `server/ledgerStore.ts`, `server/apiRouter.ts`, `src/components/UnifiedEntryPortal.tsx`, `src/components/Layout.tsx`)** : case à cocher **« Compte nativement en USD ($) »** dans l'onglet *Hors-Bourse & AV* (ex. **UNFCU**, **Cash USD**) permettant la saisie directe en dollars, la conversion dynamique en **€** au taux EUR/USD du jour et le double affichage **EUR + USD** avec badge `USD` dans le volet latéral.
 

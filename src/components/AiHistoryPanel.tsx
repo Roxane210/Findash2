@@ -61,7 +61,7 @@ export const AiHistoryPanel = memo<AiHistoryPanelProps>(function AiHistoryPanel(
   onLoadChat,
   onDeleteItem,
 }) {
-  const { formatEUR } = usePrivacy();
+  const { formatMoney: formatEUR } = usePrivacy();
   const [activeKind, setActiveKind] = useState<AiHistoryKind>('plans');
   const [expandedComparisonId, setExpandedComparisonId] = useState<string | null>(null);
   const [comparisonsById, setComparisonsById] = useState<Record<string, PlanComparisonResult>>({});

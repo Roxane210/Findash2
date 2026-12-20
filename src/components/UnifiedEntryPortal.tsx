@@ -207,7 +207,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
   const [newTicker, setNewTicker] = useState<string>('');
   const [newTickerName, setNewTickerName] = useState<string>('');
   const [newTickerYahoo, setNewTickerYahoo] = useState<string>('');
-  const [bourseDate, setBourseDate] = useState<string>('2026-12-18');
+  const [bourseDate, setBourseDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [bourseQty, setBourseQty] = useState<string>('10');
   const [boursePrice, setBoursePrice] = useState<string>('542.60');
   const [bourseFee, setBourseFee] = useState<string>('4.50');
@@ -224,7 +224,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
   const [newCryptoSymbol, setNewCryptoSymbol] = useState<string>('');
   const [newCryptoName, setNewCryptoName] = useState<string>('');
   const [cryptoOpType, setCryptoOpType] = useState<MockCryptoOpType>('BUY_DCA');
-  const [cryptoDate, setCryptoDate] = useState<string>('2026-12-18');
+  const [cryptoDate, setCryptoDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [cryptoQty, setCryptoQty] = useState<string>('0.01');
   const [cryptoTotalEur, setCryptoTotalEur] = useState<string>('924');
   const [cryptoNote, setCryptoNote] = useState<string>('');
@@ -254,8 +254,12 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
   const [cfPlatform, setCfPlatform] = useState<string>('ClubFunding');
   const [cfInitialAmount, setCfInitialAmount] = useState<string>('3000');
   const [cfAnnualRate, setCfAnnualRate] = useState<string>('10.0');
-  const [cfStartDate, setCfStartDate] = useState<string>('2026-12-18');
-  const [cfEndDate, setCfEndDate] = useState<string>('2028-06-18');
+  const [cfStartDate, setCfStartDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [cfEndDate, setCfEndDate] = useState<string>(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() + 18);
+    return d.toISOString().slice(0, 10);
+  });
   const [cfInterestReceived, setCfInterestReceived] = useState<string>('75');
   const [cfCapitalRepaid, setCfCapitalRepaid] = useState<string>('1500');
   const [pendingDeleteCfId, setPendingDeleteCfId] = useState<string | null>(null);
@@ -472,15 +476,18 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
     const ratio = Number(bourseRatio);
     const total = Number(bourseTotalInput);
 
-    if (bourseOpType !== 'DIVIDENDE' && bourseOpType !== 'ROMPUS') {
+    const isSplitOrRegroup = bourseOpType === 'SPLIT' || bourseOpType === 'REGROUPEMENT';
+    const isDividendOrRompus = bourseOpType === 'DIVIDENDE' || bourseOpType === 'ROMPUS';
+
+    if (!isDividendOrRompus && !isSplitOrRegroup) {
       if (!Number.isFinite(q) || q <= 0) {
         errors.push('La quantité doit être strictement supérieure à 0.');
       }
     }
-    if ((bourseOpType === 'SPLIT' || bourseOpType === 'REGROUPEMENT') && (!Number.isFinite(ratio) || ratio <= 0)) {
+    if (isSplitOrRegroup && (!Number.isFinite(ratio) || ratio <= 0)) {
       errors.push('Le ratio Split / Regroupement doit être strictement supérieur à 0.');
     }
-    if ((bourseOpType === 'DIVIDENDE' || bourseOpType === 'ROMPUS') && (!Number.isFinite(total) || total <= 0)) {
+    if (isDividendOrRompus && (!Number.isFinite(total) || total <= 0)) {
       errors.push('Le montant encaissé doit être strictement supérieur à 0.');
     }
 
@@ -500,11 +507,11 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
             ticker: effectiveTicker,
             name: effectiveTickerName,
             tickerYahoo: effectiveTickerYahoo,
-            qty: Number.isFinite(q) ? q : 0,
-            price: Number.isFinite(p) ? p : 0,
-            fee: f,
-            ratio: Number.isFinite(ratio) ? ratio : undefined,
-            totalAmount: Number.isFinite(total) ? total : 0,
+            qty: isSplitOrRegroup ? undefined : Number.isFinite(q) ? q : 0,
+            price: isSplitOrRegroup ? undefined : Number.isFinite(p) ? p : 0,
+            fee: isSplitOrRegroup ? 0 : f,
+            ratio: isSplitOrRegroup && Number.isFinite(ratio) ? ratio : undefined,
+            totalAmount: isSplitOrRegroup ? 0 : Number.isFinite(total) ? total : 0,
             currency,
             fxRate: Number(bourseFxRate) || 1,
           }
@@ -801,6 +808,7 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
     if (bourseSimulation.errors.length > 0) return;
     const isCash = isCashOp(bourseOpType);
     const currency = currentBourseAccount?.currency ?? 'EUR';
+    const isSplitOrRegroup = bourseOpType === 'SPLIT' || bourseOpType === 'REGROUPEMENT';
     onSubmitBourseOrCash({
       editingId: effectiveEditingTx?.id,
       accountId: bourseAccountId,
@@ -810,18 +818,17 @@ export const UnifiedEntryPortal: React.FC<UnifiedEntryPortalProps> = ({
       ticker: isCash ? undefined : effectiveTicker,
       name: isCash ? undefined : effectiveTickerName,
       tickerYahoo: isCash ? undefined : effectiveTickerYahoo,
-      qty: isCash ? undefined : Number(bourseQty) || 0,
-      price: isCash ? undefined : Number(boursePrice) || 0,
-      fee: isCash ? undefined : Number(bourseFee) || 0,
-      ratio:
-        bourseOpType === 'SPLIT' || bourseOpType === 'REGROUPEMENT'
-          ? Number(bourseRatio) || 1
-          : undefined,
+      qty: isCash || isSplitOrRegroup ? undefined : Number(bourseQty) || 0,
+      price: isCash || isSplitOrRegroup ? undefined : Number(boursePrice) || 0,
+      fee: isCash || isSplitOrRegroup ? undefined : Number(bourseFee) || 0,
+      ratio: isSplitOrRegroup ? Number(bourseRatio) || 1 : undefined,
       totalAmount: isCash
         ? bourseOpType === 'AJUSTEMENT'
           ? Number(cashAmountInput) || 0
           : Math.abs(Number(cashAmountInput) || 0)
-        : Number(bourseTotalInput) || 0,
+        : isSplitOrRegroup
+          ? 0
+          : Number(bourseTotalInput) || 0,
       currency,
       fxRate: currency !== 'EUR' ? Number(bourseFxRate) || 1 : 1,
       note: isCash ? cashNoteInput.trim() || 'Mouvement manuel FinDash' : undefined,

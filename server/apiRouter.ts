@@ -1912,7 +1912,7 @@ apiRouter.post('/market/resolve-symbol', async (req: Request, res: Response) => 
     const preview = await resolveQuoteSymbolPreview(bodyData.query, {
       quotesCacheFilePath: ledgerApiTestDeps?.quotesCacheFilePath,
     });
-    res.json({ success: true, ...preview });
+    res.json({ success: true, resolution: preview, ...preview });
   } catch (error: unknown) {
     console.error('API POST /market/resolve-symbol error:', error);
     res.status(500).json({

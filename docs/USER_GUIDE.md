@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.5.5
+# Guide d'utilisation FinDash v4.5.6
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.5.5** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.5.6** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
 
 ---
 

@@ -217,8 +217,8 @@ export function convertToEur(amountOrigin: number, currency: 'EUR' | 'USD' | 'GB
 }
 
 /**
- * Normalise un nom d'onglet Google Sheets selon la rÃ¨gle #4 :
- * remplace : \ / ? * [ ] par _, trim, tronque Ã  100 car. max, unicitÃ© insensible Ã  la casse.
+ * Normalise un nom d'onglet Google Sheets selon la règle #4 :
+ * remplace : \ / ? * [ ] par _, trim, tronque à 100 car. max, unicité insensible à la casse.
  */
 export function sanitizeSheetTabName(rawName: string, existingTabs: string[]): string {
   const cleanedBase =
@@ -342,7 +342,7 @@ export function simulateBourseTickerChronology(
           const deficit = round6(qty - q);
           return {
             ok: false,
-            error: `Stock nÃ©gatif dÃ©tectÃ© sur ${normTicker} le ${tx.date} (${deficit.toLocaleString('fr-FR')} titre(s)). OpÃ©ration bloquÃ©e pour prÃ©server la chronologie.`,
+            error: `Stock négatif détecté sur ${normTicker} le ${tx.date} (${deficit.toLocaleString('fr-FR')} titre(s)). Opération bloquée pour préserver la chronologie.`,
             finalQty: qty,
             finalCostOrigin: cost,
             finalPruOrigin: qty > 0 ? cost / qty : 0,

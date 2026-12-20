@@ -125,6 +125,12 @@ export async function loginWithPassword(
   };
 }
 
+const NON_SENSITIVE_UI_KEYS = new Set([
+  'findash_theme',
+  'findash_density',
+  'findash_privacy_mode',
+]);
+
 export async function logoutAppSession(): Promise<void> {
   clearStoredAppToken();
   if (typeof window !== 'undefined') {
@@ -132,7 +138,11 @@ export async function logoutAppSession(): Promise<void> {
       const keysToDelete: string[] = [];
       for (let i = 0; i < localStorage.length; i += 1) {
         const key = localStorage.key(i);
-        if (key && key.startsWith('finance_sheet_cache_')) {
+        if (
+          key &&
+          (key.startsWith('finance_sheet_cache_') ||
+            (key.startsWith('findash_') && !NON_SENSITIVE_UI_KEYS.has(key)))
+        ) {
           keysToDelete.push(key);
         }
       }

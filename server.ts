@@ -21,7 +21,8 @@ app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 
 // Trust reverse proxy headers (X-Forwarded-For, X-Forwarded-Proto) on NAS / Cloud Run
-app.set('trust proxy', 1);
+const trustProxyRaw = (process.env.TRUST_PROXY || 'loopback,172.16.0.0/12').trim();
+app.set('trust proxy', trustProxyRaw.toLowerCase() === 'false' ? false : trustProxyRaw);
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",

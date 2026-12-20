@@ -6,6 +6,28 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.5.6] - 2026-12-20
+
+### 🛠️ Corrigé — Lot 1 Hotfix critique (Modale ISIN, Historique IA, Portail, Sidebar & Sécurité)
+
+- **Modale « Corriger ISIN / ticker » & test de cotation en direct (`src/components/UnifiedPortfolioView.tsx`, `server/apiRouter.ts`)** :
+  - Correction de la prop `isOpen` (remplace `open`) sur `<NativeDialog>` pour permettre l'ouverture effective de la fenêtre d'édition et remplacement du `<h1>` interne par `<h2>`.
+  - Harmonisation du contrat JSON de `POST /api/market/resolve-symbol` qui retourne désormais `{ success: true, resolution: preview, ...preview }`, réparant le bouton **Tester**.
+- **Historique IA (`src/components/AiHistoryPanel.tsx`)** : correction du crash `formatEUR is not a function` à l'ouverture des plans sauvegardés via l'alias `formatMoney: formatEUR`.
+- **Portail de Saisie (`src/components/UnifiedEntryPortal.tsx`)** :
+  - Déblocage de la création/édition des opérations `SPLIT` et `REGROUPEMENT` (champ quantité caché non exigé et aucune quantité fantôme transmise).
+  - Remplacement des dates figées `2026-12-18` / `2028-06-18` par la date du jour (et +18 mois pour l'échéance Crowdfunding par défaut).
+- **Barre latérale (`src/components/Layout.tsx`)** : surbrillance exacte (`aria-current="page"`) sur le CTA *Portail de Saisie* et sur les comptes hors-bourse (`/portal?tab=HORS_BOURSE&accountId=...`), qui ne s'allument plus simultanément.
+- **Encodage & Confidentialité (`src/services/v450LedgerTypes.ts`, `src/services/appAuth.ts`)** : correction du mojibake UTF-8 des messages de blocage chronologique et purge des clés financières `findash_*` dans `localStorage` lors de la déconnexion (hors préférences visuelles thème/densité/discret).
+
+### 🔒 Sécurité & Infrastructure
+
+- **Développement & Docker (`vite.config.ts`, `server.ts`, `docker-compose.yml`, `package.json`)** :
+  - Mise à jour de `vite` (`>= 6.4.6`) et `react-router-dom` (`>= 7.13.2`), écoute dev restreinte à `127.0.0.1` par défaut (`VITE_HOST` surchargeable).
+  - Port Docker restreint à `127.0.0.1:8085:3000` (derrière Reverse Proxy NAS) et `TRUST_PROXY` configurable (`loopback,172.16.0.0/12` par défaut) contre le spoofing `X-Forwarded-For`.
+
+---
+
 ## [4.5.5] - 2026-12-19
 
 ### ✨ Ajouté — Comptes Hors-Bourse nativement en USD (UNFCU, Cash USD) & Double affichage EUR / USD

@@ -457,6 +457,27 @@ describe('Jalon 5 — API REST CRUD /api/accounts/* & /api/ledger/*', () => {
       assert.equal(livretVal.totalValueEur, 10000);
       // PEA Test (2600) + Livret Test en USD converti (10000) = 12600 EUR
       assert.equal(summaryAfterUsdJson.summary.household.totalValueEur, 12600);
+
+      // 9. POST /api/market/resolve-symbol retourne bien `resolution` avec résolution ISIN
+      const resolveRes = await fetch(`${srv.baseUrl}/market/resolve-symbol`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'LU1646360971' }),
+      });
+      assert.equal(resolveRes.status, 200);
+      const resolveJson = (await resolveRes.json()) as {
+        success: boolean;
+        resolution?: {
+          input: string;
+          isIsin: boolean;
+          resolvedSymbol: string;
+        };
+      };
+      assert.equal(resolveJson.success, true);
+      assert.ok(resolveJson.resolution);
+      assert.equal(resolveJson.resolution.input, 'LU1646360971');
+      assert.equal(resolveJson.resolution.isIsin, true);
+      assert.equal(resolveJson.resolution.resolvedSymbol, 'MFE.PA');
     } finally {
       await srv.close();
     }

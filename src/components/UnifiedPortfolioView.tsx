@@ -1103,7 +1103,7 @@ export const UnifiedPortfolioView: React.FC<UnifiedPortfolioViewProps> = ({
 
       {/* Modale native d'édition du code ISIN ou ticker Yahoo de cotation */}
       <NativeDialog
-        open={editingSymbolPos !== null}
+        isOpen={editingSymbolPos !== null}
         onClose={closeSymbolEditor}
         ariaLabelledBy="edit-symbol-dialog-title"
         lightDismiss={false}
@@ -1112,9 +1112,9 @@ export const UnifiedPortfolioView: React.FC<UnifiedPortfolioViewProps> = ({
         {editingSymbolPos && (
           <form onSubmit={handleSaveSymbol} className="p-6 space-y-4">
             <div className="space-y-1">
-              <h1 id="edit-symbol-dialog-title" className="text-base font-semibold text-zinc-100">
+              <h2 id="edit-symbol-dialog-title" className="text-base font-semibold text-zinc-100">
                 Code ISIN ou ticker de cotation
-              </h1>
+              </h2>
               <p className="text-xs text-zinc-400">
                 <span className="font-medium text-zinc-200">{editingSymbolPos.name}</span> · Ticker
                 comptable : <span className="font-mono text-zinc-300">{editingSymbolPos.ticker}</span>
