@@ -1,8 +1,10 @@
-# FinDash (Appli-Patrimoine) — v4.8.1
+# FinDash (Appli-Patrimoine) — v4.8.2
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
 
-### ✨ Évolutions & Correctifs v4.5.1–v4.8.1 — CI, Gouvernance, Accessibilité WCAG AA, Sécurité & Performance
+### ✨ Évolutions & Correctifs v4.5.1–v4.8.2 — Accès LAN, CI, Gouvernance, Accessibilité WCAG AA, Sécurité & Performance
+
+- **Correctif d'exposition réseau NAS v4.8.2 (`docker-compose.yml`)** : rétablissement de l'accès LAN direct par défaut via `${FINDASH_BIND_HOST:-0.0.0.0}:8085:3000` (possibilité de restreindre à `127.0.0.1` via `.env` derrière un Reverse Proxy HTTPS).
 
 - **CI GitHub Actions, Gouvernance & Tests UI v4.8.1 (Lot 4B)** :
   - **Intégration continue ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))** : validation automatique `lint`, `test`, `build` et garde-fou anti-secrets `.env` sur chaque `push` et `pull_request` vers `main`.

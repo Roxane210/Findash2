@@ -6,6 +6,16 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.8.2] - 2026-12-21
+
+### 🌐 Correctif accès réseau NAS (Docker)
+
+- **Exposition LAN restaurée (`docker-compose.yml`, `CONSTRAINTS.md`)** :
+  - Remplacement de `"127.0.0.1:8085:3000"` (introduit en `v4.5.6`) par `"${FINDASH_BIND_HOST:-0.0.0.0}:8085:3000"` afin de rétablir l'accès direct sur le réseau local (`http://<IP_DU_NAS>:8085`).
+  - Possibilité conservée de restreindre l'écoute à `127.0.0.1` en définissant `FINDASH_BIND_HOST=127.0.0.1` dans `.env` derrière un Reverse Proxy HTTPS.
+
+---
+
 ## [4.8.1] - 2026-12-20
 
 ### 🧪 Intégration Continue, Gouvernance & Tests UI (Lot 4B)

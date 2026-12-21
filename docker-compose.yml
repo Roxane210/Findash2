@@ -1,14 +1,14 @@
 services:
   findash:
     container_name: findash
-    image: findash:4.8.1
+    image: findash:4.8.2
     build:
       context: .
       dockerfile: Dockerfile
     pull_policy: build
     ports:
-      # Exposition restreinte à localhost derrière le Reverse Proxy NAS "127.0.0.1:8085:3000" (remplacer par "8085:3000" si accès LAN direct sans proxy)
-      - "127.0.0.1:8085:3000"
+      # Exposition réseau LAN directe par défaut ("0.0.0.0:8085:3000"). Définir FINDASH_BIND_HOST=127.0.0.1 dans .env derrière un Reverse Proxy HTTPS.
+      - "${FINDASH_BIND_HOST:-0.0.0.0}:8085:3000"
     security_opt:
       - no-new-privileges:true
     cap_drop:
