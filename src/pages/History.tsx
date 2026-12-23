@@ -51,6 +51,12 @@ import {
   PiggyBank,
 } from 'lucide-react';
 import BenchmarkComparisonCard from '../components/BenchmarkComparisonCard';
+import { MonthlyReturnsHeatmapCard } from '../components/charts/PrivateBankVisuals';
+import {
+  computeMonthlyHeatmapFromLedger,
+  computeMonthlyHeatmapFromSeries,
+  type AnalyticsLedgerInput,
+} from '../services/analyticsMetrics';
 const WealthGrowthProjectionModal = React.lazy(
   () => import('../components/WealthGrowthProjectionModal')
 );
@@ -138,24 +144,30 @@ interface HistoryLedgerSummaryPayload {
   ledger: {
     accounts: Array<{
       id: string;
+      name: string;
       scope: 'household' | 'family_children';
-      type: string;
+      type: AnalyticsLedgerInput['ledger']['accounts'][number]['type'];
+      locked: boolean;
       currency: string;
+      status: 'active' | 'closed';
     }>;
     transactions: Array<{
       id: string;
       accountId: string;
-      universe: string;
+      universe: 'BOURSE' | 'CRYPTO' | 'CROWD' | 'CASH';
       date: string;
       opType: string;
       ticker?: string;
       name?: string;
       qty?: number;
       price?: number;
+      fee?: number;
       totalAmount?: number;
       currency: string;
       fxRate?: number;
+      interestReceived?: number;
     }>;
+    crowdfundingProjects?: AnalyticsLedgerInput['ledger']['crowdfundingProjects'];
     monthlySnapshots: Array<{
       id: string;
       date: string;
@@ -402,7 +414,7 @@ export default function History() {
     });
   }, [rawData]);
 
-  const { cashflowsCount, contributionsSummary } = useMemo(() => {
+  const { cashflowsCount, contributionsSummary, extractedCashflows } = useMemo(() => {
     if (isLocalLedgerActive && localLedgerPayload) {
       const householdStockAccounts = new Set(
         localLedgerPayload.ledger.accounts
@@ -444,6 +456,7 @@ export default function History() {
       return {
         cashflowsCount: extracted.length,
         contributionsSummary: computeHistoryContributionsSeries(historyPoints, extracted),
+        extractedCashflows: extracted,
       };
     }
 
@@ -456,8 +469,44 @@ export default function History() {
     return {
       cashflowsCount: extracted.length,
       contributionsSummary: computeHistoryContributionsSeries(historyPoints, extracted),
+      extractedCashflows: extracted,
     };
   }, [historyPoints, journalSheets, isLocalLedgerActive, localLedgerPayload]);
+
+  const realHeatmapData = useMemo(() => {
+    if (isLocalLedgerActive && localLedgerPayload) {
+      return computeMonthlyHeatmapFromLedger({
+        ledger: {
+          ...localLedgerPayload.ledger,
+          crowdfundingProjects: localLedgerPayload.ledger.crowdfundingProjects ?? [],
+        },
+        currentHouseholdTotalEur: localLedgerPayload.summary.household.totalValueEur,
+        fxRates: localLedgerPayload.marketData?.fxRates,
+      });
+    }
+
+    const snapshots = historyPoints.map((p) => {
+      const d = new Date(p.timestamp);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return { date: `${y}-${m}-${day}`, valueEur: p.value };
+    });
+
+    const cashflows = extractedCashflows.map((cf) => {
+      const d = new Date(cf.timestamp);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return { date: `${y}-${m}-${day}`, amountEur: cf.amountEur };
+    });
+
+    return computeMonthlyHeatmapFromSeries({
+      snapshots,
+      cashflows,
+      currentHouseholdTotalEur: overviewTotal > 0 ? overviewTotal : undefined,
+    });
+  }, [isLocalLedgerActive, localLedgerPayload, historyPoints, extractedCashflows, overviewTotal]);
 
   // Filtered dataset according to time range
   const filteredPoints = useMemo(() => {
@@ -794,11 +843,11 @@ export default function History() {
 
   if (error || !stats) {
     return (
-      <div className="p-6 text-red-400 bg-red-950/20 rounded-2xl border border-red-900/50 max-w-xl mx-auto space-y-3">
-        <h3 className="font-semibold flex items-center gap-2">
+      <div className="p-6 text-rose-400 bg-rose-500/10 rounded-2xl border border-rose-500/30 max-w-xl mx-auto space-y-3">
+        <h3 className="font-semibold flex items-center gap-2 text-zinc-100">
           <span>Erreur de chargement de l'onglet Historique</span>
         </h3>
-        <p className="text-sm text-red-300/80">{error || 'Aucune donnée historique trouvée.'}</p>
+        <p className="text-sm text-zinc-300">{error || 'Aucune donnée historique trouvée.'}</p>
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={loadData}
@@ -1674,6 +1723,11 @@ export default function History() {
         </Card>
         )}
         </div>
+      </motion.div>
+
+      {/* Heatmap mensuelle des rendements (Base EUR — Modified Dietz) */}
+      <motion.div variants={itemVariants}>
+        <MonthlyReturnsHeatmapCard data={realHeatmapData} />
       </motion.div>
 
       {/* 4. Detailed History Table / Log of Snapshots */}

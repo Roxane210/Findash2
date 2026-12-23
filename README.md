@@ -1,6 +1,17 @@
-# FinDash (Appli-Patrimoine) — v4.8.2
+# FinDash (Appli-Patrimoine) — v4.9.0
 
-Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI), fonctionnant désormais en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
+Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI, MCP), fonctionnant en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
+
+### ✨ Nouveautés v4.9.0 — Graphiques « Banque Privée », Transmission PDF & MCP Privé
+
+- **Lot 1 — Visualisations « Banque Privée » (`/analysis` & Heatmap `/history`)** :
+  - Règle pure unique **Disponible vs Bloqué** (`shared/liquidityRules.ts`) classant chaque ligne/position (y compris cash libre Crowdfunding en *Disponible* et projets engagés en *Bloqué*) avec exclusion stricte des **PEA Enfants**.
+  - Nouvelle page **`/analysis`** (`AnalysisPage.tsx`, `PrivateBankVisuals.tsx`, `analyticsMetrics.ts`) réunissant le **Sankey 3 colonnes** (*Classes d'actifs → Enveloppes → Disponibilité*, sélecteur `EUR/USD`) et le **Waterfall** en `Base EUR` (4 horizons, alerte résiduelle et détection d'historique partiel), complétés par la **Heatmap mensuelle** (`Modified Dietz`, `Base EUR`, cumul annuel composé) dans `/history`, accessibles au clavier (« Voir en tableau ») et compatibles **Mode Discret**.
+- **Lot 2 — Coffre chiffré Transmission & Livret PDF (`data/transmission-vault.enc.json`)** :
+  - Coffre local isolé **AES-256-GCM** (`server/transmissionVaultService.ts`, clé hex 64 caractères `DATA_ENCRYPTION_KEY`, permissions `0o600`, état anti-écrasement `locked_unreadable`, export/import en 2 temps, **jamais répliqué vers Google Sheets**).
+  - Générateur **Livret PDF « Conjoint & Transmission »** 100 % en mémoire vive (`server/transmissionPdfService.ts` via `pdfkit`), API protégée `/api/transmission/*` et interface Paramètres (`TransmissionSection.tsx`) avec modale `<dialog>` WCAG 2.2 AA (masquage des numéros par défaut, alertes anti-mot de passe et contrôle fiscal semestriel).
+- **Lot 3 — Connecteur MCP privé lecture seule (`POST /api/mcp` — [`docs/MCP_SETUP.md`](./docs/MCP_SETUP.md))** :
+  - Endpoint **Streamable HTTP stateless** (`server/mcp/mcpRouter.ts`, `server/mcp/finDashMcpServer.ts`) exposant **6 outils lecture seule** avec mode `anonymize=true` en liste blanche stricte, isolation `PEA Enfants`, durcissement réseau *fail-closed* (`MCP_API_TOKEN` ≥ 32 car., `MCP_ALLOWED_CIDRS`, `MCP_TRUSTED_PROXY_IPS`, `64 Ko`, `30 req/min/IP`) et étanchéité prouvée face au coffre Transmission Lot 2.
 
 ### ✨ Évolutions & Correctifs v4.5.1–v4.8.2 — Accès LAN, CI, Gouvernance, Accessibilité WCAG AA, Sécurité & Performance
 
@@ -141,7 +152,8 @@ Ce dépôt applique la gouvernance documentaire **Elephant-Goldfish Model (EGM)*
 | [`scripts/README.md`](./scripts/README.md) | Outils d'automatisation et générateur PDF vectoriel A4 (`generateAuditPdf.ts`). |
 
 Documentation complémentaire :
-- [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md) — Guide d'utilisation FinDash v4.5.3 (Portail de Saisie Unifié, poches de cash manuelles, pilotage manuel Crowdfunding & calendrier d'échéances, gestion dynamique des comptes, bascule réconciliée et diagnostic Sheets).
+- [`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md) — Guide d'utilisation FinDash v4.9.0 (Portail de Saisie Unifié, `/analysis` Sankey/Waterfall & Heatmap, Transmission & Livret PDF, gestion dynamique des comptes, bascule réconciliée et diagnostic Sheets).
+- [`docs/MCP_SETUP.md`](./docs/MCP_SETUP.md) — Guide de configuration du connecteur MCP privé lecture seule (`POST /api/mcp`, HTTPS / Tailscale, 6 outils et mode `anonymize`).
 - [`DESIGN.md`](./DESIGN.md) — Charte graphique et tokens **Google Stitch** (`stitch.withgoogle.com`), principes *Zoom-Out-Zoom-In*, anatomie des composants et templates de prompts.
 - [`GUIDE_UTILISATION.md`](./GUIDE_UTILISATION.md) — Historique d'administration de déploiement NAS / Portainer et `FinDash_Master`.
 - [`AGENTS.md`](./AGENTS.md) — Règles d'orchestration multi-modèles et standards Web (`modern-web-guidance` & `web-baseline`).

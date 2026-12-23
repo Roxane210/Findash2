@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   LayoutDashboard,
   LineChart,
+  BarChart3,
   Bitcoin,
   Menu,
   X,
@@ -163,6 +164,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/': "Vue d'ensemble",
   '/portal': 'Portail de Saisie Unifié',
   '/trajectoire': 'Trajectoire & Retraite',
+  '/analysis': 'Analyse Patrimoniale',
+  '/analyse': 'Analyse Patrimoniale',
   '/actions-globales': 'Actions & ETF',
   '/echeancier': 'Échéancier & Radar',
   '/history': 'Historique & Arrêtés',
@@ -502,6 +505,11 @@ export default function Layout() {
           icon: Compass,
         },
         {
+          name: 'Analyse',
+          path: '/analysis',
+          icon: BarChart3,
+        },
+        {
           name: 'Actions & ETF',
           path: '/actions-globales',
           icon: Layers,
@@ -717,6 +725,21 @@ export default function Layout() {
                 >
                   <Compass className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
                   <span>Trajectoire &amp; Retraite</span>
+                </NavLink>
+
+                <NavLink
+                  to="/analysis"
+                  onClick={() => setIsSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border transition-colors ${
+                      isActive
+                        ? 'bg-zinc-900 text-emerald-400 border-zinc-800'
+                        : 'text-zinc-300 hover:bg-zinc-900/60 hover:text-zinc-100 border-transparent'
+                    }`
+                  }
+                >
+                  <BarChart3 className="w-3.5 h-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                  <span>Analyse</span>
                 </NavLink>
 
                 <NavLink

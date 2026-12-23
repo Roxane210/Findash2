@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.8.2
+# Guide d'utilisation FinDash v4.9.0
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.8.2** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding, cohérence complète sur tous les écrans (Dividendes, Échéancier, Analyse IA, Arrêtés), sauvegardes quotidiennes NAS autonomes et sauvegarde automatique vers votre classeur Google Sheets **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.9.0** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding, visuels « Banque Privée » (`/analysis` & Heatmap `/history`), coffre local Transmission & Livret PDF chiffrés, connecteur MCP privé lecture seule, sauvegardes quotidiennes NAS autonomes et réplication vers **`FinDash_Master`**.
 
 ---
 
@@ -69,3 +69,52 @@ Dans l'onglet **Paramètres v4.5.0 (`Comptes, Bascule & Sync`)** :
 ### Diagnostic de sauvegarde Google Sheets
 - Les modifications locales sont répliquées en sens unique vers `FinDash_Master` en arrière-plan (sans effacement préalable d'onglet).
 - La section diagnostic liste les **20 dernières synchronisations**, les onglets en attente, un bouton **« Relancer la file en attente »** et un bouton **« Sauvegarde complète vers Sheets »** (réplication complète étalée avec retry sur l'ensemble des onglets).
+
+---
+
+## 6. Visuels « Banque Privée » : Analyse (`/analysis`) & Heatmap (`/history`)
+
+### Page Analyse Patrimoniale (`/analysis`)
+Accessible depuis le menu latéral gauche (**Analyse**), cette vue répond à deux questions clés :
+1. **Où est mon argent et est-il mobilisable ? (Diagramme Sankey à 3 colonnes)** :
+   - Relie *Classes d'actifs* → *Enveloppes* → *Disponibilité* (**Disponible** vs **Bloqué**) selon une règle unique partagée entre le Web, le Livret PDF et MCP :
+     - **Disponible** : `PEA`, `PEA-PME`, `CTO`, `Revolut Actions`, `Assurance Vie`, `Crypto`, livrets/épargne et **cash libre Crowdfunding**.
+     - **Bloqué** : **projets Crowdfunding engagés**, `PER` et comptes marqués comme contractuellement bloqués.
+   - Les enveloppes mixtes (comme le Crowdfunding) séparent automatiquement leur cash libre (**Disponible**) de leurs projets en cours (**Bloqué**).
+   - **PEA Enfants** strictement exclu, positions à `0 €` masquées et éventuels soldes négatifs isolés dans un encart séparé.
+   - Un sélecteur local permet de basculer le Sankey entre **`EUR`** et **`USD`**.
+   - Les enveloppes soumises à un délai fiscal (ex. PEA < 5 ans, Assurance Vie < 8 ans) affichent une pastille informative non bloquante, enrichie par les fiches Transmission si vous les avez renseignées.
+2. **Qu'est-ce qui a fait bouger mon patrimoine ? (Graphique Waterfall en `Base EUR`)** :
+   - Décompose l'évolution entre **Patrimoine de départ** + **Apports nets** + **Performance actions / marchés** + **Performance crypto** + **Intérêts & dividendes reçus** (+ **Écart résiduel** éventuel) = **Patrimoine actuel**.
+   - Quatre horizons sont sélectionnables : *Mois en cours*, *Mois précédent*, *Depuis le 1er janvier (YTD)* et *12 derniers mois*. Si les relevés historiques manquent au début de la fenêtre, FinDash l'indique explicitement (*historique partiel*).
+
+### Heatmap des rendements mensuels (`/history`)
+Dans l'onglet **Historique**, une grille **Années × Jan..Déc + Total annuel** présente vos rendements mensuels **nets d'apports** (*Modified Dietz*, toujours en **`Base EUR`**) et le cumul composé sur l'année :
+- Les signes `+` / `−` sont systématiquement affichés (en plus de la couleur), et les mois sans donnée affichent `—`.
+- Cliquez sur un nœud/flux/barre ou sur une case de la Heatmap pour ouvrir son panneau de détail.
+- **Mode Discret & Accessibilité** : en Mode Discret, tous les montants en euros sont masqués (`••••`), tandis que les pourcentages restent visibles ; chaque graphique dispose d'un bouton **« Voir en tableau »** utilisable au clavier.
+
+---
+
+## 7. Transmission, Fiches Comptes & Livret PDF (`/sheets` → onglet Transmission)
+
+FinDash permet de préparer un **Livret PDF « Conjoint & Transmission »** structuré (en-tête familial, patrimoine foyer Disponible/Bloqué, fiches de vos comptes rattachés, comptes clôturés, projets Crowdfunding, section dédiée *PEA Enfants* hors total foyer, entrées hors-FinDash *banque/livrets/emprunts/notaire sans solde* et notice des repères fiscaux).
+
+- **Coffre local strictement isolé (`data/transmission-vault.enc.json`)** :
+  - Chiffré localement en **AES-256-GCM** grâce à la variable `DATA_ENCRYPTION_KEY` (64 caractères hexadécimaux ou clé `base64`/`base64url` d'au moins 32 octets décodés, rétrocompatible `v4.8.2`).
+  - **Aucune donnée du coffre n'est jamais synchronisée vers Google Sheets (`FinDash_Master`) ni incluse dans le connecteur MCP**.
+  - **Jamais de mot de passe ou de code PIN** : ne saisissez aucun identifiant de connexion, mot de passe ou code secret dans les champs notes (un avertissement permanent et une détection non bloquante vous le rappellent).
+- **Sauvegarde hors NAS & exclusion des sauvegardes automatisées** :
+  - **Conservez une copie de `DATA_ENCRYPTION_KEY` hors du NAS** (gestionnaire de mots de passe ou coffre papier) : sans cette clé, le coffre est impossible à déchiffrer.
+  - Excluez `data/transmission-vault*.enc.json` des sauvegardes NAS automatisées vers le cloud tiers non chiffré ; utilisez plutôt le bouton **Exporter le coffre chiffré** depuis l'écran Paramètres (et l'import en 2 étapes *Aperçu → Confirmer* en cas de restauration).
+- **Export PDF 100 % en mémoire** :
+  - Le bouton **Générer le Livret PDF** produit le PDF à la volée en mémoire vive sans jamais écrire de PDF sur le disque du NAS.
+  - La case **« Masquer les numéros de compte »** (`•••• 4821`) est **cochée par défaut** dans la modale d'export ; un bandeau d'alerte s'affiche si le Mode Discret est actif pour rappeler que le fichier téléchargé contient des montants réels.
+- **Routine semestrielle (janvier & juillet)** :
+  - Vérifiez tous les 6 mois (en **janvier** et **juillet**) le bloc *Repères fiscaux* dans `/sheets` → Transmission (seuils IFI, abattements successoraux PEA / Assurance Vie / PER) en vous appuyant sur les liens officiels `service-public.fr` / `impots.gouv.fr` et cliquez sur **« Marquer vérifié aujourd'hui »** (un badge d'alerte signale tout repère non vérifié depuis plus de 6 mois).
+
+---
+
+## 8. Connecteur MCP privé lecture seule (Antigravity & Gemini CLI)
+
+Si vous souhaitez interroger votre patrimoine depuis **Antigravity** ou **Gemini CLI** via le protocole **MCP (Model Context Protocol)** sans jamais autoriser d'écriture ni exposer votre coffre Transmission, consultez le guide dédié [`docs/MCP_SETUP.md`](./MCP_SETUP.md) (configuration du jeton `MCP_API_TOKEN`, filtrage réseau `MCP_ALLOWED_CIDRS`, connexion obligatoire via **HTTPS** ou **VPN Tailscale**, et choix `anonymize=true` / `false`).

@@ -960,15 +960,24 @@ export function normalizeCrowdfundingProject(
 
 export function computeCrowdfundingAccountValuation(
   ledger: LedgerData,
-  account: LedgerAccount
+  account: LedgerAccount,
+  marketData?: ValuationMarketData
 ): AccountValuation {
   const projects = ledger.crowdfundingProjects
     .filter((p) => p.accountId === account.id)
     .map(normalizeCrowdfundingProject);
 
-  const totalValueEur = round2(
-    projects.reduce((sum, p) => sum + (p.status === 'ACTIVE' ? p.remainingCapital : 0), 0)
+  const activeProjectsEur = projects.reduce(
+    (sum, p) => sum + (p.status === 'ACTIVE' ? p.remainingCapital : 0),
+    0
   );
+  const freeCashOrigin = computeCashPocketOrigin(ledger.transactions, account.id);
+  const freeCashEur = convertOriginToEur(
+    freeCashOrigin,
+    account.currency,
+    marketData?.fxRates ?? { EUR: 1 }
+  );
+  const totalValueEur = round2(activeProjectsEur + freeCashEur);
 
   return {
     account,
@@ -1032,7 +1041,7 @@ export function computeAccountValuation(
     case 'CRYPTO':
       return computeCryptoAccountValuation(ledger, account, marketData);
     case 'CROWDFUNDING':
-      return computeCrowdfundingAccountValuation(ledger, account);
+      return computeCrowdfundingAccountValuation(ledger, account, marketData);
     case 'SAVINGS':
     case 'LIFE_INSURANCE':
     case 'OTHER':

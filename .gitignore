@@ -12,5 +12,6 @@ credentials*.json
 .aistudio/
 public/assets/aistudio/
 data/
+data/transmission-vault*.enc.json
 *.local
 stack.env.local

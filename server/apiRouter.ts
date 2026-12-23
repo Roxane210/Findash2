@@ -92,6 +92,8 @@ import {
   requireAppAuth,
 } from './authService';
 import { agentRouter } from './agentRouter';
+import { mcpRouter } from './mcp/mcpRouter';
+import { transmissionRouter } from './transmissionRouter';
 import {
   buildAgentPriceSnapshot,
   buildAgentSnapshotFromData,
@@ -656,8 +658,14 @@ apiRouter.post('/auth/logout', (req: Request, res: Response) => {
 // Dedicated Read-Only JSON API for Local NAS AI Agent (protected by AGENT_API_KEY + LAN/Docker IP check)
 apiRouter.use('/agent', agentRouter);
 
+// Dedicated Read-Only Stateless Streamable HTTP MCP Server for Gemini / Antigravity
+apiRouter.use('/mcp', mcpRouter);
+
 // Enforce authentication on ALL routes registered below when APP_PASSWORD is set
 apiRouter.use(requireAppAuth);
+
+// Protected Local-Only Transmission Vault & In-Memory PDF Booklet API
+apiRouter.use('/transmission', transmissionRouter);
 
 // --- Server-Persisted Settings & Alert Evaluation ---
 

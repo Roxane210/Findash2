@@ -33,6 +33,7 @@ const DividendsPEA = lazy(() => import('./pages/DividendsPEA'));
 const Crypto = lazy(() => import('./pages/Crypto'));
 const Crowdfunding = lazy(() => import('./pages/Crowdfunding'));
 const AIAnalysis = lazy(() => import('./pages/AIAnalysis'));
+const AnalysisPage = lazy(() => import('./pages/AnalysisPage'));
 const History = lazy(() => import('./pages/History'));
 const GoogleSheetsWorkspace = lazy(() => import('./pages/GoogleSheetsWorkspace'));
 const ActionsConsolidees = lazy(() => import('./pages/ActionsConsolidees'));
@@ -117,6 +118,8 @@ function AuthenticatedWorkspace() {
                   <Route index element={<Overview />} />
                   <Route path="portal" element={<UnifiedPortalRoute />} />
                   <Route path="trajectoire" element={<TrajectoireRetraite />} />
+                  <Route path="analysis" element={<AnalysisPage />} />
+                  <Route path="analyse" element={<AnalysisPage />} />
                   <Route path="actions-globales" element={<ActionsConsolidees />} />
                   <Route path="echeancier" element={<Echeancier />} />
                   <Route path="history" element={<History />} />

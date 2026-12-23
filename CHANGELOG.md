@@ -6,6 +6,42 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.9.0] - 2026-12-23
+
+### 📊 Lot 1 — Graphiques « Banque Privée » (`/analysis` & Heatmap `/history`)
+
+- **Règle pure unique « Disponible vs Bloqué » (`shared/liquidityRules.ts`)** :
+  - Classification uniforme au niveau position/ligne partagée entre le frontend (`/analysis`), le Livret PDF (Lot 2) et le serveur MCP (Lot 3) : Crowdfunding décomposé en cash libre (**Disponible**) + projets engagés (**Bloqué**), exclusion des positions nulles et isolement de tout solde négatif dans un encart séparé.
+  - Exclusion structurelle stricte des comptes `PEA Enfants` (`scope === 'family_children'`) sans aucun filtrage sur prénom.
+- **Page Analyse Patrimoniale (`/analysis` — `src/services/analyticsMetrics.ts`, `src/components/charts/PrivateBankVisuals.tsx`, `src/pages/AnalysisPage.tsx`)** :
+  - **Sankey 3 colonnes** (*Classes d'actifs → Enveloppes → Disponibilité*) avec sélecteur local `EUR / USD`, pastilles non bloquantes de contrainte fiscale (raccordées au coffre Transmission via l'indicateur booléen D1 Option A) et défilement horizontal borné sur mobile (`390px`).
+  - **Waterfall patrimonial** en **`Base EUR`** sur 4 périodes (*Mois en cours*, *Mois précédent*, *YTD*, *12 derniers mois*), avec équilibre comptable `Départ + somme(variations) === Actuel`, détection d'historique partiel (règle des 7 jours) et alerte résiduelle (`> 0,5 %` ou `50 €`).
+- **Heatmap des rendements mensuels (`/history` — `src/pages/History.tsx`)** :
+  - Grille *Années × Jan..Déc + Total annuel* (*Modified Dietz*, `Base EUR`, composition géométrique annuelle, colonne `Année` figée au scroll horizontal), compatible Mode Discret (`••••` sur les euros, `%` visibles) et dotée de panneaux de détail sur place et d'une bascule clavier **« Voir en tableau »** WCAG 2.2 AA.
+
+### 🛡️ Lot 2 — Coffre chiffré Transmission & Livret PDF « Conjoint & Transmission »
+
+- **Stockage local isolé AES-256-GCM (`server/transmissionVaultService.ts`)** :
+  - Coffre `data/transmission-vault.enc.json` (`0o600`, écriture atomique, IV 12 octets aléatoire + `authTag` 16 octets) chiffré avec `DATA_ENCRYPTION_KEY` (64 caractères hexadécimaux bruts ou clé forte `base64`/`base64url` ≥ 32 octets rétrocompatible `v4.8.2` via dérivation SHA-256 dédiée ; `key_missing` / `key_invalid` en `HTTP 503`, zéro écriture en clair).
+  - Gestion sécurisée des erreurs de déchiffrement (`locked_unreadable` → `HTTP 423` anti-écrasement, export brut chiffré et restauration en 2 temps avec sauvegarde `.prev.enc.json` sur génération unique, limite import 2 Mo → `HTTP 413`).
+  - Exclusion totale du coffre lors des synchronisations Google Sheets (`FinDash_Master`), masquage des numéros (`•••• 4821`), validation URL `http://`/`https://` et ajout dans `.gitignore`.
+- **Génération PDF 100 % en mémoire & API sécurisée (`server/transmissionPdfService.ts`, `server/transmissionRouter.ts`, `server/apiRouter.ts`)** :
+  - Livret PDF multi-sections généré à la volée en mémoire via `pdfkit` sans aucun fichier temporaire sur disque ni navigateur headless (`PEA Enfants` séparé hors total foyer).
+  - Routes `/api/transmission/*` protégées par session `requireAppAuth`, filtrage IP privées (`403`), contrôle CSRF, `Cache-Control: no-store` et zéro journalisation de `req.body` ou de données déchiffrées.
+- **Interface Paramètres & Modale `<dialog>` (`src/components/settings/TransmissionSection.tsx`, `src/pages/GoogleSheetsWorkspace.tsx`)** :
+  - Édition complète (en-tête familial, fiches FinDash, comptes clôturés, entrées hors-FinDash sans solde, repères fiscaux éditables avec badge d'ancienneté `> 183 jours`), avertissement permanent anti-mot de passe, détection non bloquante de termes sensibles, et modale `<dialog>` WCAG 2.2 AA avec masquage des numéros coché par défaut.
+
+### 🔌 Lot 3 — Connecteur MCP privé lecture seule (`POST /api/mcp`)
+
+- **Serveur MCP Streamable HTTP stateless (`server/mcp/finDashMcpServer.ts`, `server/mcp/mcpRouter.ts`, `server/agentPortfolioService.ts`)** :
+  - 6 outils strictement lecture seule (`readOnlyHint: true`, zéro `resources`/`prompts`) avec parité `± 0,01 €` face au moteur foyer et parité `Disponible / Bloqué` sur les 3 lots : `get_household_summary`, `get_allocation_breakdown`, `list_positions`, `get_cashflow_schedule`, `list_crowdfunding_projects`, `get_performance_history` (`Base EUR`).
+  - Mode `anonymize=true` en liste blanche stricte (zéro montant, quantité, PRU, dividende ni apport absolu, y compris dans `childrenPea`) et isolation `PEA Enfants` (erreur explicite si ciblé avec `includeChildrenSeparate=false`).
+  - Durcissement complet : `MCP_API_TOKEN` ≥ 32 caractères (`503` sinon, SHA-256 + `timingSafeEqual` → `401`), normalisation `::ffff:` et filtrage CIDR *fail-closed* (`403`), `MCP_TRUSTED_PROXY_IPS`, validation `Origin` (`403`), `GET`/`DELETE` → `405`, limite `64 Ko` (`413`), rate-limit `30 req/min/IP` (`429`), et barrière statique + dynamique interdisant tout accès au coffre Transmission Lot 2.
+- **Configuration & Documentation (`docs/MCP_SETUP.md`, `docs/USER_GUIDE.md`, `.env.example`, `docker-compose.yml`, `README.md`)** :
+  - Ajout de `docs/MCP_SETUP.md` (HTTPS / VPN Tailscale obligatoire, nuance `anonymize=true/false`), mise à jour du guide utilisateur et incrément global `4.8.2` → `4.9.0`.
+
+---
+
 ## [4.8.2] - 2026-12-21
 
 ### 🌐 Correctif accès réseau NAS (Docker)

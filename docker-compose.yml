@@ -1,7 +1,7 @@
 services:
   findash:
     container_name: findash
-    image: findash:4.8.2
+    image: findash:4.9.0
     build:
       context: .
       dockerfile: Dockerfile
@@ -27,11 +27,16 @@ services:
       - APP_SESSION_SECRET=${APP_SESSION_SECRET:-}
       - APP_SESSION_TTL_HOURS=${APP_SESSION_TTL_HOURS:-168}
       - ALLOW_OPEN_LOCAL_MODE=${ALLOW_OPEN_LOCAL_MODE:-false}
+      # Clé AES-256-GCM : 64 car. hex (32 octets) ou base64/base64url >= 32 octets (compatible v4.8.2) pour data/transmission-vault.enc.json
       - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:-}
       - AGENT_API_KEY=${AGENT_API_KEY:-}
       - AGENT_ANONYMIZE_AMOUNTS=${AGENT_ANONYMIZE_AMOUNTS:-false}
       - AGENT_ALLOW_EXTERNAL=${AGENT_ALLOW_EXTERNAL:-false}
       - AGENT_ALLOWED_IPS=${AGENT_ALLOWED_IPS:-}
+      # Connecteur MCP privé lecture seule (POST /api/mcp) : jeton >= 32 car., CIDRs autorisés, proxy exact (aucun secret en dur)
+      - MCP_API_TOKEN=${MCP_API_TOKEN:-}
+      - MCP_ALLOWED_CIDRS=${MCP_ALLOWED_CIDRS:-}
+      - MCP_TRUSTED_PROXY_IPS=${MCP_TRUSTED_PROXY_IPS:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GOOGLE_SHEET_ID=${GOOGLE_SHEET_ID:-}
       - GOOGLE_SERVICE_ACCOUNT_KEY=${GOOGLE_SERVICE_ACCOUNT_KEY:-}

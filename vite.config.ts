@@ -14,7 +14,19 @@ function apiPlugin(): Plugin {
     configureServer(server) {
       const app = express();
       app.set('trust proxy', 1);
-      app.use(express.json({ limit: '1mb' }));
+      const globalJsonParser = express.json({ limit: '1mb' });
+      app.use((req, res, next) => {
+        if (
+          req.path === '/api/mcp' ||
+          req.path.startsWith('/api/mcp/') ||
+          req.path === '/api/transmission' ||
+          req.path.startsWith('/api/transmission/')
+        ) {
+          next();
+          return;
+        }
+        globalJsonParser(req, res, next);
+      });
       app.use('/api', apiRouter);
       server.middlewares.use(app);
     },

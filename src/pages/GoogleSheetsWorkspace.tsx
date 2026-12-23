@@ -20,6 +20,7 @@ const LiveUnifiedEntryPortal = lazy(() =>
     default: m.LiveUnifiedEntryPortal,
   }))
 );
+const TransmissionSection = lazy(() => import('../components/settings/TransmissionSection'));
 import {
   listUserSpreadsheets,
   getSpreadsheetDetails,
@@ -64,7 +65,9 @@ export default function GoogleSheetsWorkspace() {
       ? 'portal'
       : searchParams.get('tab') === 'drive'
         ? 'drive'
-        : 'settings_v450';
+        : searchParams.get('tab') === 'transmission'
+          ? 'transmission'
+          : 'settings_v450';
   const initialFocusSection =
     searchParams.get('section') === 'sync'
       ? ('sync' as const)
@@ -72,7 +75,7 @@ export default function GoogleSheetsWorkspace() {
         ? ('migration' as const)
         : ('accounts' as const);
 
-  const [workspaceTab, setWorkspaceTab] = useState<'settings_v450' | 'portal' | 'drive'>(
+  const [workspaceTab, setWorkspaceTab] = useState<'settings_v450' | 'transmission' | 'portal' | 'drive'>(
     initialWorkspaceTab
   );
 
@@ -80,6 +83,7 @@ export default function GoogleSheetsWorkspace() {
     const sp = new URLSearchParams(location.search);
     if (sp.get('tab') === 'portal') setWorkspaceTab('portal');
     else if (sp.get('tab') === 'drive') setWorkspaceTab('drive');
+    else if (sp.get('tab') === 'transmission') setWorkspaceTab('transmission');
     else if (sp.get('tab') === 'settings') setWorkspaceTab('settings_v450');
   }, [location.search]);
 
@@ -333,6 +337,7 @@ export default function GoogleSheetsWorkspace() {
         {(
           [
             { id: 'settings_v450', label: 'Comptes, Bascule & Sync (v4.5.0)' },
+            { id: 'transmission', label: 'Transmission & Fiches comptes' },
             { id: 'portal', label: 'Portail de Saisie Unifié' },
             { id: 'drive', label: 'Workspace Google Sheets (Legacy)' },
           ] as const
@@ -360,6 +365,12 @@ export default function GoogleSheetsWorkspace() {
       {workspaceTab === 'settings_v450' && (
         <Suspense fallback={<SkeletonBlock className="h-96 w-full" />}>
           <LiveSettingsV450Panels focusSection={initialFocusSection} />
+        </Suspense>
+      )}
+
+      {workspaceTab === 'transmission' && (
+        <Suspense fallback={<SkeletonBlock className="h-96 w-full" />}>
+          <TransmissionSection />
         </Suspense>
       )}
 
