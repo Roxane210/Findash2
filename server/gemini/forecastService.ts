@@ -1,4 +1,5 @@
-import { Type } from '@google/genai';
+import { Type, type ThinkingConfig } from '@google/genai';
+import type { GeminiThinkingLevel } from '../geminiConfigStore';
 import type { GeminiClientLike } from '../geminiService';
 
 export interface ForecastMonthPoint {
@@ -51,8 +52,14 @@ export interface ForecastExecutionDeps {
   resolveRuntime: () => Promise<{
     profileName: string;
     modelName: string;
+    thinkingLevel?: GeminiThinkingLevel;
     client: GeminiClientLike | null;
   }>;
+  buildThinkingConfig?: (
+    modelName: string,
+    thinkingLevel?: GeminiThinkingLevel
+  ) => ThinkingConfig | undefined;
+  resolveMaxOutputTokens?: (baseTokens: number, thinkingConfig?: ThinkingConfig) => number;
   executeWithSingleModel: <T>(
     modelName: string,
     profileName: string,
@@ -251,13 +258,16 @@ Réponds impérativement en français au format JSON strict conforme au schéma 
       runtime.modelName,
       runtime.profileName,
       async (modelName) => {
+        const thinkingConfig = deps.buildThinkingConfig?.(modelName, runtime.thinkingLevel);
+        const maxOutputTokens = deps.resolveMaxOutputTokens?.(8192, thinkingConfig) ?? 8192;
         const response = await ai.models.generateContent({
           model: modelName,
           contents: prompt,
           config: {
             systemInstruction:
               'Tu es un actuaire et analyste financier senior spécialisé dans la modélisation prévisionnelle du patrimoine. Tu fournis une analyse quantitative et qualitative prospective rigoureuse au format JSON strict.',
-            maxOutputTokens: 8192,
+            maxOutputTokens,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,

@@ -38,6 +38,7 @@ import { DisplayPreferencesDialog } from './DisplayPreferencesDialog';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import {
   createGeminiProfile,
+  DEFAULT_GEMINI_THINKING_LEVEL,
   deleteGeminiProfile,
   FALLBACK_GEMINI_CONFIG,
   fetchGeminiConfig,
@@ -46,6 +47,7 @@ import {
   selectActiveGeminiProfile,
   updateGeminiProfile,
   type GeminiConfigPublic,
+  type GeminiThinkingLevel,
 } from '../services/geminiConfigClient';
 
 const GuideModal = lazy(() =>
@@ -244,8 +246,13 @@ export default function Layout() {
   const activeGeminiProfile =
     geminiConfig.profiles.find((p) => p.id === geminiConfig.activeProfileId) ??
     geminiConfig.profiles[0];
+  const activeThinkingSuffix =
+    activeGeminiProfile &&
+    (activeGeminiProfile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL) !== 'default'
+      ? ` (${activeGeminiProfile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL})`
+      : '';
   const activeGeminiLabel = activeGeminiProfile
-    ? `${activeGeminiProfile.name} · ${activeGeminiProfile.model}`
+    ? `${activeGeminiProfile.name} · ${activeGeminiProfile.model}${activeThinkingSuffix}`
     : 'Gemini';
   const activeGeminiHasKey = activeGeminiProfile ? activeGeminiProfile.hasKey : false;
   const [saConfigured, setSaConfigured] = useState<boolean | null>(null);
@@ -361,14 +368,26 @@ export default function Layout() {
   );
 
   const handleUpdateGeminiProfile = useCallback(
-    (profileId: string, patch: { name?: string; model?: string; apiKey?: string }) =>
-      runGeminiMutation(() => updateGeminiProfile(profileId, patch)),
+    (
+      profileId: string,
+      patch: {
+        name?: string;
+        model?: string;
+        thinkingLevel?: GeminiThinkingLevel;
+        apiKey?: string;
+      }
+    ) => runGeminiMutation(() => updateGeminiProfile(profileId, patch)),
     [runGeminiMutation]
   );
 
   const handleCreateGeminiProfile = useCallback(
-    (input: { name: string; apiKey: string; model: string; activate: boolean }) =>
-      runGeminiMutation(() => createGeminiProfile(input)),
+    (input: {
+      name: string;
+      apiKey: string;
+      model: string;
+      thinkingLevel: GeminiThinkingLevel;
+      activate: boolean;
+    }) => runGeminiMutation(() => createGeminiProfile(input)),
     [runGeminiMutation]
   );
 

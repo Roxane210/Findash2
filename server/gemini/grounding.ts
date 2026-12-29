@@ -1,3 +1,5 @@
+import type { ThinkingConfig } from '@google/genai';
+
 export interface GroundingSource {
   title: string;
   url: string;
@@ -104,7 +106,8 @@ export async function fetchAdvisorWebGroundingBriefing(
   ai: GroundingClientLike,
   modelName: string,
   tickers: ReadonlyArray<string>,
-  eurUsdRate: number
+  eurUsdRate: number,
+  thinkingConfig?: ThinkingConfig
 ): Promise<{ summaryText: string; sources: GroundingSource[] }> {
   const cleanTickers = Array.from(
     new Set(
@@ -133,6 +136,7 @@ Produis une synthèse factuelle très concise (max 10 puces datées) des éléme
         contents: prompt,
         config: {
           tools: [{ googleSearch: {} }],
+          ...(thinkingConfig ? { thinkingConfig } : {}),
         },
       }),
       new Promise<never>((_, reject) => {

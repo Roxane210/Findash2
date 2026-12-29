@@ -15,11 +15,16 @@ import {
 } from 'lucide-react';
 import { NativeDialog } from './ui/NativeDialog';
 import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
   FALLBACK_GEMINI_MODELS,
+  GEMINI_THINKING_LEVEL_OPTIONS,
+  getThinkingLevelShortLabel,
   type FetchGeminiModelsResult,
   type GeminiConfigPublic,
   type GeminiModelOption,
   type GeminiProfilePublic,
+  type GeminiThinkingLevel,
 } from '../services/geminiConfigClient';
 
 export type GeminiProfileView = GeminiProfilePublic;
@@ -38,12 +43,18 @@ export interface GeminiConfigModalProps {
   onSelectProfile: (profileId: string) => Promise<void> | void;
   onUpdateProfile: (
     profileId: string,
-    patch: { name?: string; model?: string; apiKey?: string }
+    patch: {
+      name?: string;
+      model?: string;
+      thinkingLevel?: GeminiThinkingLevel;
+      apiKey?: string;
+    }
   ) => Promise<void> | void;
   onCreateProfile: (input: {
     name: string;
     apiKey: string;
     model: string;
+    thinkingLevel: GeminiThinkingLevel;
     activate: boolean;
   }) => Promise<void> | void;
   onDeleteProfile: (profileId: string) => Promise<void> | void;
@@ -140,6 +151,8 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
   const editNameId = useId();
   const editKeyId = useId();
   const editModelSelectId = useId();
+  const editThinkingSelectId = useId();
+  const editThinkingHelpId = useId();
   const editCustomModelId = useId();
   const addFormId = useId();
   const addNameId = useId();
@@ -147,6 +160,8 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
   const addKeyId = useId();
   const addKeyErrorId = useId();
   const addModelSelectId = useId();
+  const addThinkingSelectId = useId();
+  const addThinkingHelpId = useId();
   const addCustomModelId = useId();
   const addModelErrorId = useId();
   const addActivateId = useId();
@@ -157,8 +172,13 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
   const [availableModels, setAvailableModels] = useState<GeminiModelOption[]>([
     ...FALLBACK_GEMINI_MODELS,
   ]);
+  const [addAvailableModels, setAddAvailableModels] = useState<GeminiModelOption[]>([
+    ...FALLBACK_GEMINI_MODELS,
+  ]);
   const [modelsSourceNote, setModelsSourceNote] = useState<string>('');
+  const [addModelsSourceNote, setAddModelsSourceNote] = useState<string>('');
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(false);
+  const [isLoadingAddModels, setIsLoadingAddModels] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -178,7 +198,10 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
   const [addName, setAddName] = useState<string>('');
   const [addApiKey, setAddApiKey] = useState<string>('');
   const [showAddKey, setShowAddKey] = useState<boolean>(false);
-  const [addModelSelect, setAddModelSelect] = useState<string>('gemini-2.5-flash');
+  const [addModelSelect, setAddModelSelect] = useState<string>(DEFAULT_GEMINI_MODEL);
+  const [addThinkingLevel, setAddThinkingLevel] = useState<GeminiThinkingLevel>(
+    DEFAULT_GEMINI_THINKING_LEVEL
+  );
   const [addCustomModel, setAddCustomModel] = useState<string>('');
   const [addActivate, setAddActivate] = useState<boolean>(true);
   const [addTouched, setAddTouched] = useState<{ name: boolean; apiKey: boolean; model: boolean }>({
@@ -214,40 +237,56 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    if (!isOpen || !activeProfile) return;
-    setIsEditingActive(false);
-    setPendingDeleteId(null);
-    syncEditFormFromProfile(activeProfile, availableModels);
-  }, [isOpen, activeProfile?.id, syncEditFormFromProfile]);
-
   const mergedActiveModels = useMemo(
     () => mergeModelOptions(availableModels, activeProfile?.model),
     [availableModels, activeProfile?.model]
   );
 
-  const handleRefreshModels = async (opts: { profileId?: string; apiKey?: string }) => {
-    setIsLoadingModels(true);
-    setModelsSourceNote('');
+  const mergedAddModels = useMemo(
+    () => mergeModelOptions(addAvailableModels),
+    [addAvailableModels]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !activeProfile) return;
+    setIsEditingActive(false);
+    setPendingDeleteId(null);
+    syncEditFormFromProfile(activeProfile, mergedActiveModels);
+  }, [isOpen, activeProfile?.id, activeProfile?.model, mergedActiveModels, syncEditFormFromProfile]);
+
+  const handleRefreshModels = async (
+    opts: { profileId?: string; apiKey?: string },
+    target: 'active' | 'add' = 'active'
+  ) => {
+    if (target === 'add') {
+      setIsLoadingAddModels(true);
+      setAddModelsSourceNote('');
+    } else {
+      setIsLoadingModels(true);
+      setModelsSourceNote('');
+    }
     try {
       const result = await onLoadModels(opts);
-      const merged = mergeModelOptions(result.models, activeProfile?.model);
-      setAvailableModels(merged);
-      if (result.source === 'live') {
-        setModelsSourceNote(
-          `${result.models.length} modèle${result.models.length > 1 ? 's' : ''} compatible${
-            result.models.length > 1 ? 's' : ''
-          } chargé${result.models.length > 1 ? 's' : ''} depuis Google.`
-        );
+      const sourceNote =
+        result.source === 'live'
+          ? `${result.models.length} modèle${result.models.length > 1 ? 's' : ''} compatible${
+              result.models.length > 1 ? 's' : ''
+            } chargé${result.models.length > 1 ? 's' : ''} depuis Google.`
+          : result.warning || 'Liste de modèles de secours affichée (mode hors-ligne ou aperçu).';
+
+      if (target === 'add') {
+        const mergedForAdd = mergeModelOptions(result.models);
+        setAddAvailableModels(mergedForAdd);
+        setAddModelsSourceNote(sourceNote);
       } else {
-        setModelsSourceNote(
-          result.warning || 'Liste de modèles de secours affichée (mode hors-ligne ou aperçu).'
-        );
-      }
-      if (activeProfile) {
-        const stillInList = merged.some((m) => m.id === activeProfile.model);
-        if (stillInList && editModelSelect === CUSTOM_MODEL_OPTION && !editCustomModel) {
-          setEditModelSelect(activeProfile.model);
+        const merged = mergeModelOptions(result.models, activeProfile?.model);
+        setAvailableModels(merged);
+        setModelsSourceNote(sourceNote);
+        if (activeProfile) {
+          const stillInList = merged.some((m) => m.id === activeProfile.model);
+          if (stillInList && editModelSelect === CUSTOM_MODEL_OPTION && !editCustomModel) {
+            setEditModelSelect(activeProfile.model);
+          }
         }
       }
     } catch (err: unknown) {
@@ -255,12 +294,17 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
         err instanceof Error ? err.message : 'Impossible de charger la liste des modèles Google.';
       setStatusMessage({ type: 'error', text: msg });
     } finally {
-      setIsLoadingModels(false);
+      if (target === 'add') {
+        setIsLoadingAddModels(false);
+      } else {
+        setIsLoadingModels(false);
+      }
     }
   };
 
   const handleChangeActiveModelImmediate = async (nextSelectValue: string) => {
     if (!activeProfile) return;
+    const previousValue = editModelSelect;
     setEditModelSelect(nextSelectValue);
     if (nextSelectValue === CUSTOM_MODEL_OPTION) {
       setEditCustomModel(activeProfile.model);
@@ -275,9 +319,32 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
         text: `Modèle « ${nextSelectValue} » associé à « ${activeProfile.name} ».`,
       });
     } catch (err: unknown) {
+      setEditModelSelect(previousValue);
       setStatusMessage({
         type: 'error',
         text: err instanceof Error ? err.message : 'Erreur lors de la mise à jour du modèle.',
+      });
+    }
+  };
+
+  const handleChangeActiveThinkingImmediate = async (nextLevel: GeminiThinkingLevel) => {
+    if (!activeProfile) return;
+    const currentLevel = activeProfile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL;
+    if (nextLevel === currentLevel) return;
+    try {
+      await onUpdateProfile(activeProfile.id, { thinkingLevel: nextLevel });
+      const label = getThinkingLevelShortLabel(nextLevel);
+      setStatusMessage({
+        type: 'success',
+        text: `Niveau de réflexion « ${label} » enregistré pour « ${activeProfile.name} ».`,
+      });
+    } catch (err: unknown) {
+      setStatusMessage({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erreur lors de la mise à jour du niveau de réflexion.',
       });
     }
   };
@@ -353,16 +420,20 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
         name: cleanName,
         apiKey: cleanKey,
         model: resolvedModel,
+        thinkingLevel: addThinkingLevel,
         activate: addActivate,
       });
       setAddName('');
       setAddApiKey('');
+      setAddModelSelect(DEFAULT_GEMINI_MODEL);
       setAddCustomModel('');
+      setAddThinkingLevel(DEFAULT_GEMINI_THINKING_LEVEL);
+      setAddModelsSourceNote('');
       setAddTouched({ name: false, apiKey: false, model: false });
       setIsAddFormOpen(false);
       setStatusMessage({
         type: 'success',
-        text: `Clé « ${cleanName} » ajoutée avec le modèle ${resolvedModel}.`,
+        text: `Clé « ${cleanName} » ajoutée avec le modèle ${resolvedModel} (réflexion ${getThinkingLevelShortLabel(addThinkingLevel)}).`,
       });
     } catch (err: unknown) {
       setStatusMessage({
@@ -597,6 +668,14 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                               <Sparkles className="w-3 h-3 text-emerald-400" />
                               <span className="font-mono">{profile.model}</span>
                             </span>
+                            {(profile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL) !== 'default' && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="px-1.5 py-0.5 rounded bg-zinc-800/90 text-zinc-200 border border-zinc-700/80 font-mono text-[10px]">
+                                  réflexion {profile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
                       </button>
@@ -607,7 +686,7 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                           <button
                             type="button"
                             onClick={() => {
-                              syncEditFormFromProfile(profile, availableModels);
+                              syncEditFormFromProfile(profile, mergedActiveModels);
                               setIsEditingActive((prev) => !prev);
                             }}
                             aria-expanded={isEditingActive}
@@ -699,13 +778,14 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                 <select
                   id={editModelSelectId}
                   name="activeModel"
+                  disabled={isSubmitting}
                   value={
-                    availableModels.some((m) => m.id === activeProfile.model) && !isEditingActive
+                    mergedActiveModels.some((m) => m.id === activeProfile.model) && !isEditingActive
                       ? activeProfile.model
                       : editModelSelect
                   }
                   onChange={(e) => handleChangeActiveModelImmediate(e.target.value)}
-                  className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-100 font-mono focus:outline-none focus:border-emerald-500"
+                  className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-100 font-mono focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2 focus:border-emerald-500 disabled:opacity-60"
                 >
                   {mergedActiveModels.map((modelOpt) => (
                     <option key={modelOpt.id} value={modelOpt.id}>
@@ -717,6 +797,35 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                 {modelsSourceNote && (
                   <p className="text-[11px] text-zinc-400">{modelsSourceNote}</p>
                 )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={editThinkingSelectId}
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Niveau de réflexion (Thinking)
+                </label>
+                <select
+                  id={editThinkingSelectId}
+                  name="activeThinkingLevel"
+                  aria-describedby={editThinkingHelpId}
+                  disabled={isSubmitting}
+                  value={activeProfile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL}
+                  onChange={(e) =>
+                    handleChangeActiveThinkingImmediate(e.target.value as GeminiThinkingLevel)
+                  }
+                  className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2 focus:border-emerald-500 disabled:opacity-60"
+                >
+                  {GEMINI_THINKING_LEVEL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p id={editThinkingHelpId} className="text-[11px] text-zinc-400">
+                  Appliqué aux modèles compatibles (Gemini 4 Helium/Hydrogen et Gemini 3). Ignoré automatiquement sur Gemini 2.5 et générations plus anciennes.
+                </p>
               </div>
 
               {/* Panneau d'édition avancée (renommer, modèle manuel, remplacer la clé) */}
@@ -764,7 +873,7 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                         autoCorrect="off"
                         autoCapitalize="none"
                         spellCheck={false}
-                        placeholder="ex. gemini-2.5-flash"
+                        placeholder="ex. gemini-helium"
                         value={editCustomModel}
                         onChange={(e) => setEditCustomModel(e.target.value)}
                         className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
@@ -893,11 +1002,11 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                   </label>
                   <button
                     type="button"
-                    disabled={isLoadingModels || addApiKey.trim().length < 8}
-                    onClick={() => handleRefreshModels({ apiKey: addApiKey.trim() })}
+                    disabled={isLoadingAddModels || addApiKey.trim().length < 8}
+                    onClick={() => handleRefreshModels({ apiKey: addApiKey.trim() }, 'add')}
                     className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 disabled:opacity-45 cursor-pointer"
                   >
-                    <RefreshCw className={`w-3 h-3 ${isLoadingModels ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3 h-3 ${isLoadingAddModels ? 'animate-spin' : ''}`} />
                     <span>Vérifier les modèles pour cette clé</span>
                   </button>
                 </div>
@@ -906,15 +1015,44 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                   name="addModel"
                   value={addModelSelect}
                   onChange={(e) => setAddModelSelect(e.target.value)}
-                  className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+                  className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm font-mono text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2 focus:border-emerald-500"
                 >
-                  {availableModels.map((modelOpt) => (
+                  {mergedAddModels.map((modelOpt) => (
                     <option key={modelOpt.id} value={modelOpt.id}>
                       {modelOpt.label}
                     </option>
                   ))}
                   <option value={CUSTOM_MODEL_OPTION}>Autre modèle (saisie manuelle)…</option>
                 </select>
+                {addModelsSourceNote && (
+                  <p className="text-[11px] text-zinc-400">{addModelsSourceNote}</p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={addThinkingSelectId}
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Niveau de réflexion (Thinking)
+                </label>
+                <select
+                  id={addThinkingSelectId}
+                  name="addThinkingLevel"
+                  aria-describedby={addThinkingHelpId}
+                  value={addThinkingLevel}
+                  onChange={(e) => setAddThinkingLevel(e.target.value as GeminiThinkingLevel)}
+                  className="w-full min-h-[44px] md:min-h-[38px] px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-100 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2 focus:border-emerald-500"
+                >
+                  {GEMINI_THINKING_LEVEL_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <p id={addThinkingHelpId} className="text-[11px] text-zinc-400">
+                  Recommandé sur « Moyen — medium » pour Gemini 4 Helium (ignoré sur Gemini 2.5 et antérieurs).
+                </p>
               </div>
 
               {addModelSelect === CUSTOM_MODEL_OPTION && (
@@ -934,7 +1072,7 @@ const GeminiConfigModalComponent: React.FC<GeminiConfigModalProps> = ({
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
-                    placeholder="ex. gemini-2.5-pro"
+                    placeholder="ex. gemini-helium"
                     value={addCustomModel}
                     onChange={(e) => setAddCustomModel(e.target.value)}
                     onBlur={() => setAddTouched((prev) => ({ ...prev, model: true }))}
@@ -1016,6 +1154,11 @@ function mergeModelOptions(
 ): GeminiModelOption[] {
   const seen = new Set<string>();
   const result: GeminiModelOption[] = [];
+  const defaultHelium = FALLBACK_GEMINI_MODELS.find((m) => m.id === DEFAULT_GEMINI_MODEL);
+  if (defaultHelium && !list.some((m) => m.id === defaultHelium.id)) {
+    seen.add(defaultHelium.id);
+    result.push(defaultHelium);
+  }
   for (const item of list) {
     if (!seen.has(item.id)) {
       seen.add(item.id);

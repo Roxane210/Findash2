@@ -2,8 +2,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_THINKING_LEVELS,
+  type GeminiThinkingLevel,
+} from '../shared/geminiModels';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  GEMINI_THINKING_LEVELS,
+  type GeminiThinkingLevel,
+};
+export const geminiThinkingLevelSchema = z.enum(GEMINI_THINKING_LEVELS);
 export const DEFAULT_PROFILE_ID = 'default';
 export const DEFAULT_PROFILE_DISPLAY_NAME = 'Par défaut';
 export const DEFAULT_PROFILE_RUNTIME_NAME = 'Par défaut (Serveur .env)';
@@ -30,6 +42,7 @@ export const geminiProfileStoredSchema = z.object({
     .trim()
     .min(1, 'Le modèle Gemini est requis.')
     .max(128, 'Le nom du modèle Gemini est trop long.'),
+  thinkingLevel: geminiThinkingLevelSchema.default(DEFAULT_GEMINI_THINKING_LEVEL),
   createdAt: z
     .string()
     .refine((value) => !Number.isNaN(Date.parse(value)), 'Horodatage ISO createdAt invalide.'),
@@ -41,6 +54,7 @@ export const geminiProfileStoredSchema = z.object({
 export const geminiConfigStoredSchema = z.object({
   activeProfileId: z.string().trim().min(1).default(DEFAULT_PROFILE_ID),
   defaultModel: z.string().trim().min(1).max(128).default(DEFAULT_GEMINI_MODEL),
+  defaultThinkingLevel: geminiThinkingLevelSchema.default(DEFAULT_GEMINI_THINKING_LEVEL),
   profiles: z.array(geminiProfileStoredSchema).default([]),
 });
 
@@ -49,6 +63,7 @@ export interface GeminiProfileStored {
   name: string;
   apiKey: string;
   model: string;
+  thinkingLevel: GeminiThinkingLevel;
   createdAt: string;
   updatedAt: string;
 }
@@ -56,6 +71,7 @@ export interface GeminiProfileStored {
 export interface GeminiConfigStored {
   activeProfileId: string;
   defaultModel: string;
+  defaultThinkingLevel: GeminiThinkingLevel;
   profiles: GeminiProfileStored[];
 }
 
@@ -63,6 +79,7 @@ export interface GeminiProfilePublic {
   id: string;
   name: string;
   model: string;
+  thinkingLevel: GeminiThinkingLevel;
   maskedKey: string;
   hasKey: boolean;
   isDefault: boolean;
@@ -80,6 +97,7 @@ export interface GeminiRuntimeConfig {
   profileName: string;
   apiKey: string;
   modelName: string;
+  thinkingLevel: GeminiThinkingLevel;
   isDefault: boolean;
 }
 
@@ -87,12 +105,14 @@ export interface CreateGeminiProfileInput {
   name: string;
   apiKey: string;
   model?: string;
+  thinkingLevel?: GeminiThinkingLevel;
   activate?: boolean;
 }
 
 export interface UpdateGeminiProfilePatch {
   name?: string;
   model?: string;
+  thinkingLevel?: GeminiThinkingLevel;
   apiKey?: string;
 }
 
@@ -192,6 +212,7 @@ function createDefaultStoredConfig(): GeminiConfigStored {
   return {
     activeProfileId: DEFAULT_PROFILE_ID,
     defaultModel: DEFAULT_GEMINI_MODEL,
+    defaultThinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
     profiles: [],
   };
 }
@@ -222,6 +243,7 @@ export function toPublicGeminiConfig(
     id: DEFAULT_PROFILE_ID,
     name: DEFAULT_PROFILE_DISPLAY_NAME,
     model: stored.defaultModel.trim() || DEFAULT_GEMINI_MODEL,
+    thinkingLevel: stored.defaultThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
     maskedKey: envKeyTrimmed ? 'Serveur (.env)' : 'Non configurée (.env)',
     hasKey: Boolean(envKeyTrimmed),
     isDefault: true,
@@ -232,6 +254,7 @@ export function toPublicGeminiConfig(
     id: profile.id,
     name: profile.name,
     model: profile.model,
+    thinkingLevel: profile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
     maskedKey: maskApiKey(profile.apiKey),
     hasKey: Boolean(profile.apiKey.trim()),
     isDefault: false,
@@ -287,7 +310,7 @@ async function readGeminiConfigFromDisk(): Promise<GeminiConfigStored> {
     return createDefaultStoredConfig();
   }
 
-  const { activeProfileId, defaultModel, profiles } = validation.data;
+  const { activeProfileId, defaultModel, defaultThinkingLevel, profiles } = validation.data;
   const decryptedProfiles = profiles.map((profile) => ({
     ...profile,
     apiKey: decryptApiKeyFromDisk(profile.apiKey),
@@ -299,6 +322,7 @@ async function readGeminiConfigFromDisk(): Promise<GeminiConfigStored> {
   return {
     activeProfileId: hasActive ? activeProfileId : DEFAULT_PROFILE_ID,
     defaultModel: defaultModel || DEFAULT_GEMINI_MODEL,
+    defaultThinkingLevel: defaultThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
     profiles: decryptedProfiles,
   };
 }
@@ -383,6 +407,7 @@ export async function getActiveGeminiRuntimeConfig(): Promise<GeminiRuntimeConfi
         profileName: activeProfile.name,
         apiKey: activeProfile.apiKey.trim(),
         modelName: activeProfile.model.trim() || DEFAULT_GEMINI_MODEL,
+        thinkingLevel: activeProfile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
         isDefault: false,
       };
     }
@@ -393,6 +418,7 @@ export async function getActiveGeminiRuntimeConfig(): Promise<GeminiRuntimeConfi
     profileName: DEFAULT_PROFILE_RUNTIME_NAME,
     apiKey: process.env.GEMINI_API_KEY?.trim() || '',
     modelName: stored.defaultModel.trim() || DEFAULT_GEMINI_MODEL,
+    thinkingLevel: stored.defaultThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
     isDefault: true,
   };
 }
@@ -441,7 +467,8 @@ export async function resolveGeminiApiKeyForProfile(profileId?: string): Promise
  */
 export async function selectActiveGeminiProfile(
   profileId: string,
-  model?: string
+  model?: string,
+  thinkingLevel?: GeminiThinkingLevel
 ): Promise<GeminiConfigPublic> {
   const targetId = profileId.trim();
   const nextModel = model?.trim();
@@ -452,6 +479,8 @@ export async function selectActiveGeminiProfile(
         ...current,
         activeProfileId: DEFAULT_PROFILE_ID,
         defaultModel: nextModel || current.defaultModel || DEFAULT_GEMINI_MODEL,
+        defaultThinkingLevel:
+          thinkingLevel ?? current.defaultThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
       };
     }
 
@@ -466,7 +495,13 @@ export async function selectActiveGeminiProfile(
         ? {
             ...profile,
             model: nextModel || profile.model,
-            updatedAt: nextModel && nextModel !== profile.model ? nowIso : profile.updatedAt,
+            thinkingLevel:
+              thinkingLevel ?? profile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
+            updatedAt:
+              (nextModel && nextModel !== profile.model) ||
+              (thinkingLevel !== undefined && thinkingLevel !== profile.thinkingLevel)
+                ? nowIso
+                : profile.updatedAt,
           }
         : profile
     );
@@ -488,6 +523,7 @@ export async function createGeminiProfile(
   const cleanName = input.name.trim();
   const cleanKey = input.apiKey.trim();
   const cleanModel = input.model?.trim() || DEFAULT_GEMINI_MODEL;
+  const cleanThinkingLevel = input.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL;
   const shouldActivate = Boolean(input.activate);
 
   if (!cleanName) {
@@ -504,6 +540,7 @@ export async function createGeminiProfile(
       name: cleanName,
       apiKey: cleanKey,
       model: cleanModel,
+      thinkingLevel: cleanThinkingLevel,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -518,7 +555,7 @@ export async function createGeminiProfile(
 
 /**
  * Met à jour un profil existant.
- * - Sur `'default'`, seul `defaultModel` est modifiable (jamais `.env` ni `name`).
+ * - Sur `'default'`, seuls `defaultModel` et `defaultThinkingLevel` sont modifiables (jamais `.env` ni `name`).
  * - Sur un profil personnalisé, omettre ou laisser `apiKey` vide conserve la clé existante.
  */
 export async function updateGeminiProfile(
@@ -529,12 +566,15 @@ export async function updateGeminiProfile(
   const cleanName = patch.name?.trim();
   const cleanModel = patch.model?.trim();
   const cleanKey = patch.apiKey?.trim();
+  const cleanThinkingLevel = patch.thinkingLevel;
 
   return mutateGeminiConfig((current) => {
     if (targetId === DEFAULT_PROFILE_ID) {
       return {
         ...current,
         defaultModel: cleanModel || current.defaultModel || DEFAULT_GEMINI_MODEL,
+        defaultThinkingLevel:
+          cleanThinkingLevel ?? current.defaultThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
       };
     }
 
@@ -559,6 +599,8 @@ export async function updateGeminiProfile(
         ...profile,
         name: cleanName || profile.name,
         model: cleanModel || profile.model,
+        thinkingLevel:
+          cleanThinkingLevel ?? profile.thinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL,
         apiKey: cleanKey || profile.apiKey,
         updatedAt: nowIso,
       };

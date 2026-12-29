@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type ThinkingConfig } from '@google/genai';
 import dotenv from 'dotenv';
 import { getPortfolioContextForAI, getServiceAccountStatus } from './googleSheetsService';
 import type { MarketSummary } from './marketService';
@@ -31,10 +31,18 @@ import {
 } from '../src/services/peaCashDomain';
 import {
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
   getActiveGeminiRuntimeConfig,
   resolveGeminiApiKeyForProfile,
   type GeminiRuntimeConfig,
+  type GeminiThinkingLevel,
 } from './geminiConfigStore';
+import {
+  FALLBACK_GEMINI_MODELS,
+  supportsGeminiThinkingLevel,
+  supportsMinimalThinkingLevel,
+  supportsXHighThinkingLevel,
+} from '../shared/geminiModels';
 
 dotenv.config({ quiet: true });
 
@@ -188,31 +196,66 @@ export interface AIAnalysisResult {
   futureOutlook: string;
 }
 
-// Modèle actif Google GenAI par défaut (Gemini 4 Hydrogen / Google AI Pro)
+// Modèle actif Google GenAI par défaut (Gemini 4 Helium / réflexion medium)
 export const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
 
-export const FALLBACK_GEMINI_MODELS_LIST: ReadonlyArray<GeminiDiscoveredModel> = [
-  {
-    id: DEFAULT_GEMINI_MODEL,
-    label: `${DEFAULT_GEMINI_MODEL} (Défaut actuel)`,
-    description: 'Modèle configuré par défaut dans FinDash',
-  },
-  {
-    id: 'gemini-2.5-flash',
-    label: 'gemini-2.5-flash',
-    description: 'Rapide et économique — idéal pour Free Tier',
-  },
-  {
-    id: 'gemini-2.5-pro',
-    label: 'gemini-2.5-pro',
-    description: 'Raisonnement avancé — adapté aux comptes facturés',
-  },
-  {
-    id: 'gemini-2.0-flash',
-    label: 'gemini-2.0-flash',
-    description: 'Modèle léger polyvalent',
-  },
-];
+export { supportsGeminiThinkingLevel };
+
+const THINKING_LEVEL_SDK_MAP: Record<Exclude<GeminiThinkingLevel, 'default'>, ThinkingLevel> = {
+  minimal: ThinkingLevel.MINIMAL,
+  low: ThinkingLevel.LOW,
+  medium: ThinkingLevel.MEDIUM,
+  high: ThinkingLevel.HIGH,
+  xhigh: ThinkingLevel.XHIGH,
+};
+
+/**
+ * Construit `thinkingConfig` pour les appels Google GenAI uniquement lorsque
+ * le profil demande un niveau explicite et que le modèle le supporte.
+ * Normalise `minimal` -> `LOW` et `xhigh` -> `HIGH` sur les modèles qui ne les acceptent pas
+ * afin d'éviter toute erreur HTTP 400 non réessayable.
+ */
+export function buildGeminiThinkingConfig(
+  modelName: string,
+  thinkingLevel: GeminiThinkingLevel = DEFAULT_GEMINI_THINKING_LEVEL
+): ThinkingConfig | undefined {
+  if (!thinkingLevel || thinkingLevel === 'default') {
+    return undefined;
+  }
+  if (!supportsGeminiThinkingLevel(modelName)) {
+    return undefined;
+  }
+  let normalizedLevel: Exclude<GeminiThinkingLevel, 'default'> = thinkingLevel;
+  if (normalizedLevel === 'minimal' && !supportsMinimalThinkingLevel(modelName)) {
+    normalizedLevel = 'low';
+  } else if (normalizedLevel === 'xhigh' && !supportsXHighThinkingLevel(modelName)) {
+    normalizedLevel = 'high';
+  }
+  return {
+    thinkingLevel: THINKING_LEVEL_SDK_MAP[normalizedLevel],
+  };
+}
+
+/**
+ * Adapte `maxOutputTokens` en fonction du niveau de réflexion car l'API Gemini
+ * comptabilise les tokens de réflexion (`thoughtsTokenCount`) dans ce plafond.
+ */
+export function resolveGeminiMaxOutputTokens(
+  baseMaxOutputTokens: number,
+  thinkingConfig?: ThinkingConfig
+): number {
+  const level = thinkingConfig?.thinkingLevel;
+  if (level === ThinkingLevel.XHIGH) {
+    return Math.max(baseMaxOutputTokens, 16384);
+  }
+  if (level === ThinkingLevel.HIGH) {
+    return Math.min(16384, baseMaxOutputTokens + 4096);
+  }
+  return baseMaxOutputTokens;
+}
+
+export const FALLBACK_GEMINI_MODELS_LIST: ReadonlyArray<GeminiDiscoveredModel> =
+  FALLBACK_GEMINI_MODELS;
 
 // Short-term in-memory cache to prevent quota exhaustion from multiple identical requests
 interface CacheEntry {
@@ -229,7 +272,8 @@ export function invalidateGeminiAnalysisCache(): void {
 function getCacheKey(
   portfolioData: GeminiPortfolioInput,
   profileId: string,
-  modelName: string
+  modelName: string,
+  thinkingLevel: GeminiThinkingLevel = DEFAULT_GEMINI_THINKING_LEVEL
 ): string {
   try {
     const peaCount = toRowArray(portfolioData.pea).length;
@@ -241,9 +285,9 @@ function getCacheKey(
     const cryptoCount = toRowArray(portfolioData.crypto).length;
     const cfCount = toRowArray(portfolioData.crowdfunding).length;
     const patCount = toRowArray(portfolioData.patrimoine).length;
-    return `profile:${profileId}_model:${modelName}__pea:${peaCount}_cto:${ctoCount}_pme:${peaPmeCount}_rev:${revolutCount}_cry:${cryptoCount}_cf:${cfCount}_pat:${patCount}`;
+    return `profile:${profileId}_model:${modelName}_think:${thinkingLevel}__pea:${peaCount}_cto:${ctoCount}_pme:${peaPmeCount}_rev:${revolutCount}_cry:${cryptoCount}_cf:${cfCount}_pat:${patCount}`;
   } catch {
-    return `profile:${profileId}_model:${modelName}__default`;
+    return `profile:${profileId}_model:${modelName}_think:${thinkingLevel}__default`;
   }
 }
 
@@ -880,7 +924,12 @@ export async function analyzePortfolio(
   }
 
   const runtimeConfig = await getActiveGeminiRuntimeConfig();
-  const cacheKey = getCacheKey(resolvedPayload, runtimeConfig.profileId, runtimeConfig.modelName);
+  const cacheKey = getCacheKey(
+    resolvedPayload,
+    runtimeConfig.profileId,
+    runtimeConfig.modelName,
+    runtimeConfig.thinkingLevel
+  );
   const now = Date.now();
 
   // Check cache first (avoid instantiating a Gemini client on cache hit)
@@ -937,13 +986,15 @@ Réponds impérativement en français avec un ton professionnel, rigoureux, dire
       runtime.modelName,
       runtime.profileName,
       async (modelName) => {
+        const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
         const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
         config: {
           systemInstruction:
             'Tu es un conseiller en gestion de patrimoine et analyste financier expert. Tu fournis une analyse structurée au format JSON strict.',
-          maxOutputTokens: 8192,
+          maxOutputTokens: resolveGeminiMaxOutputTokens(8192, thinkingConfig),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -1190,12 +1241,14 @@ export async function askPortfolioQuestion(
     runtime.modelName,
     runtime.profileName,
     async (modelName) => {
+      const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
       const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
         config: {
           systemInstruction: ASK_PORTFOLIO_SYSTEM_INSTRUCTION,
-          maxOutputTokens: 4096,
+          maxOutputTokens: resolveGeminiMaxOutputTokens(4096, thinkingConfig),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
           ...(options?.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
@@ -1220,6 +1273,7 @@ export async function askPortfolioQuestionStream(
     runtime.modelName,
     runtime.profileName,
     async (modelName) => {
+      const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
       return await runGeminiTextStream(
         ai,
         {
@@ -1227,7 +1281,8 @@ export async function askPortfolioQuestionStream(
           contents: prompt,
           config: {
             systemInstruction: ASK_PORTFOLIO_SYSTEM_INSTRUCTION,
-            maxOutputTokens: 4096,
+            maxOutputTokens: resolveGeminiMaxOutputTokens(4096, thinkingConfig),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             ...(options.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
           },
         },
@@ -1320,12 +1375,14 @@ export async function evaluateStockForRetirement(
     runtime.modelName,
     runtime.profileName,
     async (modelName) => {
+      const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
       const response = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
         config: {
           systemInstruction: STOCK_RETIREMENT_SYSTEM_INSTRUCTION,
-          maxOutputTokens: 4096,
+          maxOutputTokens: resolveGeminiMaxOutputTokens(4096, thinkingConfig),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
           ...(params.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
         },
       });
@@ -1349,6 +1406,7 @@ export async function evaluateStockForRetirementStream(
     runtime.modelName,
     runtime.profileName,
     async (modelName) => {
+      const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
       return await runGeminiTextStream(
         ai,
         {
@@ -1356,7 +1414,8 @@ export async function evaluateStockForRetirementStream(
           contents: prompt,
           config: {
             systemInstruction: STOCK_RETIREMENT_SYSTEM_INSTRUCTION,
-            maxOutputTokens: 4096,
+            maxOutputTokens: resolveGeminiMaxOutputTokens(4096, thinkingConfig),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             ...(params.useWebSearch ? { tools: [{ googleSearch: {} }] } : {}),
           },
         },
@@ -1373,6 +1432,8 @@ export async function generateNetWorthForecast(
 ): Promise<NetWorthForecastResult> {
   return await generateNetWorthForecastWithDeps(historyPoints, portfolioSummary, {
     resolveRuntime: () => resolveActiveGeminiRuntime(clientFactory),
+    buildThinkingConfig: buildGeminiThinkingConfig,
+    resolveMaxOutputTokens: resolveGeminiMaxOutputTokens,
     executeWithSingleModel,
     formatErrorMessage: (error, profileName, modelName) =>
       formatGeminiRuntimeError(error, profileName, modelName).message,
@@ -2612,7 +2673,8 @@ export async function generateInvestmentPlan(
         ai,
         runtime.modelName,
         input.portfolioSnapshot.topPositions.map((p) => p.ticker),
-        liveMarket.eurUsdRate
+        liveMarket.eurUsdRate,
+        buildGeminiThinkingConfig(runtime.modelName, 'low')
       )
     : { summaryText: '', sources: [] as GroundingSource[] };
 
@@ -2661,13 +2723,15 @@ RÈGLES IMPÉRATIVES :
       runtime.modelName,
       runtime.profileName,
       async (modelName) => {
+        const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
         const response = await ai.models.generateContent({
           model: modelName,
           contents: prompt,
           config: {
             systemInstruction:
               'Tu es un conseiller patrimonial français expert en allocation PEA, PEA-PME, CTO et Revolut. Tu réponds strictement en JSON valide conforme au schéma demandé.',
-            maxOutputTokens: 8192,
+            maxOutputTokens: resolveGeminiMaxOutputTokens(8192, thinkingConfig),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             responseMimeType: 'application/json',
             responseSchema: INVESTMENT_PLAN_RESPONSE_SCHEMA,
           },
@@ -2882,13 +2946,15 @@ RÈGLES IMPÉRATIVES :
       runtime.modelName,
       runtime.profileName,
       async (modelName) => {
+        const thinkingConfig = buildGeminiThinkingConfig(modelName, runtime.thinkingLevel);
         const response = await ai.models.generateContent({
           model: modelName,
           contents: prompt,
           config: {
             systemInstruction:
               'Tu es un conseiller patrimonial français expert. Tu affines un plan d’investissement en JSON strict sans jamais violer les règles PEA ou la séparation des budgets Enfants.',
-            maxOutputTokens: 8192,
+            maxOutputTokens: resolveGeminiMaxOutputTokens(8192, thinkingConfig),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             responseMimeType: 'application/json',
             responseSchema: INVESTMENT_PLAN_RESPONSE_SCHEMA,
           },

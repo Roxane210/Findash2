@@ -31,7 +31,11 @@ import {
   savedRetirementScenarioSchema,
 } from '../src/services/independenceDomain';
 import { cashReconciliationStatePatchSchema } from '../src/services/cashReconciliationDomain';
-import { DEFAULT_GEMINI_MODEL } from './geminiConfigStore';
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  geminiThinkingLevelSchema,
+} from './geminiConfigStore';
 
 export {
   DEFAULT_DATA_SOURCE_MODE,
@@ -279,6 +283,7 @@ export const selectActiveGeminiBodySchema = z.object({
     .min(1, 'Identifiant de modèle Gemini invalide.')
     .max(128, 'Identifiant de modèle Gemini trop long.')
     .optional(),
+  thinkingLevel: geminiThinkingLevelSchema.optional(),
 });
 
 export const createGeminiProfileBodySchema = z.object({
@@ -299,6 +304,7 @@ export const createGeminiProfileBodySchema = z.object({
     .max(128, 'Identifiant de modèle Gemini trop long.')
     .optional()
     .default(DEFAULT_GEMINI_MODEL),
+  thinkingLevel: geminiThinkingLevelSchema.optional().default(DEFAULT_GEMINI_THINKING_LEVEL),
   activate: z.boolean().optional().default(true),
 });
 
@@ -316,14 +322,16 @@ export const updateGeminiProfileBodySchema = z
       .min(1, 'Le modèle Gemini ne peut pas être vide.')
       .max(128, 'Identifiant de modèle Gemini trop long.')
       .optional(),
+    thinkingLevel: geminiThinkingLevelSchema.optional(),
     apiKey: z.string().trim().max(512, 'Clé API Gemini trop longue.').optional(),
   })
   .refine(
     (data) =>
       data.name !== undefined ||
       data.model !== undefined ||
+      data.thinkingLevel !== undefined ||
       (data.apiKey !== undefined && data.apiKey.length > 0),
-    'Au moins un champ (name, model ou apiKey non vide) est requis.'
+    'Au moins un champ (name, model, thinkingLevel ou apiKey non vide) est requis.'
   );
 
 export const listGeminiModelsBodySchema = z.object({

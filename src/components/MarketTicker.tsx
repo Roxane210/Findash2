@@ -405,7 +405,8 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
                   <span className="truncate font-medium text-zinc-100">Profil Gemini</span>
                 </span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded border truncate max-w-[130px] ${
+                  title={activeGeminiHasKey ? activeGeminiLabel : 'Clé manquante'}
+                  className={`text-[10px] px-1.5 py-0.5 rounded border truncate max-w-[180px] ${
                     activeGeminiHasKey
                       ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
                       : 'bg-amber-500/15 text-amber-300 border-amber-500/30'

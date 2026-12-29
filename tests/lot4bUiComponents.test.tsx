@@ -287,14 +287,15 @@ describe('FinDash v4.8.1 — Lot 4B Tests UI des 5 parcours critiques', () => {
     assert.ok(html.includes('Historique persistant IA'));
   });
 
-  it('5. Configuration Gemini (GeminiConfigModal) affiche le bandeau d’alerte uniquement quand DATA_ENCRYPTION_KEY manque', () => {
+  it('5. Configuration Gemini (GeminiConfigModal) affiche le bandeau d’alerte, gemini-helium et le niveau de réflexion', () => {
     const baseConfig = {
       activeProfileId: 'default',
       profiles: [
         {
           id: 'default',
           name: 'Par défaut',
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-helium',
+          thinkingLevel: 'medium' as const,
           maskedKey: 'Serveur (.env)',
           hasKey: true,
           isDefault: true,
@@ -317,6 +318,10 @@ describe('FinDash v4.8.1 — Lot 4B Tests UI des 5 parcours critiques', () => {
     );
     assert.ok(unencryptedHtml.includes('Chiffrement au repos inactif'));
     assert.ok(unencryptedHtml.includes('DATA_ENCRYPTION_KEY'));
+    assert.ok(unencryptedHtml.includes('gemini-helium'));
+    assert.ok(unencryptedHtml.includes('Niveau de réflexion (Thinking)'));
+    assert.ok(unencryptedHtml.includes('réflexion medium'));
+    assert.ok(unencryptedHtml.includes('Ignoré automatiquement sur Gemini 2.5'));
 
     const encryptedHtml = renderToStaticMarkup(
       <GeminiConfigModal

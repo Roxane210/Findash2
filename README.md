@@ -1,6 +1,10 @@
-# FinDash (Appli-Patrimoine) — v4.9.0
+# FinDash (Appli-Patrimoine) — v4.9.1
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI, MCP), fonctionnant en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
+
+### ✨ Nouveauté v4.9.1 — Gemini 4 Helium & Niveau de réflexion configurable
+
+- **Modèle par défaut `gemini-helium` (Gemini 4 Helium)** + **sélecteur de niveau de réflexion (`thinkingLevel`)** par profil (`medium` par défaut ; `minimal`, `low`, `medium`, `high`, `xhigh`, `Automatique`), transmis sur tous les appels IA (`@google/genai` `thinkingConfig`) avec garde-fou automatique pour les anciens modèles (`gemini-2.0-*`).
 
 ### ✨ Nouveautés v4.9.0 — Graphiques « Banque Privée », Transmission PDF & MCP Privé
 

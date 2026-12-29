@@ -1,12 +1,34 @@
 import { z } from 'zod';
 import { apiFetch } from './appAuth';
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  FALLBACK_GEMINI_MODELS,
+  GEMINI_THINKING_LEVELS,
+  GEMINI_THINKING_LEVEL_OPTIONS,
+  getThinkingLevelShortLabel,
+  type GeminiThinkingLevel,
+} from '../../shared/geminiModels';
+
+export {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  FALLBACK_GEMINI_MODELS,
+  GEMINI_THINKING_LEVELS,
+  GEMINI_THINKING_LEVEL_OPTIONS,
+  getThinkingLevelShortLabel,
+  type GeminiThinkingLevel,
+};
 
 export const GEMINI_CONFIG_UPDATED_EVENT = 'findash:gemini-config-updated';
+
+export const geminiThinkingLevelSchema = z.enum(GEMINI_THINKING_LEVELS);
 
 export const geminiProfilePublicSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   model: z.string().min(1),
+  thinkingLevel: geminiThinkingLevelSchema.optional().default(DEFAULT_GEMINI_THINKING_LEVEL),
   maskedKey: z.string(),
   hasKey: z.boolean(),
   isDefault: z.boolean(),
@@ -51,12 +73,14 @@ export interface CreateGeminiProfilePayload {
   name: string;
   apiKey: string;
   model: string;
+  thinkingLevel?: GeminiThinkingLevel;
   activate?: boolean;
 }
 
 export interface UpdateGeminiProfilePayload {
   name?: string;
   model?: string;
+  thinkingLevel?: GeminiThinkingLevel;
   apiKey?: string;
 }
 
@@ -70,29 +94,6 @@ export class GeminiConfigClientError extends Error {
   }
 }
 
-export const FALLBACK_GEMINI_MODELS: ReadonlyArray<GeminiModelOption> = [
-  {
-    id: 'gemini-4-hydrogen',
-    label: 'gemini-4-hydrogen (Défaut actuel)',
-    description: 'Modèle configuré par défaut dans FinDash',
-  },
-  {
-    id: 'gemini-2.5-flash',
-    label: 'gemini-2.5-flash',
-    description: 'Rapide et économique — idéal pour Free Tier',
-  },
-  {
-    id: 'gemini-2.5-pro',
-    label: 'gemini-2.5-pro',
-    description: 'Raisonnement avancé — adapté aux comptes facturés',
-  },
-  {
-    id: 'gemini-2.0-flash',
-    label: 'gemini-2.0-flash',
-    description: 'Modèle léger polyvalent',
-  },
-];
-
 export const FALLBACK_GEMINI_CONFIG: GeminiConfigPublic = {
   activeProfileId: 'default',
   atRestEncryptionEnabled: true,
@@ -100,7 +101,8 @@ export const FALLBACK_GEMINI_CONFIG: GeminiConfigPublic = {
     {
       id: 'default',
       name: 'Par défaut',
-      model: 'gemini-4-hydrogen',
+      model: DEFAULT_GEMINI_MODEL,
+      thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
       maskedKey: 'Serveur (.env)',
       hasKey: false,
       isDefault: true,
@@ -198,7 +200,8 @@ export async function fetchGeminiConfig(): Promise<GeminiConfigPublic> {
  */
 export async function selectActiveGeminiProfile(
   profileId: string,
-  model?: string
+  model?: string,
+  thinkingLevel?: GeminiThinkingLevel
 ): Promise<GeminiConfigPublic> {
   return mutateGeminiConfigEndpoint(
     '/api/gemini/active',
@@ -207,6 +210,7 @@ export async function selectActiveGeminiProfile(
     {
       profileId,
       ...(model !== undefined ? { model } : {}),
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     }
   );
 }

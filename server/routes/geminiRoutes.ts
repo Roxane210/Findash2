@@ -188,7 +188,11 @@ geminiRoutes.put('/gemini/active', async (req: Request, res: Response) => {
   try {
     const bodyData = validateOrRespond(res, selectActiveGeminiBodySchema, req.body ?? {});
     if (!bodyData) return;
-    const config = await selectActiveGeminiProfile(bodyData.profileId, bodyData.model);
+    const config = await selectActiveGeminiProfile(
+      bodyData.profileId,
+      bodyData.model,
+      bodyData.thinkingLevel
+    );
     invalidateGeminiAnalysisCache();
     res.json({ success: true, config });
   } catch (error: unknown) {
@@ -209,6 +213,7 @@ geminiRoutes.post('/gemini/profiles', async (req: Request, res: Response) => {
       name: bodyData.name,
       apiKey: bodyData.apiKey,
       model: bodyData.model,
+      thinkingLevel: bodyData.thinkingLevel,
       activate: bodyData.activate,
     });
     if (bodyData.activate) {
@@ -234,6 +239,7 @@ geminiRoutes.patch('/gemini/profiles/:id', async (req: Request, res: Response) =
     const config = await updateGeminiProfile(paramsData.id, {
       name: bodyData.name,
       model: bodyData.model,
+      thinkingLevel: bodyData.thinkingLevel,
       apiKey: bodyData.apiKey,
     });
     invalidateGeminiAnalysisCache();

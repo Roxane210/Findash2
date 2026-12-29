@@ -6,6 +6,20 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.9.1] - 2026-12-29
+
+### 🧠 Modèle IA Gemini 4 Helium & Niveau de réflexion configurable
+
+- **Gemini 4 Helium par défaut (`server/geminiConfigStore.ts`, `server/geminiService.ts`, `src/services/geminiConfigClient.ts`)** :
+  - Ajout de **`gemini-helium`** (*Gemini 4 Helium*) en tête des modèles proposés et passage comme modèle par défaut de FinDash à la place de `gemini-4-hydrogen` (qui reste disponible dans la liste).
+  - Garantie côté UI (`GeminiConfigModal.tsx`) que `gemini-helium` reste sélectionnable dans le menu déroulant même après l'actualisation en direct des modèles Google.
+- **Niveau de réflexion configurable par profil (`thinkingLevel`)** :
+  - Nouveau réglage persistant par profil (`default` / `minimal` / `low` / **`medium`** par défaut / `high` / `xhigh`), 100 % rétrocompatible avec les fichiers `findash-gemini-profiles.json` existants.
+  - Transmission de `thinkingConfig: { thinkingLevel }` (enum officiel `@google/genai`, avec normalisation sécurisée `minimal -> LOW` / `xhigh -> HIGH` selon le modèle et adaptation du plafond `maxOutputTokens`) sur l'ensemble des appels IA (audit global, chat et streaming, audit action retraite, projection 12 mois, plan et raffinement d'investissement), avec désactivation automatique sur `gemini-2.5-*` et générations antérieures pour éviter tout rejet API `HTTP 400`.
+  - Sélecteur accessible dans la fenêtre **Configuration Gemini** + rappel du niveau actif dans la pastille Gemini de la barre supérieure (`Layout.tsx`).
+
+---
+
 ## [4.9.0] - 2026-12-23
 
 ### 📊 Lot 1 — Graphiques « Banque Privée » (`/analysis` & Heatmap `/history`)

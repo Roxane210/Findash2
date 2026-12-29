@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.9.0
+# Guide d'utilisation FinDash v4.9.1
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.9.0** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding, visuels « Banque Privée » (`/analysis` & Heatmap `/history`), coffre local Transmission & Livret PDF chiffrés, connecteur MCP privé lecture seule, sauvegardes quotidiennes NAS autonomes et réplication vers **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.9.1** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, pilotage manuel du Crowdfunding, visuels « Banque Privée » (`/analysis` & Heatmap `/history`), coffre local Transmission & Livret PDF chiffrés, connecteur MCP privé lecture seule, modèle IA **Gemini 4 Helium (`gemini-helium`)** avec niveau de réflexion configurable (`medium` par défaut), sauvegardes quotidiennes NAS autonomes et réplication vers **`FinDash_Master`**.
 
 ---
 
