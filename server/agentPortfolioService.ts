@@ -688,13 +688,32 @@ export function buildAgentSnapshotFromData(params: BuildAgentSnapshotParams): Co
       continue;
     }
     const d = parseDateSmart(r['Date'] || r['DAte']);
-    const amt = parseNum(r['Dividende'] ?? r['Total dividende'] ?? r['Prix'] ?? r['Montant Total']);
+    const amt = parseNum(
+      r['Div/Rompus'] ??
+        r['Dividende'] ??
+        r['Dividendes'] ??
+        r['Total dividende'] ??
+        r['Total dividende '] ??
+        r['Prix'] ??
+        r['Montant Total']
+    );
     if (!amt || amt <= 0) continue;
     if (d.year === calendarYear) {
       currentYearDividendsEur += amt;
     }
     if (d.timestamp >= oneYearAgoMs && d.timestamp <= nowMs) {
       trailing12MonthsDividendsEur += amt;
+    }
+  }
+  for (const tx of consolidated.details.peaFrance.transactions) {
+    if ((tx.type === 'Dividende' || tx.type === 'Rompus') && tx.totalAmount > 0) {
+      const txYear = Number((tx.isoDate || '').slice(0, 4));
+      if (txYear === calendarYear) {
+        currentYearDividendsEur += tx.totalAmount;
+      }
+      if (tx.timestamp >= oneYearAgoMs && tx.timestamp <= nowMs) {
+        trailing12MonthsDividendsEur += tx.totalAmount;
+      }
     }
   }
   for (const tx of consolidated.details.revolut.transactionsChronological) {

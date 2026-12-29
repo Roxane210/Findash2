@@ -6,6 +6,19 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.9.2] - 2026-12-29
+
+### 💰 Consolidation complète du PEA France dans « Dividendes & Rente Passive »
+
+- **Page Dividendes & Rente Passive (`src/pages/DividendsPEA.tsx`, `src/components/RetirementDividendForecastCard.tsx`)** :
+  - Ajout de **`PEA France`** comme 5e enveloppe consolidée à part entière aux côtés de *PEA*, *CTO*, *PEA PME* et *Revolut* : sélecteur de compte en en-tête, distribution mensuelle des 12 derniers mois (barres empilées et légende), bilan annuel, classement par société (avec calcul *YoC 12m*), saisonnalité mensuelle, prévisionnel multi-comptes, carte de planification retraite et journal filtrable/exportable CSV.
+  - Correction de la déduplication du prévisionnel : un titre détenu à la fois sur le *PEA Principal* et sur le *PEA France* (ex. Air Liquide, Sanofi, Schneider Electric) est désormais conservé sur chaque enveloppe sans écrasement, et les ETF capitalisants (`WPEA`, `(Acc)`) sont exclus des estimations de dividendes.
+  - Prise en charge complète en mode **Source Locale (`findash-ledger.json`)** comme en mode de repli **Google Sheets (`PEA_France`)**.
+- **Parité des totaux Dividendes (`src/services/peaJournalCore.ts`, `src/context/PortfolioTotalsContext.tsx`, `server/agentPortfolioService.ts`)** :
+  - Lecture des colonnes `Div/Rompus`, `Qté` et `Coût total` dans `reconstructPeaFranceFromRows` (compatibilité totale avec l'export `FinDash_Master`) et intégration des dividendes `PEA_France` dans `currentYearDividends` / `trailing12MonthsDividends` côté barre latérale, API Agent et serveur MCP (`get_household_summary`), tout en gardant les `PEA Enfants` strictement exclus.
+
+---
+
 ## [4.9.1] - 2026-12-29
 
 ### 🧠 Modèle IA Gemini 4 Helium & Niveau de réflexion configurable

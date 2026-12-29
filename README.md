@@ -1,6 +1,10 @@
-# FinDash (Appli-Patrimoine) — v4.9.1
+# FinDash (Appli-Patrimoine) — v4.9.2
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI, MCP), fonctionnant en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
+
+### ✨ Nouveauté v4.9.2 — Consolidation PEA France dans Dividendes & Rente Passive
+
+- **Intégration complète du `PEA France`** dans l'onglet **Dividendes & Rente Passive** (`/dividendes` : filtres dédiés, graphiques 12 mois glissants, prévisionnel multi-comptes sans écrasement des titres communs avec le PEA Principal, carte Retraite, classement sociétés et journal CSV), ainsi que dans les totaux de dividendes de la barre latérale et du serveur MCP.
 
 ### ✨ Nouveauté v4.9.1 — Gemini 4 Helium & Niveau de réflexion configurable
 

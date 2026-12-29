@@ -867,7 +867,14 @@ export function computePortfolioTotalsFromInputs(params: FrontendPortfolioConsol
           : Boolean(rawDate && String(rawDate).trim());
       const parsed = parseFinancialDate(rawDate);
       const amt = parseNumericString(
-        r['Dividende'] ?? r['Total dividende'] ?? r['Prix'] ?? r['Montant Total'] ?? 0
+        r['Div/Rompus'] ??
+          r['Dividende'] ??
+          r['Dividendes'] ??
+          r['Total dividende'] ??
+          r['Total dividende '] ??
+          r['Prix'] ??
+          r['Montant Total'] ??
+          0
       );
       if (typeof amt !== 'number' || !Number.isFinite(amt) || amt <= 0) continue;
 
@@ -886,6 +893,23 @@ export function computePortfolioTotalsFromInputs(params: FrontendPortfolioConsol
 
   accumulateSheetDividends(params.sheets.actionsPeaRows ?? []);
   accumulateSheetDividends(params.sheets.actionsCtoPmeRows ?? []);
+
+  // Dividendes & rompus PEA France (Conjoint — Foyer)
+  consolidated.details.peaFrance.transactions.forEach((tx) => {
+    if ((tx.type === 'Dividende' || tx.type === 'Rompus') && tx.totalAmount > 0) {
+      const parsed = parseFinancialDate(tx.isoDate || tx.dateFormatted);
+      if (parsed.year === calendarYear) {
+        currentYearDividends += tx.totalAmount;
+      }
+      if (
+        Number.isFinite(tx.timestamp) &&
+        tx.timestamp >= trailing12mStartTimestamp &&
+        tx.timestamp <= trailing12mEndTimestamp
+      ) {
+        trailing12mRaw += tx.totalAmount;
+      }
+    }
+  });
 
   parsedRevolut.transactionsChronological.forEach((tx) => {
     if (tx.opKind === 'DIVIDEND' && tx.amountEur > 0) {

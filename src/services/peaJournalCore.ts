@@ -597,7 +597,7 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     const dateObj = parseFinancialDate(r['Date'] ?? r['DAte'] ?? '');
     const typeRaw = String(r['Type'] ?? r['Action'] ?? '').trim();
 
-    const unitsVal = parseNumericString(r['Transacted Units'] ?? r['Quantité'] ?? r['Nombre'] ?? 0);
+    const unitsVal = parseNumericString(r['Transacted Units'] ?? r['Quantité'] ?? r['Qté'] ?? r['Nombre'] ?? 0);
     const qty = typeof unitsVal === 'number' && !isNaN(unitsVal) ? Math.abs(unitsVal) : 0;
 
     const unitPriceVal = parseNumericString(r['Cost per Unit'] ?? r['Cours'] ?? r['Prix'] ?? 0);
@@ -609,10 +609,14 @@ export function parsePeaFranceState(rows: SheetRow[]): PeaFranceParsedState {
     const totTransVal = parseNumericString(r['Total Transacted (+ or -)'] ?? r['Total']);
     const totalTransacted = typeof totTransVal === 'number' && !isNaN(totTransVal) ? totTransVal : null;
 
-    const divVal = parseNumericString(r['Total dividende'] ?? r['Dividende'] ?? 0);
+    const divVal = parseNumericString(
+      r['Div/Rompus'] ?? r['Total dividende'] ?? r['Total dividende '] ?? r['Dividende'] ?? r['Dividendes'] ?? 0
+    );
     const totalDividende = typeof divVal === 'number' && !isNaN(divVal) ? Math.abs(divVal) : 0;
 
-    const totCostVal = parseNumericString(r['Total Cost'] ?? r['Coût Total']);
+    const totCostVal = parseNumericString(
+      r['Total Cost'] ?? r['Coût Total'] ?? r['Coût total'] ?? r['Cout total']
+    );
     const totalCostCol = typeof totCostVal === 'number' && !isNaN(totCostVal) ? Math.abs(totCostVal) : null;
 
     if (qty <= 0 && totalDividende <= 0 && (!totalCostCol || totalCostCol <= 0) && (!totalTransacted || Math.abs(totalTransacted) === 0)) {

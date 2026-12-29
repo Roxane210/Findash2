@@ -80,6 +80,8 @@ import { DashboardPageSkeleton, SkeletonBlock } from '../components/ui/Skeleton'
 
 const PatrimoineHealthBanner = lazy(() => import('../components/PatrimoineHealthBanner'));
 
+export type DividendAccountBucket = 'PEA' | 'PEA France' | 'CTO' | 'PEA PME' | 'Revolut';
+
 interface DividendTransaction {
   id: string;
   date: string;
@@ -89,7 +91,7 @@ interface DividendTransaction {
   month: number;
   ticker: string;
   name: string;
-  compte: 'PEA' | 'CTO' | 'PEA PME' | 'Revolut';
+  compte: DividendAccountBucket;
   amount: number;
   tickerYahoo: string;
 }
@@ -129,7 +131,7 @@ export interface ForecastStockItem {
   id: string;
   ticker: string;
   name: string;
-  compte: 'PEA' | 'CTO' | 'PEA PME' | 'Revolut';
+  compte: DividendAccountBucket;
   shares: number;
   unitPrice: number;
   annualDividendPerShare: number;
@@ -234,6 +236,7 @@ interface LiveLedgerDividendsPayload {
           ticker: string;
           name: string;
           qty: number;
+          costEur?: number;
           currentPriceEur: number;
         }>;
       }
@@ -241,19 +244,24 @@ interface LiveLedgerDividendsPayload {
   };
 }
 
-function mapAccountToDividendBucket(account: {
+export function mapAccountToDividendBucket(account: {
   id: string;
   name: string;
-}): 'PEA' | 'CTO' | 'PEA PME' | 'Revolut' {
-  if (account.id === 'revolut') return 'Revolut';
-  if (account.id === 'pea_pme' || account.name.toLowerCase().includes('pme')) {
+}): DividendAccountBucket {
+  const idLower = String(account.id || '').trim().toLowerCase();
+  const nameLower = String(account.name || '').trim().toLowerCase();
+  if (idLower === 'revolut') return 'Revolut';
+  if (idLower === 'pea_pme' || nameLower.includes('pme')) {
     return 'PEA PME';
   }
   if (
-    account.id === 'pea_principal' ||
-    account.id === 'pea_france' ||
-    account.name.toLowerCase().includes('pea')
+    idLower === 'pea_france' ||
+    nameLower.includes('pea france') ||
+    nameLower.includes('pea_france')
   ) {
+    return 'PEA France';
+  }
+  if (idLower === 'pea_principal' || nameLower.includes('pea')) {
     return 'PEA';
   }
   return 'CTO';
@@ -265,6 +273,7 @@ export default function DividendsPEA() {
   const { syncVersion, crowdfundingAnnualInterestEur, dataSourceMode, peaCashPockets } = usePortfolioTotals();
   const [liveLedgerPayload, setLiveLedgerPayload] = useState<LiveLedgerDividendsPayload | null>(null);
   const [actionsPeaRaw, setActionsPeaRaw] = useState<any[]>([]);
+  const [peaFranceRaw, setPeaFranceRaw] = useState<any[]>([]);
   const [actionsCtoPmeRaw, setActionsCtoPmeRaw] = useState<any[]>([]);
   const [travailCtoPmeRaw, setTravailCtoPmeRaw] = useState<any[]>([]);
   const [revolutActionRaw, setRevolutActionRaw] = useState<any[]>([]);
@@ -278,7 +287,7 @@ export default function DividendsPEA() {
 
   // Filters & Table Controls
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedAccountFilter, setSelectedAccountFilter] = useState<'all' | 'PEA' | 'CTO' | 'PEA PME' | 'Revolut'>('all');
+  const [selectedAccountFilter, setSelectedAccountFilter] = useState<'all' | DividendAccountBucket>('all');
   const [selectedPeriodFilter, setSelectedPeriodFilter] = useState<'all' | '12m' | 'ytd' | 'custom'>('all');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
@@ -289,7 +298,7 @@ export default function DividendsPEA() {
   const [activeTab, setActiveTab] = useState<'overview' | 'simulator' | 'forecast' | 'stocks' | 'seasonality' | 'journal'>('overview');
 
   // Forecast-specific filters
-  const [forecastAccountFilter, setForecastAccountFilter] = useState<'all' | 'PEA' | 'CTO' | 'PEA PME' | 'Revolut'>('all');
+  const [forecastAccountFilter, setForecastAccountFilter] = useState<'all' | DividendAccountBucket>('all');
   const [forecastSearchTerm, setForecastSearchTerm] = useState('');
 
   // Simulator state
@@ -324,6 +333,7 @@ export default function DividendsPEA() {
       const sheets = await fetchMultipleSheetsData(
         [
           'Actions PEA',
+          'PEA_France',
           'Actions_CTO_PEA_PME',
           'Travail_CTO_PEAPME',
           'Revolut_action_data',
@@ -333,6 +343,7 @@ export default function DividendsPEA() {
         false
       );
       const dataPea = sheets['Actions PEA'] || [];
+      const dataPeaFrance = sheets['PEA_France'] || [];
       const dataCtoPme = sheets['Actions_CTO_PEA_PME'] || [];
       const dataTravail = sheets['Travail_CTO_PEAPME'] || [];
       const dataRevolut = sheets['Revolut_action_data'] || [];
@@ -340,6 +351,7 @@ export default function DividendsPEA() {
 
       const symbols = collectFrontendQuoteSymbols({
         actionsPeaRows: dataPea,
+        peaFranceRows: dataPeaFrance,
         actionsCtoPmeRows: dataCtoPme,
         revolutRows: dataRevolut,
       });
@@ -349,6 +361,7 @@ export default function DividendsPEA() {
           : {};
 
       setActionsPeaRaw(dataPea);
+      setPeaFranceRaw(dataPeaFrance);
       setActionsCtoPmeRaw(dataCtoPme);
       setTravailCtoPmeRaw(dataTravail);
       setRevolutActionRaw(dataRevolut);
@@ -389,6 +402,7 @@ export default function DividendsPEA() {
       priceSnapshot: buildFrontendPriceSnapshot(marketSummary, liveQuotes),
       sheets: {
         actionsPeaRows: actionsPeaRaw,
+        peaFranceRows: peaFranceRaw,
         actionsCtoPmeRows: actionsCtoPmeRaw,
         revolutRows: revolutActionRaw,
         travailPeaRows: travailPeaRaw,
@@ -401,6 +415,7 @@ export default function DividendsPEA() {
     marketSummary,
     liveQuotes,
     actionsPeaRaw,
+    peaFranceRaw,
     actionsCtoPmeRaw,
     revolutActionRaw,
     travailPeaRaw,
@@ -486,6 +501,30 @@ export default function DividendsPEA() {
         compte: 'PEA',
         amount: op.amountEur,
         tickerYahoo: op.tickerYahoo,
+      });
+    });
+
+    // A bis. Parse from PEA_France journal (Conjoint — Foyer)
+    consolidatedPortfolio.details.peaFrance.transactions.forEach((tx, index) => {
+      if ((tx.type !== 'Dividende' && tx.type !== 'Rompus') || tx.totalAmount <= 0) return;
+      const parsed = parseDateComponents(tx.isoDate || tx.dateFormatted);
+      const amountEur = Math.round(tx.totalAmount * 100) / 100;
+      const key = `PEA France-${parsed.isoDate}-${tx.ticker}-${amountEur}`;
+      if (seenMap.has(key)) return;
+      seenMap.add(key);
+
+      list.push({
+        id: `div-pea-france-${parsed.year}-${parsed.month}-${tx.ticker}-${index}`,
+        date: parsed.formatted,
+        isoDate: parsed.isoDate,
+        timestamp: parsed.timestamp,
+        year: parsed.year,
+        month: parsed.month,
+        ticker: tx.ticker,
+        name: tx.name || tx.ticker || 'Action PEA France',
+        compte: 'PEA France',
+        amount: amountEur,
+        tickerYahoo: tx.ticker,
       });
     });
 
@@ -611,7 +650,7 @@ export default function DividendsPEA() {
     return list;
   }, [liveLedgerPayload, consolidatedPortfolio, dataSourceMode, travailCtoPmeRaw, travailRevolutRaw]);
 
-  // Filter transactions by selected account filter ('all' | 'PEA' | 'CTO' | 'PEA PME' | 'Revolut')
+  // Filter transactions by selected account filter ('all' | 'PEA' | 'PEA France' | 'CTO' | 'PEA PME' | 'Revolut')
   const rawDividendTransactions = useMemo(() => {
     if (selectedAccountFilter === 'all') return allDividendTransactions;
     return allDividendTransactions.filter((tx) => tx.compte === selectedAccountFilter);
@@ -662,35 +701,59 @@ export default function DividendsPEA() {
   const stockSummaries: StockDividendSummary[] = useMemo(() => {
     if (rawDividendTransactions.length === 0) return [];
 
-    // Build cost basis lookup across consolidated PEA, CTO/PEA-PME, and Revolut positions
+    // Build cost basis lookup across consolidated PEA, PEA France, CTO/PEA-PME, and Revolut positions
     const costByKey = new Map<string, number>();
     const stripEx = (t: string) => t.replace(/^(EPA:|AMS:|BIT:|NASDAQ:|NYSE:)/i, '').trim().toUpperCase();
 
-    consolidatedPortfolio.details.peaPositions.forEach((pos) => {
-      if (pos.totalCostEur <= 0) return;
-      const ticker = stripEx(pos.ticker);
-      const name = pos.name.trim().toLowerCase();
-      if (ticker) costByKey.set(`PEA-${ticker}`, pos.totalCostEur);
-      if (name) costByKey.set(`PEA-name-${name}`, pos.totalCostEur);
-    });
-
-    [...consolidatedPortfolio.details.peaPmePositions, ...consolidatedPortfolio.details.ctoPositions].forEach(
-      (pos) => {
+    if (liveLedgerPayload) {
+      liveLedgerPayload.ledger.accounts
+        .filter((a) => a.status === 'active' && a.scope === 'household' && a.type === 'STOCK_PORTFOLIO')
+        .forEach((acc) => {
+          const bucket = mapAccountToDividendBucket(acc);
+          (liveLedgerPayload.summary.accountsById[acc.id]?.positions ?? []).forEach((pos) => {
+            const costEur = Number(pos.costEur ?? 0);
+            if (costEur <= 0) return;
+            const ticker = stripEx(pos.ticker);
+            const name = (pos.name || '').trim().toLowerCase();
+            if (ticker) costByKey.set(`${bucket}-${ticker}`, costEur);
+            if (name) costByKey.set(`${bucket}-name-${name}`, costEur);
+          });
+        });
+    } else {
+      consolidatedPortfolio.details.peaPositions.forEach((pos) => {
         if (pos.totalCostEur <= 0) return;
-        const env = pos.envelope === 'PEA_PME' ? 'PEA PME' : 'CTO';
         const ticker = stripEx(pos.ticker);
         const name = pos.name.trim().toLowerCase();
-        if (ticker) costByKey.set(`${env}-${ticker}`, pos.totalCostEur);
-        if (name) costByKey.set(`${env}-name-${name}`, pos.totalCostEur);
-      }
-    );
+        if (ticker) costByKey.set(`PEA-${ticker}`, pos.totalCostEur);
+        if (name) costByKey.set(`PEA-name-${name}`, pos.totalCostEur);
+      });
 
-    consolidatedPortfolio.details.revolut.activePositions.forEach((p) => {
-      if (p.initialCostEur > 0) {
-        costByKey.set(`Revolut-${p.ticker.toUpperCase()}`, p.initialCostEur);
-        if (p.name) costByKey.set(`Revolut-name-${p.name.toLowerCase()}`, p.initialCostEur);
-      }
-    });
+      consolidatedPortfolio.details.peaFrance.positions.forEach((pos) => {
+        if (pos.totalInvested <= 0) return;
+        const ticker = stripEx(pos.ticker);
+        const name = pos.name.trim().toLowerCase();
+        if (ticker) costByKey.set(`PEA France-${ticker}`, pos.totalInvested);
+        if (name) costByKey.set(`PEA France-name-${name}`, pos.totalInvested);
+      });
+
+      [...consolidatedPortfolio.details.peaPmePositions, ...consolidatedPortfolio.details.ctoPositions].forEach(
+        (pos) => {
+          if (pos.totalCostEur <= 0) return;
+          const env = pos.envelope === 'PEA_PME' ? 'PEA PME' : 'CTO';
+          const ticker = stripEx(pos.ticker);
+          const name = pos.name.trim().toLowerCase();
+          if (ticker) costByKey.set(`${env}-${ticker}`, pos.totalCostEur);
+          if (name) costByKey.set(`${env}-name-${name}`, pos.totalCostEur);
+        }
+      );
+
+      consolidatedPortfolio.details.revolut.activePositions.forEach((p) => {
+        if (p.initialCostEur > 0) {
+          costByKey.set(`Revolut-${p.ticker.toUpperCase()}`, p.initialCostEur);
+          if (p.name) costByKey.set(`Revolut-name-${p.name.toLowerCase()}`, p.initialCostEur);
+        }
+      });
+    }
 
     // Also inspect trailing-12M payout per stock as annualized yield reference
     const nowTs = Date.now();
@@ -759,7 +822,7 @@ export default function DividendsPEA() {
     });
 
     return list.sort((a, b) => b.totalDividends - a.totalDividends);
-  }, [rawDividendTransactions, consolidatedPortfolio]);
+  }, [rawDividendTransactions, consolidatedPortfolio, liveLedgerPayload]);
 
   // 4. Monthly Seasonality
   const monthlySeasonality: MonthlyDistribution[] = useMemo(() => {
@@ -855,6 +918,7 @@ export default function DividendsPEA() {
     return months.map(({ year, month }) => {
       const matchingTxs = rawDividendTransactions.filter((tx) => tx.year === year && tx.month === month);
       const pea = matchingTxs.filter((t) => t.compte === 'PEA').reduce((s, t) => s + t.amount, 0);
+      const peaFrance = matchingTxs.filter((t) => t.compte === 'PEA France').reduce((s, t) => s + t.amount, 0);
       const cto = matchingTxs.filter((t) => t.compte === 'CTO').reduce((s, t) => s + t.amount, 0);
       const peaPme = matchingTxs.filter((t) => t.compte === 'PEA PME').reduce((s, t) => s + t.amount, 0);
       const revolut = matchingTxs.filter((t) => t.compte === 'Revolut').reduce((s, t) => s + t.amount, 0);
@@ -869,6 +933,7 @@ export default function DividendsPEA() {
         month,
         total: Math.round(total * 100) / 100,
         PEA: Math.round(pea * 100) / 100,
+        'PEA France': Math.round(peaFrance * 100) / 100,
         CTO: Math.round(cto * 100) / 100,
         'PEA PME': Math.round(peaPme * 100) / 100,
         Revolut: Math.round(revolut * 100) / 100,
@@ -945,7 +1010,7 @@ export default function DividendsPEA() {
     return filteredTransactions.reduce((s, tx) => s + tx.amount, 0);
   }, [filteredTransactions]);
 
-  // 8. Consolidated Multi-Account Forecast Engine (PEA, CTO, PEA PME, Revolut)
+  // 8. Consolidated Multi-Account Forecast Engine (PEA, PEA France, CTO, PEA PME, Revolut)
   // Strictly calculated for the current calendar year (2026, 2027, etc.) based on assets currently held in the portfolio
   // (Dividends already received in the current year + anticipated upcoming payments until December 31)
   const consolidatedForecast = useMemo(() => {
@@ -956,6 +1021,7 @@ export default function DividendsPEA() {
     // Map monthly payments for currentYear: index 0 = Jan .. 11 = Dec
     const monthlyAccSums = Array(12).fill(0).map(() => ({
       PEA: 0,
+      'PEA France': 0,
       CTO: 0,
       'PEA PME': 0,
       Revolut: 0,
@@ -984,119 +1050,140 @@ export default function DividendsPEA() {
       return { totalPaid, months, payments: matched };
     };
 
-    const peaPositionsSource = liveLedgerPayload
-      ? liveLedgerPayload.ledger.accounts
-          .filter(
-            (a) =>
-              a.status === 'active' &&
-              a.scope === 'household' &&
-              a.type === 'STOCK_PORTFOLIO' &&
-              mapAccountToDividendBucket(a) === 'PEA'
-          )
-          .flatMap((a) =>
-            (liveLedgerPayload.summary.accountsById[a.id]?.positions ?? []).map((p) => ({
+    // A. PEA & PEA France Active Holdings (from Ledger local or unified engine)
+    const peaBuckets: Array<'PEA' | 'PEA France'> = ['PEA', 'PEA France'];
+    peaBuckets.forEach((peaBucket) => {
+      const bucketSlug = peaBucket === 'PEA France' ? 'pea-france' : 'pea';
+      const positionsSource = liveLedgerPayload
+        ? liveLedgerPayload.ledger.accounts
+            .filter(
+              (a) =>
+                a.status === 'active' &&
+                a.scope === 'household' &&
+                a.type === 'STOCK_PORTFOLIO' &&
+                mapAccountToDividendBucket(a) === peaBucket
+            )
+            .flatMap((a) =>
+              (liveLedgerPayload.summary.accountsById[a.id]?.positions ?? []).map((p) => ({
+                ticker: p.ticker,
+                name: p.name,
+                shares: p.qty,
+                currentPriceEur: p.currentPriceEur,
+              }))
+            )
+        : peaBucket === 'PEA'
+          ? consolidatedPortfolio.details.peaPositions
+          : consolidatedPortfolio.details.peaFrance.positions.map((p) => ({
               ticker: p.ticker,
               name: p.name,
-              shares: p.qty,
-              currentPriceEur: p.currentPriceEur,
-            }))
-          )
-      : consolidatedPortfolio.details.peaPositions;
+              shares: p.shares,
+              currentPriceEur: p.currentPrice,
+            }));
 
-    // A. PEA Active Holdings (from Ledger local or unified engine)
-    peaPositionsSource.forEach((pos, idx) => {
-      const shares = pos.shares;
-      if (shares > 0.001) {
-        const ticker = pos.ticker.toUpperCase();
-        const name = (pos.name || ticker || 'Action PEA').trim();
-        const unitPrice = pos.currentPriceEur;
+      positionsSource.forEach((pos, idx) => {
+        const shares = pos.shares;
+        if (shares > 0.001) {
+          const ticker = pos.ticker.toUpperCase();
+          const name = (pos.name || ticker || `Action ${peaBucket}`).trim();
+          const unitPrice = pos.currentPriceEur;
 
-        // Exclude capitalising ETFs that do not pay dividends
-        const isCapitalising = ticker.includes('CW8') || ticker.includes('PSP5') || ticker.includes('C50') || ticker.includes('CEMU');
+          // Exclude capitalising ETFs that do not pay dividends
+          const upperName = name.toUpperCase();
+          const isCapitalising =
+            ticker.includes('CW8') ||
+            ticker.includes('WPEA') ||
+            ticker.includes('PSP5') ||
+            ticker.includes('C50') ||
+            ticker.includes('CEMU') ||
+            upperName.includes('(ACC)') ||
+            /\bACC\b/.test(upperName);
 
-        const paidInfo = !isCapitalising ? getPaidDivs('PEA', ticker, name) : { totalPaid: 0, months: [], payments: [] };
-        let alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
-        let anticipatedCurrentYear = 0;
-        const months = [...new Set(paidInfo.months)];
-        let frequency: 'Annuel' | 'Semestriel' | 'Trimestriel' | 'Mensuel' = 'Annuel';
-        let nextPayDate = `${currentYear}`;
-        let nextExDate = `${currentYear}`;
-        let status: 'Confirmé' | 'Estimé' = 'Confirmé';
+          const paidInfo = !isCapitalising
+            ? getPaidDivs(peaBucket, ticker, name)
+            : { totalPaid: 0, months: [], payments: [] };
+          const alreadyPaidCurrentYear = Math.round(paidInfo.totalPaid * 100) / 100;
+          let anticipatedCurrentYear = 0;
+          const months = [...new Set(paidInfo.months)];
+          let frequency: 'Annuel' | 'Semestriel' | 'Trimestriel' | 'Mensuel' = 'Annuel';
+          let nextPayDate = `${currentYear}`;
+          let nextExDate = `${currentYear}`;
+          let status: 'Confirmé' | 'Estimé' = 'Confirmé';
 
-        if (!isCapitalising) {
-          const isQuarterly = ticker.includes('TTE') || ticker.includes('STLA');
-          const isSemi = ticker.includes('ORA') || ticker.includes('HO');
-          frequency = isQuarterly ? 'Trimestriel' : isSemi ? 'Semestriel' : 'Annuel';
+          if (!isCapitalising) {
+            const isQuarterly = ticker.includes('TTE') || ticker.includes('STLA');
+            const isSemi = ticker.includes('ORA') || ticker.includes('HO');
+            frequency = isQuarterly ? 'Trimestriel' : isSemi ? 'Semestriel' : 'Annuel';
 
-          let annualRate = 0;
-          if (ticker.includes('TTE')) annualRate = 3.40;
-          else if (ticker.includes('ORA')) annualRate = 0.75;
-          else if (ticker.includes('HO')) annualRate = 7.16;
-          else if (ticker.includes('BNP')) annualRate = 4.60;
-          else if (ticker.includes('SAN')) annualRate = 3.86;
-          else if (ticker.includes('AI')) annualRate = 3.30;
-          else if (ticker.includes('MC')) annualRate = 13.0;
-          else if (ticker.includes('OR')) annualRate = 6.60;
-          else annualRate = unitPrice > 0 ? unitPrice * 0.038 : 1.5;
+            let annualRate = 0;
+            if (ticker.includes('TTE')) annualRate = 3.40;
+            else if (ticker.includes('ORA')) annualRate = 0.75;
+            else if (ticker.includes('HO')) annualRate = 7.16;
+            else if (ticker.includes('BNP')) annualRate = 4.60;
+            else if (ticker.includes('SAN')) annualRate = 3.86;
+            else if (ticker.includes('AI')) annualRate = 3.30;
+            else if (ticker.includes('MC')) annualRate = 13.0;
+            else if (ticker.includes('OR')) annualRate = 6.60;
+            else annualRate = unitPrice > 0 ? unitPrice * 0.038 : 1.5;
 
-          const targetAnnualTotal = Math.round(shares * annualRate * 100) / 100;
-          anticipatedCurrentYear = Math.max(0, Math.round((targetAnnualTotal - alreadyPaidCurrentYear) * 100) / 100);
+            const targetAnnualTotal = Math.round(shares * annualRate * 100) / 100;
+            anticipatedCurrentYear = Math.max(0, Math.round((targetAnnualTotal - alreadyPaidCurrentYear) * 100) / 100);
 
-          if (isQuarterly) {
-            [3, 6, 9, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
-          } else if (isSemi) {
-            [6, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
-          } else {
-            if (!months.includes(5)) months.push(5);
+            if (isQuarterly) {
+              [3, 6, 9, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
+            } else if (isSemi) {
+              [6, 12].forEach((m) => { if (!months.includes(m)) months.push(m); });
+            } else {
+              if (!months.includes(5)) months.push(5);
+            }
+            nextPayDate = `${currentYear}`;
+            nextExDate = `${currentYear}`;
+            status = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
           }
-          nextPayDate = `${currentYear}`;
-          nextExDate = `${currentYear}`;
-          status = alreadyPaidCurrentYear > 0 ? 'Confirmé' : 'Estimé';
-        }
 
-        const estimatedAnnualTotal = Math.round((alreadyPaidCurrentYear + anticipatedCurrentYear) * 100) / 100;
-        const annualDividendPerShare = shares > 0 ? estimatedAnnualTotal / shares : 0;
-        const yieldPct = unitPrice > 0 && annualDividendPerShare > 0 ? (annualDividendPerShare / unitPrice) * 100 : 0;
+          const estimatedAnnualTotal = Math.round((alreadyPaidCurrentYear + anticipatedCurrentYear) * 100) / 100;
+          const annualDividendPerShare = shares > 0 ? estimatedAnnualTotal / shares : 0;
+          const yieldPct = unitPrice > 0 && annualDividendPerShare > 0 ? (annualDividendPerShare / unitPrice) * 100 : 0;
 
-        paidInfo.payments.forEach((p) => {
-          if (p.month >= 1 && p.month <= 12) {
-            monthlyAccSums[p.month - 1].PEA += p.amount;
+          paidInfo.payments.forEach((p) => {
+            if (p.month >= 1 && p.month <= 12) {
+              monthlyAccSums[p.month - 1][peaBucket] += p.amount;
+            }
+          });
+          if (anticipatedCurrentYear > 0) {
+            const remainingMonths = months.filter((m) => !paidInfo.months.includes(m));
+            const count = remainingMonths.length > 0 ? remainingMonths.length : 1;
+            const portion = anticipatedCurrentYear / count;
+            (remainingMonths.length > 0 ? remainingMonths : months).forEach((m) => {
+              if (m >= 1 && m <= 12) monthlyAccSums[m - 1][peaBucket] += portion;
+            });
           }
-        });
-        if (anticipatedCurrentYear > 0) {
-          const remainingMonths = months.filter((m) => !paidInfo.months.includes(m));
-          const count = remainingMonths.length > 0 ? remainingMonths.length : 1;
-          const portion = anticipatedCurrentYear / count;
-          (remainingMonths.length > 0 ? remainingMonths : months).forEach((m) => {
-            if (m >= 1 && m <= 12) monthlyAccSums[m - 1].PEA += portion;
-          });
-        }
 
-        const key = `PEA-${ticker || name}`;
-        if (!seenMap.has(key) && (estimatedAnnualTotal > 0 || !isCapitalising)) {
-          seenMap.add(key);
-          items.push({
-            id: `forecast-pea-${idx}-${ticker}`,
-            ticker,
-            name,
-            compte: 'PEA',
-            shares,
-            unitPrice,
-            annualDividendPerShare: Math.round(annualDividendPerShare * 100) / 100,
-            estimatedAnnualTotal,
-            alreadyPaidCurrentYear,
-            anticipatedCurrentYear,
-            alreadyPaid2026: alreadyPaidCurrentYear,
-            anticipated2026: anticipatedCurrentYear,
-            yieldPct: Math.round(yieldPct * 10) / 10,
-            frequency,
-            months: months.sort((a, b) => a - b),
-            nextExDate,
-            nextPayDate,
-            status,
-          });
+          const key = `${peaBucket}-${ticker || name}`;
+          if (!seenMap.has(key) && (estimatedAnnualTotal > 0 || !isCapitalising)) {
+            seenMap.add(key);
+            items.push({
+              id: `forecast-${bucketSlug}-${idx}-${ticker}`,
+              ticker,
+              name,
+              compte: peaBucket,
+              shares,
+              unitPrice,
+              annualDividendPerShare: Math.round(annualDividendPerShare * 100) / 100,
+              estimatedAnnualTotal,
+              alreadyPaidCurrentYear,
+              anticipatedCurrentYear,
+              alreadyPaid2026: alreadyPaidCurrentYear,
+              anticipated2026: anticipatedCurrentYear,
+              yieldPct: Math.round(yieldPct * 10) / 10,
+              frequency,
+              months: months.sort((a, b) => a - b),
+              nextExDate,
+              nextPayDate,
+              status,
+            });
+          }
         }
-      }
+      });
     });
 
     const ctoPmePositionsSource = liveLedgerPayload
@@ -1309,38 +1396,43 @@ export default function DividendsPEA() {
 
     // Exact sums by account for current calendar year
     let peaAnnual = 0;
+    let peaFranceAnnual = 0;
     let ctoAnnual = 0;
     let peaPmeAnnual = 0;
     let revolutAnnual = 0;
 
     items.forEach((it) => {
       if (it.compte === 'PEA') peaAnnual += it.estimatedAnnualTotal;
+      else if (it.compte === 'PEA France') peaFranceAnnual += it.estimatedAnnualTotal;
       else if (it.compte === 'CTO') ctoAnnual += it.estimatedAnnualTotal;
       else if (it.compte === 'PEA PME') peaPmeAnnual += it.estimatedAnnualTotal;
       else if (it.compte === 'Revolut') revolutAnnual += it.estimatedAnnualTotal;
     });
 
     peaAnnual = Math.round(peaAnnual * 100) / 100;
+    peaFranceAnnual = Math.round(peaFranceAnnual * 100) / 100;
     ctoAnnual = Math.round(ctoAnnual * 100) / 100;
     peaPmeAnnual = Math.round(peaPmeAnnual * 100) / 100;
     revolutAnnual = Math.round(revolutAnnual * 100) / 100;
 
-    const consolidatedTotal = Math.round((peaAnnual + ctoAnnual + peaPmeAnnual + revolutAnnual) * 100) / 100;
+    const consolidatedTotal = Math.round((peaAnnual + peaFranceAnnual + ctoAnnual + peaPmeAnnual + revolutAnnual) * 100) / 100;
 
     // Monthly seasonality array based strictly on current year payment calendar
     const monthlyForecast = MONTH_NAMES.map((monthName, idx) => {
       const p = monthlyAccSums[idx];
       const pea = Math.round(p.PEA * 100) / 100;
+      const peaFrance = Math.round(p['PEA France'] * 100) / 100;
       const cto = Math.round(p.CTO * 100) / 100;
       const pme = Math.round(p['PEA PME'] * 100) / 100;
       const rev = Math.round(p.Revolut * 100) / 100;
-      const total = Math.round((pea + cto + pme + rev) * 100) / 100;
+      const total = Math.round((pea + peaFrance + cto + pme + rev) * 100) / 100;
 
       return {
         monthIndex: idx,
         monthName,
         monthShort: MONTH_SHORT[idx],
         PEA: pea,
+        'PEA France': peaFrance,
         CTO: cto,
         'PEA PME': pme,
         Revolut: rev,
@@ -1349,7 +1441,8 @@ export default function DividendsPEA() {
     });
 
     const accountBreakdown = [
-      { key: 'PEA', name: 'PEA (Actions France & Europe)', amount: peaAnnual, sharePct: consolidatedTotal > 0 ? (peaAnnual / consolidatedTotal) * 100 : 0, color: '#10b981', count: items.filter((i) => i.compte === 'PEA').length },
+      { key: 'PEA', name: 'PEA Principal (Actions Europe)', amount: peaAnnual, sharePct: consolidatedTotal > 0 ? (peaAnnual / consolidatedTotal) * 100 : 0, color: '#10b981', count: items.filter((i) => i.compte === 'PEA').length },
+      { key: 'PEA France', name: 'PEA France (Conjoint)', amount: peaFranceAnnual, sharePct: consolidatedTotal > 0 ? (peaFranceAnnual / consolidatedTotal) * 100 : 0, color: '#14b8a6', count: items.filter((i) => i.compte === 'PEA France').length },
       { key: 'CTO', name: 'Compte Titres Ordinaire (CTO)', amount: ctoAnnual, sharePct: consolidatedTotal > 0 ? (ctoAnnual / consolidatedTotal) * 100 : 0, color: '#8b5cf6', count: items.filter((i) => i.compte === 'CTO').length },
       { key: 'PEA PME', name: 'PEA PME (PME & ETI)', amount: peaPmeAnnual, sharePct: consolidatedTotal > 0 ? (peaPmeAnnual / consolidatedTotal) * 100 : 0, color: '#3b82f6', count: items.filter((i) => i.compte === 'PEA PME').length },
       { key: 'Revolut', name: 'Revolut (Actions US & International)', amount: revolutAnnual, sharePct: consolidatedTotal > 0 ? (revolutAnnual / consolidatedTotal) * 100 : 0, color: '#f59e0b', count: items.filter((i) => i.compte === 'Revolut').length },
@@ -1372,6 +1465,8 @@ export default function DividendsPEA() {
         ? consolidatedTotal
         : forecastAccountFilter === 'PEA'
         ? peaAnnual
+        : forecastAccountFilter === 'PEA France'
+        ? peaFranceAnnual
         : forecastAccountFilter === 'CTO'
         ? ctoAnnual
         : forecastAccountFilter === 'PEA PME'
@@ -1383,6 +1478,7 @@ export default function DividendsPEA() {
       items,
       filteredItems,
       peaAnnual,
+      peaFranceAnnual,
       ctoAnnual,
       peaPmeAnnual,
       revolutAnnual,
@@ -1460,7 +1556,7 @@ export default function DividendsPEA() {
     URL.revokeObjectURL(url);
   };
 
-  if (loading && actionsPeaRaw.length === 0 && actionsCtoPmeRaw.length === 0) {
+  if (loading && !liveLedgerPayload && actionsPeaRaw.length === 0 && peaFranceRaw.length === 0 && actionsCtoPmeRaw.length === 0) {
     return <DashboardPageSkeleton rows={6} />;
   }
 
@@ -1493,7 +1589,7 @@ export default function DividendsPEA() {
               Dividendes & Rente Passive
             </h1>
             <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              Consolidé (PEA, CTO, PEA PME, Revolut)
+              Consolidé (PEA, PEA France, CTO, PEA PME, Revolut)
             </span>
           </div>
           <p className="text-sm text-zinc-400 mt-0.5">
@@ -1541,14 +1637,16 @@ export default function DividendsPEA() {
 
       {/* Account Selector Bar */}
       <div className="flex flex-wrap items-center justify-between bg-zinc-900/60 p-2 rounded-2xl border border-zinc-800 gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-label="Filtrer par compte" className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-zinc-400 font-medium px-2 flex items-center gap-1.5">
-            <Wallet className="w-3.5 h-3.5 text-zinc-400" />
+            <Wallet className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
             Compte :
           </span>
           <button
+            type="button"
+            aria-pressed={selectedAccountFilter === 'all'}
             onClick={() => setSelectedAccountFilter('all')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer ${
+            className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
               selectedAccountFilter === 'all'
                 ? 'bg-zinc-800 text-white font-semibold shadow-sm'
                 : 'text-zinc-400 hover:text-white'
@@ -1557,47 +1655,68 @@ export default function DividendsPEA() {
             Tous les comptes ({allDividendTransactions.length})
           </button>
           <button
+            type="button"
+            aria-pressed={selectedAccountFilter === 'PEA'}
             onClick={() => setSelectedAccountFilter('PEA')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
               selectedAccountFilter === 'PEA'
                 ? 'bg-emerald-500/20 text-emerald-400 font-semibold border border-emerald-500/30'
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
             PEA ({allDividendTransactions.filter((tx) => tx.compte === 'PEA').length})
           </button>
           <button
+            type="button"
+            aria-pressed={selectedAccountFilter === 'PEA France'}
+            onClick={() => setSelectedAccountFilter('PEA France')}
+            className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400 ${
+              selectedAccountFilter === 'PEA France'
+                ? 'bg-teal-500/20 text-teal-300 font-semibold border border-teal-500/30'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            <span className="w-2 h-2 rounded-full bg-teal-400" aria-hidden="true" />
+            PEA France ({allDividendTransactions.filter((tx) => tx.compte === 'PEA France').length})
+          </button>
+          <button
+            type="button"
+            aria-pressed={selectedAccountFilter === 'CTO'}
             onClick={() => setSelectedAccountFilter('CTO')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
               selectedAccountFilter === 'CTO'
                 ? 'bg-sky-500/20 text-sky-400 font-semibold border border-sky-500/30'
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-sky-400" />
+            <span className="w-2 h-2 rounded-full bg-sky-400" aria-hidden="true" />
             CTO ({allDividendTransactions.filter((tx) => tx.compte === 'CTO').length})
           </button>
           <button
+            type="button"
+            aria-pressed={selectedAccountFilter === 'PEA PME'}
             onClick={() => setSelectedAccountFilter('PEA PME')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-400 ${
               selectedAccountFilter === 'PEA PME'
                 ? 'bg-purple-500/20 text-purple-400 font-semibold border border-purple-500/30'
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-purple-400" />
+            <span className="w-2 h-2 rounded-full bg-purple-400" aria-hidden="true" />
             PEA PME ({allDividendTransactions.filter((tx) => tx.compte === 'PEA PME').length})
           </button>
           <button
+            type="button"
+            aria-pressed={selectedAccountFilter === 'Revolut'}
             onClick={() => setSelectedAccountFilter('Revolut')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 ${
+            className={`min-h-[32px] px-3 py-1.5 text-xs font-medium rounded-xl transition-all cursor-pointer flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400 ${
               selectedAccountFilter === 'Revolut'
                 ? 'bg-rose-500/20 text-rose-400 font-semibold border border-rose-500/30'
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-rose-400" />
+            <span className="w-2 h-2 rounded-full bg-rose-400" aria-hidden="true" />
             Revolut ({allDividendTransactions.filter((tx) => tx.compte === 'Revolut').length})
           </button>
         </div>
@@ -1899,6 +2018,7 @@ export default function DividendsPEA() {
                     ) : (
                       <>
                         <Bar name="PEA" dataKey="PEA" stackId="a" fill="#10b981" radius={[0, 0, 0, 0]} />
+                        <Bar name="PEA France" dataKey="PEA France" stackId="a" fill="#14b8a6" radius={[0, 0, 0, 0]} />
                         <Bar name="Revolut" dataKey="Revolut" stackId="a" fill="#f43f5e" radius={[0, 0, 0, 0]} />
                         <Bar name="CTO" dataKey="CTO" stackId="a" fill="#0ea5e9" radius={[0, 0, 0, 0]} />
                         <Bar name="PEA PME" dataKey="PEA PME" stackId="a" fill="#a855f7" radius={[4, 4, 0, 0]} />
@@ -1914,6 +2034,10 @@ export default function DividendsPEA() {
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />
                     <span>PEA</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-teal-500 inline-block" />
+                    <span>PEA France</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" />
@@ -2217,12 +2341,15 @@ export default function DividendsPEA() {
                 </h3>
               </div>
               <p className="text-xs text-zinc-300 max-w-3xl leading-relaxed">
-                Ce prévisionnel agrège en temps réel l'ensemble de vos positions distributrices issues du <strong className="text-emerald-400">PEA</strong>, du <strong className="text-purple-400">CTO</strong>, du <strong className="text-sky-400">PEA PME</strong> et de <strong className="text-amber-400">Revolut</strong> (actions US dividend aristocrats converties en EUR).
+                Ce prévisionnel agrège en temps réel l'ensemble de vos positions distributrices issues du <strong className="text-emerald-400">PEA</strong>, du <strong className="text-teal-400">PEA France</strong>, du <strong className="text-purple-400">CTO</strong>, du <strong className="text-sky-400">PEA PME</strong> et de <strong className="text-amber-400">Revolut</strong> (actions US dividend aristocrats converties en EUR).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 PEA Actif
+              </span>
+              <span className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-teal-500/15 text-teal-300 border border-teal-500/30">
+                PEA France Inclus
               </span>
               <span className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-purple-500/15 text-purple-400 border border-purple-500/30">
                 CTO Inclus
@@ -2238,14 +2365,16 @@ export default function DividendsPEA() {
 
           {/* Account Filter Switcher for Forecast */}
           <div className="flex items-center justify-between flex-wrap gap-3 bg-zinc-900/60 p-3 rounded-xl border border-zinc-800">
-            <div className="flex items-center gap-1.5 overflow-x-auto">
+            <div role="group" aria-label="Filtrer le prévisionnel par compte" className="flex items-center gap-1.5 overflow-x-auto">
               <span className="text-xs font-semibold text-zinc-400 mr-2 flex items-center gap-1">
-                <Filter className="w-3.5 h-3.5" />
+                <Filter className="w-3.5 h-3.5" aria-hidden="true" />
                 Périmètre :
               </span>
               <button
+                type="button"
+                aria-pressed={forecastAccountFilter === 'all'}
                 onClick={() => setForecastAccountFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                className={`min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
                   forecastAccountFilter === 'all'
                     ? 'bg-emerald-500 text-black font-bold shadow-md shadow-emerald-500/20'
                     : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700/70'
@@ -2254,8 +2383,10 @@ export default function DividendsPEA() {
                 🌐 Tous les comptes ({formatEUR(consolidatedForecast.consolidatedTotal)})
               </button>
               <button
+                type="button"
+                aria-pressed={forecastAccountFilter === 'PEA'}
                 onClick={() => setForecastAccountFilter('PEA')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                className={`min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
                   forecastAccountFilter === 'PEA'
                     ? 'bg-emerald-500 text-black font-bold shadow-md shadow-emerald-500/20'
                     : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700/70'
@@ -2264,8 +2395,22 @@ export default function DividendsPEA() {
                 🟢 PEA ({formatEUR(consolidatedForecast.peaAnnual)})
               </button>
               <button
+                type="button"
+                aria-pressed={forecastAccountFilter === 'PEA France'}
+                onClick={() => setForecastAccountFilter('PEA France')}
+                className={`min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400 ${
+                  forecastAccountFilter === 'PEA France'
+                    ? 'bg-teal-500 text-black font-bold shadow-md shadow-teal-500/20'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700/70'
+                }`}
+              >
+                🩵 PEA France ({formatEUR(consolidatedForecast.peaFranceAnnual)})
+              </button>
+              <button
+                type="button"
+                aria-pressed={forecastAccountFilter === 'CTO'}
                 onClick={() => setForecastAccountFilter('CTO')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                className={`min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-400 ${
                   forecastAccountFilter === 'CTO'
                     ? 'bg-purple-500 text-white font-bold shadow-md shadow-purple-500/20'
                     : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700/70'
@@ -2274,8 +2419,10 @@ export default function DividendsPEA() {
                 🟣 CTO ({formatEUR(consolidatedForecast.ctoAnnual)})
               </button>
               <button
+                type="button"
+                aria-pressed={forecastAccountFilter === 'PEA PME'}
                 onClick={() => setForecastAccountFilter('PEA PME')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                className={`min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
                   forecastAccountFilter === 'PEA PME'
                     ? 'bg-sky-500 text-white font-bold shadow-md shadow-sky-500/20'
                     : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700/70'
@@ -2284,8 +2431,10 @@ export default function DividendsPEA() {
                 🔵 PEA PME ({formatEUR(consolidatedForecast.peaPmeAnnual)})
               </button>
               <button
+                type="button"
+                aria-pressed={forecastAccountFilter === 'Revolut'}
                 onClick={() => setForecastAccountFilter('Revolut')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                className={`min-h-[32px] px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
                   forecastAccountFilter === 'Revolut'
                     ? 'bg-amber-500 text-black font-bold shadow-md shadow-amber-500/20'
                     : 'bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700/70'
@@ -2362,7 +2511,7 @@ export default function DividendsPEA() {
                   {consolidatedForecast.filteredItems.length} titres
                 </div>
                 <div className="text-xs text-purple-300 font-medium mt-2">
-                  {forecastAccountFilter === 'all' ? 'Sur les 4 portefeuilles' : `Sur le compte ${forecastAccountFilter}`}
+                  {forecastAccountFilter === 'all' ? 'Sur les 5 portefeuilles' : `Sur le compte ${forecastAccountFilter}`}
                 </div>
               </CardContent>
             </Card>
@@ -2389,7 +2538,7 @@ export default function DividendsPEA() {
           </div>
 
           {/* Account Breakdown Summary Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             {consolidatedForecast.accountBreakdown.map((acc) => (
               <button
                 type="button"
@@ -2427,6 +2576,7 @@ export default function DividendsPEA() {
             monthlyData={consolidatedForecast.monthlyForecast}
             annualTotal={consolidatedForecast.consolidatedTotal}
             peaTotal={consolidatedForecast.peaAnnual}
+            peaFranceTotal={consolidatedForecast.peaFranceAnnual}
             ctoTotal={consolidatedForecast.ctoAnnual}
             peaPmeTotal={consolidatedForecast.peaPmeAnnual}
             revolutTotal={consolidatedForecast.revolutAnnual}
@@ -2448,12 +2598,15 @@ export default function DividendsPEA() {
                     Saisonnalité Mensuelle Prévisionnelle par Compte (12 Mois)
                   </CardTitle>
                   <CardDescription className="text-xs text-zinc-400">
-                    Encaissements prévus mois par mois ventilés entre PEA, CTO, PEA PME et Revolut
+                    Encaissements prévus mois par mois ventilés entre PEA, PEA France, CTO, PEA PME et Revolut
                   </CardDescription>
                 </div>
-                <div className="flex items-center gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
                   <span className="flex items-center gap-1.5 text-zinc-300">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#10b981]" /> PEA
+                  </span>
+                  <span className="flex items-center gap-1.5 text-zinc-300">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#14b8a6]" /> PEA France
                   </span>
                   <span className="flex items-center gap-1.5 text-zinc-300">
                     <span className="w-2.5 h-2.5 rounded-full bg-[#8b5cf6]" /> CTO
@@ -2489,6 +2642,7 @@ export default function DividendsPEA() {
                       formatter={(val: any, name: string) => [formatEUR(Number(val)), name]}
                     />
                     <Bar dataKey="PEA" stackId="divs" fill="#10b981" radius={[0, 0, 0, 0]} name="PEA" />
+                    <Bar dataKey="PEA France" stackId="divs" fill="#14b8a6" radius={[0, 0, 0, 0]} name="PEA France" />
                     <Bar dataKey="CTO" stackId="divs" fill="#8b5cf6" radius={[0, 0, 0, 0]} name="CTO" />
                     <Bar dataKey="PEA PME" stackId="divs" fill="#3b82f6" radius={[0, 0, 0, 0]} name="PEA PME" />
                     <Bar dataKey="Revolut" stackId="divs" fill="#f59e0b" radius={[4, 4, 0, 0]} name="Revolut" />
@@ -2557,6 +2711,8 @@ export default function DividendsPEA() {
                               className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                                 item.compte === 'PEA'
                                   ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                  : item.compte === 'PEA France'
+                                  ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
                                   : item.compte === 'CTO'
                                   ? 'bg-purple-500/15 text-purple-400 border border-purple-500/30'
                                   : item.compte === 'PEA PME'
@@ -2746,7 +2902,7 @@ export default function DividendsPEA() {
                     <CheckCircle className="w-3.5 h-3.5" />
                     Socle Réel Portefeuille
                   </div>
-                  Calculé sur l'exercice {consolidatedForecast.currentYear} ({formatEUR(consolidatedForecast.activeAmount)}) regroupant les dividendes de vos comptes PEA, CTO, PEA PME et Revolut.
+                  Calculé sur l'exercice {consolidatedForecast.currentYear} ({formatEUR(consolidatedForecast.activeAmount)}) regroupant les dividendes de vos comptes PEA, PEA France, CTO, PEA PME et Revolut.
                 </div>
               </CardContent>
             </Card>
@@ -2867,6 +3023,8 @@ export default function DividendsPEA() {
                             <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                               s.compte === 'PEA'
                                 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                : s.compte === 'PEA France'
+                                ? 'bg-teal-500/10 text-teal-300 border-teal-500/20'
                                 : s.compte === 'CTO'
                                 ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
                                 : s.compte === 'Revolut'
@@ -2977,7 +3135,7 @@ export default function DividendsPEA() {
                   Journal Détaillé des {filteredTransactions.length} Versements de Dividendes
                 </CardTitle>
                 <CardDescription className="text-xs text-zinc-400">
-                  Lignes unitaires extraites de vos comptes d'actions (PEA, CTO, PEA PME, Revolut Actions) avec tri chronologique précis
+                  Lignes unitaires extraites de vos comptes d'actions (PEA, PEA France, CTO, PEA PME, Revolut Actions) avec tri chronologique précis
                 </CardDescription>
               </div>
 
@@ -2997,12 +3155,14 @@ export default function DividendsPEA() {
 
                 {/* Filter Account */}
                 <select
+                  aria-label="Filtrer le journal par compte"
                   value={selectedAccountFilter}
                   onChange={(e) => setSelectedAccountFilter(e.target.value as any)}
                   className="py-1.5 px-2 text-xs rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-300 focus:outline-none focus:border-emerald-500 cursor-pointer"
                 >
                   <option value="all">Tous les comptes ({allDividendTransactions.length})</option>
                   <option value="PEA">Compte PEA</option>
+                  <option value="PEA France">Compte PEA France</option>
                   <option value="CTO">Compte CTO</option>
                   <option value="PEA PME">Compte PEA PME</option>
                   <option value="Revolut">Compte Revolut Actions</option>
@@ -3195,6 +3355,8 @@ export default function DividendsPEA() {
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                           tx.compte === 'PEA'
                             ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            : tx.compte === 'PEA France'
+                            ? 'bg-teal-500/10 text-teal-300 border-teal-500/20'
                             : tx.compte === 'CTO'
                             ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
                             : tx.compte === 'Revolut'

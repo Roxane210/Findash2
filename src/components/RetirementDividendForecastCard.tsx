@@ -29,6 +29,7 @@ export interface MonthlyDividendData {
   monthName: string;
   monthShort: string;
   PEA: number;
+  'PEA France'?: number;
   CTO: number;
   'PEA PME': number;
   Revolut: number;
@@ -39,6 +40,7 @@ interface RetirementDividendForecastCardProps {
   monthlyData: MonthlyDividendData[];
   annualTotal: number;
   peaTotal: number;
+  peaFranceTotal?: number;
   ctoTotal: number;
   peaPmeTotal: number;
   revolutTotal: number;
@@ -89,6 +91,7 @@ export default function RetirementDividendForecastCard({
   monthlyData,
   annualTotal,
   peaTotal,
+  peaFranceTotal = 0,
   ctoTotal,
   peaPmeTotal,
   revolutTotal,
@@ -135,10 +138,10 @@ export default function RetirementDividendForecastCard({
   const activeCfAnnual = hasCrowdfunding && includeCrowdfunding ? crowdfundingAnnualInterestEur : 0;
 
   // Estimation nette de fiscalité des flux passifs annuels :
-  // PEA > 5 ans : PS 17,2 % sur retraits ; CTO / Revolut / Crowdfunding : PFU 30 % ; PEA-PME (< 5 ans) : PFU 30 %
+  // PEA > 5 ans : PS 17,2 % sur retraits ; CTO / Revolut / Crowdfunding : PFU 30 % ; PEA France & PEA-PME (< 5 ans) : PFU 30 %
   const netEstimatedAnnualDividends =
     peaTotal * (1 - 0.172) +
-    (ctoTotal + revolutTotal + peaPmeTotal) * (1 - 0.3) +
+    (peaFranceTotal + ctoTotal + revolutTotal + peaPmeTotal) * (1 - 0.3) +
     activeCfAnnual * (1 - 0.3);
 
   const grossCombinedAnnual = annualTotal + activeCfAnnual;
@@ -159,8 +162,11 @@ export default function RetirementDividendForecastCard({
 
   // Projected dividend income at pensionYearTarget (equity dividends grow at annualDividendGrowthRate, crowdfunding remains flat coupon)
   const yearsUntilTarget = Math.max(0, pensionYearTarget - currentYear);
+  const peaFranceTargetTaxRate = pensionYearTarget >= 2031 ? 0.172 : 0.3;
   const projectedEquityBase = taxMode === 'net'
-    ? peaTotal * (1 - 0.172) + (ctoTotal + revolutTotal + peaPmeTotal) * (1 - 0.172) // PEA-PME > 5 ans en 2028
+    ? peaTotal * (1 - 0.172) +
+      peaFranceTotal * (1 - peaFranceTargetTaxRate) +
+      (ctoTotal + revolutTotal + peaPmeTotal) * (1 - 0.172) // PEA-PME > 5 ans en 2028
     : annualTotal;
 
   const projectedRetirementDividendAnnual = useMemo(() => {
@@ -416,6 +422,9 @@ export default function RetirementDividendForecastCard({
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#10b981]" /> PEA
               </span>
               <span className="flex items-center gap-1.5 text-zinc-300">
+                <span className="w-2.5 h-2.5 rounded-sm bg-[#14b8a6]" /> PEA France
+              </span>
+              <span className="flex items-center gap-1.5 text-zinc-300">
                 <span className="w-2.5 h-2.5 rounded-sm bg-[#8b5cf6]" /> CTO
               </span>
               <span className="flex items-center gap-1.5 text-zinc-300">
@@ -496,6 +505,12 @@ export default function RetirementDividendForecastCard({
                             </div>
                             <div className="flex justify-between items-center">
                               <span className="flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-teal-400" /> PEA France :
+                              </span>
+                              <span className="text-white">{formatEUR(data['PEA France'] ?? 0)}</span>
+                            </div>
+                            <div className="flex justify-between items-center">
+                              <span className="flex items-center gap-1.5">
                                 <span className="w-2 h-2 rounded-full bg-purple-400" /> CTO :
                               </span>
                               <span className="text-white">{formatEUR(data.CTO)}</span>
@@ -535,6 +550,7 @@ export default function RetirementDividendForecastCard({
                 />
 
                 <Bar yAxisId="left" dataKey="PEA" stackId="divs" fill="#10b981" radius={[0, 0, 0, 0]} name="PEA" />
+                <Bar yAxisId="left" dataKey="PEA France" stackId="divs" fill="#14b8a6" radius={[0, 0, 0, 0]} name="PEA France" />
                 <Bar yAxisId="left" dataKey="CTO" stackId="divs" fill="#8b5cf6" radius={[0, 0, 0, 0]} name="CTO" />
                 <Bar yAxisId="left" dataKey="PEA PME" stackId="divs" fill="#3b82f6" radius={[0, 0, 0, 0]} name="PEA PME" />
                 <Bar
@@ -610,7 +626,7 @@ export default function RetirementDividendForecastCard({
                   Total attendu : <span className="text-emerald-400">{formatEUR(activeMonthData.totalWithCf)}</span>
                 </div>
                 <div className="text-zinc-400 text-[11px] mt-0.5">
-                  PEA : {formatEUR(activeMonthData.PEA)} • CTO : {formatEUR(activeMonthData.CTO)} • PEA PME :{' '}
+                  PEA : {formatEUR(activeMonthData.PEA)} • PEA France : {formatEUR(activeMonthData['PEA France'] ?? 0)} • CTO : {formatEUR(activeMonthData.CTO)} • PEA PME :{' '}
                   {formatEUR(activeMonthData['PEA PME'])} • Revolut : {formatEUR(activeMonthData.Revolut)}
                   {includeCrowdfunding && hasCrowdfunding ? ` • Crowdfunding : ${formatEUR(activeMonthData.Crowdfunding)}` : ''}
                 </div>
@@ -636,7 +652,7 @@ export default function RetirementDividendForecastCard({
               </button>
             )}
             <div className="text-[11px] text-zinc-500 font-mono">
-              Année {currentYear} • {includeCrowdfunding && hasCrowdfunding ? '5 sources consolidées' : '4 comptes consolidés'}
+              Année {currentYear} • {includeCrowdfunding && hasCrowdfunding ? '6 sources consolidées' : '5 comptes consolidés'}
             </div>
           </div>
         </div>
