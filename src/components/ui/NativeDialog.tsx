@@ -5,6 +5,7 @@ export interface NativeDialogProps {
   onClose: () => void;
   variant?: 'modal' | 'drawer' | 'top';
   lightDismiss?: boolean;
+  preventCancel?: boolean;
   ariaLabel?: string;
   ariaLabelledBy?: string;
   className?: string;
@@ -23,6 +24,7 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
   onClose,
   variant = 'modal',
   lightDismiss = true,
+  preventCancel = false,
   ariaLabel,
   ariaLabelledBy,
   className = '',
@@ -42,14 +44,7 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
     const dialog = dialogRef.current;
     if (!dialog) return;
 
-    if (isOpen && rendered) {
-      if (!dialog.open && typeof dialog.showModal === 'function') {
-        dialog.showModal();
-      }
-    } else if (!isOpen && dialog.open) {
-      dialog.close();
-      dialog.returnValue = '';
-
+    const scheduleUnmount = () => {
       const animations = typeof dialog.getAnimations === 'function' ? dialog.getAnimations() : [];
       if (animations.length === 0) {
         setRendered(false);
@@ -60,6 +55,19 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
           }
         });
       }
+    };
+
+    if (isOpen && rendered) {
+      if (!dialog.open && typeof dialog.showModal === 'function') {
+        dialog.showModal();
+      }
+    } else if (!isOpen && dialog.open) {
+      dialog.close();
+      dialog.returnValue = '';
+      scheduleUnmount();
+    } else if (!isOpen && !dialog.open && rendered) {
+      dialog.returnValue = '';
+      scheduleUnmount();
     }
   }, [isOpen, rendered]);
 
@@ -69,12 +77,14 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
 
     const handleCancel = (e: Event) => {
       e.preventDefault();
-      onClose();
+      if (!preventCancel) {
+        onClose();
+      }
     };
 
     const handleClose = () => {
       dialog.returnValue = '';
-      if (isOpen) {
+      if (isOpen && !preventCancel) {
         onClose();
       }
     };
@@ -84,7 +94,7 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
 
     // Fallback léger pour navigateurs sans support natif de `closedby="any"` (ex: Safari)
     let cleanupLightDismiss: (() => void) | undefined;
-    if (lightDismiss && !('closedBy' in HTMLDialogElement.prototype)) {
+    if (lightDismiss && !preventCancel && !('closedBy' in HTMLDialogElement.prototype)) {
       const isOutside = (e: PointerEvent) => {
         const rect = dialog.getBoundingClientRect();
         return (
@@ -119,7 +129,7 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
       dialog.removeEventListener('close', handleClose);
       if (cleanupLightDismiss) cleanupLightDismiss();
     };
-  }, [rendered, isOpen, lightDismiss, onClose]);
+  }, [rendered, isOpen, lightDismiss, preventCancel, onClose]);
 
   if (!rendered && !isOpen) return null;
 
@@ -135,7 +145,7 @@ export const NativeDialog: React.FC<NativeDialogProps> = ({
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
       className={`${baseClass} ${className}`.trim()}
-      {...({ closedby: lightDismiss ? 'any' : 'closerequest' } as Record<string, unknown>)}
+      {...({ closedby: preventCancel ? 'none' : lightDismiss ? 'any' : 'closerequest' } as Record<string, unknown>)}
     >
       {children}
     </dialog>

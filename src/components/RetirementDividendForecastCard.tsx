@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useId } from 'react';
 import {
   ComposedChart,
   Bar,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+import { useUiPreferences } from '../context/UiPreferencesContext';
 
 export const RETIREMENT_TARGET_STORAGE_KEY = 'findash_retirement_target_v1';
 
@@ -98,8 +99,23 @@ export default function RetirementDividendForecastCard({
   crowdfundingAnnualInterestEur = 0,
   currentYear = new Date().getFullYear(),
 }: RetirementDividendForecastCardProps) {
-  const { taxMode } = usePrivacy();
+  const { isPrivate, taxMode } = usePrivacy();
+  const { resolvedTheme } = useUiPreferences();
+  const idPrefix = useId();
   const initialCfg = useMemo(() => loadPersistedRetirementConfig(currentYear), [currentYear]);
+
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
+
+  const gridStroke = resolvedTheme === 'light' ? '#e2e8f0' : '#27272a';
+  const axisStroke = resolvedTheme === 'light' ? '#64748b' : '#71717a';
+  const axisTickFill = resolvedTheme === 'light' ? '#475569' : '#a1a1aa';
+  const refTargetFill = resolvedTheme === 'light' ? '#b45309' : '#fbbf24';
+  const refAvgFill = resolvedTheme === 'light' ? '#047857' : '#34d399';
 
   const [monthlyRetirementTarget, setMonthlyRetirementTarget] = useState<number>(
     initialCfg.monthlyRetirementTarget
@@ -122,6 +138,11 @@ export default function RetirementDividendForecastCard({
           pensionYearTarget,
           annualDividendGrowthRate,
           includeCrowdfunding,
+        })
+      );
+      window.dispatchEvent(
+        new CustomEvent('findash:retirement-target-updated', {
+          detail: monthlyRetirementTarget,
         })
       );
     } catch {
@@ -209,9 +230,9 @@ export default function RetirementDividendForecastCard({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4" aria-hidden="true" />
               </span>
-              <CardTitle className="text-base font-bold text-white flex items-center gap-2">
+              <CardTitle as="h2" className="text-base font-bold text-white flex items-center gap-2">
                 Revenus de Rente Attendus & Planification Retraite ({currentYear})
               </CardTitle>
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
@@ -228,14 +249,15 @@ export default function RetirementDividendForecastCard({
             {hasCrowdfunding && (
               <button
                 type="button"
+                aria-pressed={includeCrowdfunding}
                 onClick={() => setIncludeCrowdfunding((v) => !v)}
-                className={`px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                   includeCrowdfunding
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                     : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:text-white'
                 }`}
               >
-                <Coins className="w-3.5 h-3.5 text-amber-400" />
+                <Coins className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
                 <span>
                   Inclure intérêts Crowdfunding (+{formatEUR(crowdfundingAnnualInterestEur, { compact: true })}/an)
                 </span>
@@ -261,16 +283,20 @@ export default function RetirementDividendForecastCard({
         {/* Interactive Retirement Planning Controls (Persisted) */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-xl bg-zinc-950/60 border border-zinc-800/80">
           <div className="space-y-1.5">
-            <div className="flex justify-between text-xs">
-              <span className="text-zinc-300 font-medium flex items-center gap-1.5">
-                <Target className="w-3.5 h-3.5 text-amber-400" />
-                Cible Rente Mensuelle Retraite
-              </span>
-              <span className="text-amber-400 font-bold font-mono">
+            <div className="flex justify-between gap-2 text-xs">
+              <label
+                htmlFor={`${idPrefix}-target`}
+                className="text-zinc-300 font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Target className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>Cible Rente Mensuelle Retraite</span>
+              </label>
+              <span className="text-amber-400 font-bold font-mono shrink-0">
                 {formatEUR(monthlyRetirementTarget)} / mois
               </span>
             </div>
             <input
+              id={`${idPrefix}-target`}
               type="range"
               min="300"
               max="3000"
@@ -279,7 +305,7 @@ export default function RetirementDividendForecastCard({
               onChange={(e) => setMonthlyRetirementTarget(parseInt(e.target.value, 10))}
               className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-amber-500"
             />
-            <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+            <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
               <span>300 € (appoint)</span>
               <span>1 000 € (cible)</span>
               <span>3 000 € (autonomie)</span>
@@ -287,16 +313,20 @@ export default function RetirementDividendForecastCard({
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex justify-between text-xs">
-              <span className="text-zinc-300 font-medium flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-                Horizon Départ Retraite / Rente
-              </span>
-              <span className="text-emerald-400 font-bold font-mono">
+            <div className="flex justify-between gap-2 text-xs">
+              <label
+                htmlFor={`${idPrefix}-year`}
+                className="text-zinc-300 font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>Horizon Départ Retraite / Rente</span>
+              </label>
+              <span className="text-emerald-400 font-bold font-mono shrink-0">
                 {pensionYearTarget} ({yearsUntilTarget > 0 ? `dans ${yearsUntilTarget} ans` : 'actuel'})
               </span>
             </div>
             <input
+              id={`${idPrefix}-year`}
               type="range"
               min={currentYear}
               max={currentYear + 15}
@@ -305,7 +335,7 @@ export default function RetirementDividendForecastCard({
               onChange={(e) => setPensionYearTarget(parseInt(e.target.value, 10))}
               className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
             />
-            <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+            <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
               <span>{currentYear}</span>
               <span>2028 (Maturité Carac)</span>
               <span>{currentYear + 15}</span>
@@ -313,16 +343,20 @@ export default function RetirementDividendForecastCard({
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex justify-between text-xs">
-              <span className="text-zinc-300 font-medium flex items-center gap-1.5">
-                <TrendingUp className="w-3.5 h-3.5 text-sky-400" />
-                Croissance Annuelle des Dividendes
-              </span>
-              <span className="text-sky-400 font-bold font-mono">
+            <div className="flex justify-between gap-2 text-xs">
+              <label
+                htmlFor={`${idPrefix}-growth`}
+                className="text-zinc-300 font-medium flex items-center gap-1.5 cursor-pointer"
+              >
+                <TrendingUp className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                <span>Croissance Annuelle des Dividendes</span>
+              </label>
+              <span className="text-sky-400 font-bold font-mono shrink-0">
                 +{annualDividendGrowthRate.toFixed(1)} % / an
               </span>
             </div>
             <input
+              id={`${idPrefix}-growth`}
               type="range"
               min="0.0"
               max="10.0"
@@ -331,7 +365,7 @@ export default function RetirementDividendForecastCard({
               onChange={(e) => setAnnualDividendGrowthRate(parseFloat(e.target.value))}
               className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-sky-500"
             />
-            <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+            <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
               <span>0% (stable)</span>
               <span>4.5% (aristocrats)</span>
               <span>8% (réinvesti)</span>
@@ -385,7 +419,7 @@ export default function RetirementDividendForecastCard({
           <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
             <div className="text-[11px] font-medium text-zinc-400 flex items-center justify-between">
               <span>Mois Pic de Versement</span>
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
             </div>
             <div className="text-xl font-bold text-amber-400 mt-1">
               {peakMonth?.monthName || 'Mai'}
@@ -398,7 +432,7 @@ export default function RetirementDividendForecastCard({
           <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800">
             <div className="text-[11px] font-medium text-zinc-400 flex items-center justify-between">
               <span>Flux Brut vs Net Fiscal</span>
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
+              <ShieldCheck className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
             </div>
             <div className="text-sm font-bold text-white mt-1 flex items-center gap-1.5 font-mono">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
@@ -414,7 +448,7 @@ export default function RetirementDividendForecastCard({
         <div className="space-y-2">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
             <div className="font-semibold text-zinc-200 flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-emerald-400" />
+              <Calendar className="w-4 h-4 text-emerald-400" aria-hidden="true" />
               <span>Calendrier Mensuel Prévisionnel ({currentYear})</span>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-[11px]">
@@ -458,25 +492,25 @@ export default function RetirementDividendForecastCard({
                   }
                 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
                 <XAxis
                   dataKey="monthShort"
-                  stroke="#71717a"
-                  tick={{ fill: '#a1a1aa', fontSize: 11 }}
+                  stroke={axisStroke}
+                  tick={{ fill: axisTickFill, fontSize: 11 }}
                   dy={4}
                 />
                 <YAxis
                   yAxisId="left"
-                  stroke="#71717a"
-                  tick={{ fill: '#a1a1aa', fontSize: 11 }}
-                  tickFormatter={(v) => `${(v / 1000).toFixed(1)}k€`}
+                  stroke={axisStroke}
+                  tick={{ fill: axisTickFill, fontSize: 11 }}
+                  tickFormatter={(v) => (isPrivate ? '•••' : `${(v / 1000).toFixed(1)}k€`)}
                 />
                 <YAxis
                   yAxisId="right"
                   orientation="right"
-                  stroke="#71717a"
-                  tick={{ fill: '#71717a', fontSize: 10 }}
-                  tickFormatter={(v) => `${(v / 1000).toFixed(0)}k€`}
+                  stroke={axisStroke}
+                  tick={{ fill: axisTickFill, fontSize: 10 }}
+                  tickFormatter={(v) => (isPrivate ? '•••' : `${(v / 1000).toFixed(0)}k€`)}
                 />
                 <Tooltip
                   content={({ active, payload }) => {
@@ -549,10 +583,10 @@ export default function RetirementDividendForecastCard({
                   }}
                 />
 
-                <Bar yAxisId="left" dataKey="PEA" stackId="divs" fill="#10b981" radius={[0, 0, 0, 0]} name="PEA" />
-                <Bar yAxisId="left" dataKey="PEA France" stackId="divs" fill="#14b8a6" radius={[0, 0, 0, 0]} name="PEA France" />
-                <Bar yAxisId="left" dataKey="CTO" stackId="divs" fill="#8b5cf6" radius={[0, 0, 0, 0]} name="CTO" />
-                <Bar yAxisId="left" dataKey="PEA PME" stackId="divs" fill="#3b82f6" radius={[0, 0, 0, 0]} name="PEA PME" />
+                <Bar yAxisId="left" dataKey="PEA" stackId="divs" fill="#10b981" radius={[0, 0, 0, 0]} name="PEA" isAnimationActive={!prefersReducedMotion} />
+                <Bar yAxisId="left" dataKey="PEA France" stackId="divs" fill="#14b8a6" radius={[0, 0, 0, 0]} name="PEA France" isAnimationActive={!prefersReducedMotion} />
+                <Bar yAxisId="left" dataKey="CTO" stackId="divs" fill="#8b5cf6" radius={[0, 0, 0, 0]} name="CTO" isAnimationActive={!prefersReducedMotion} />
+                <Bar yAxisId="left" dataKey="PEA PME" stackId="divs" fill="#3b82f6" radius={[0, 0, 0, 0]} name="PEA PME" isAnimationActive={!prefersReducedMotion} />
                 <Bar
                   yAxisId="left"
                   dataKey="Revolut"
@@ -560,6 +594,7 @@ export default function RetirementDividendForecastCard({
                   fill="#f59e0b"
                   radius={includeCrowdfunding && hasCrowdfunding ? [0, 0, 0, 0] : [3, 3, 0, 0]}
                   name="Revolut"
+                  isAnimationActive={!prefersReducedMotion}
                 />
                 {includeCrowdfunding && hasCrowdfunding && (
                   <Bar
@@ -569,6 +604,7 @@ export default function RetirementDividendForecastCard({
                     fill="#ec4899"
                     radius={[3, 3, 0, 0]}
                     name="Crowdfunding"
+                    isAnimationActive={!prefersReducedMotion}
                   />
                 )}
 
@@ -580,6 +616,7 @@ export default function RetirementDividendForecastCard({
                   strokeWidth={2}
                   dot={{ r: 2.5, fill: '#38bdf8' }}
                   name="Cumul annuel (€)"
+                  isAnimationActive={!prefersReducedMotion}
                 />
 
                 <ReferenceLine
@@ -590,7 +627,7 @@ export default function RetirementDividendForecastCard({
                   strokeWidth={1.5}
                   label={{
                     value: `Cible Retraite (${formatEUR(monthlyRetirementTarget, { compact: true })})`,
-                    fill: '#fbbf24',
+                    fill: refTargetFill,
                     fontSize: 10,
                     position: 'insideTopLeft',
                   }}
@@ -604,7 +641,7 @@ export default function RetirementDividendForecastCard({
                   strokeWidth={1}
                   label={{
                     value: `Moy. (${formatEUR(monthlyAverage, { compact: true })})`,
-                    fill: '#34d399',
+                    fill: refAvgFill,
                     fontSize: 10,
                     position: 'insideBottomRight',
                   }}
@@ -634,7 +671,7 @@ export default function RetirementDividendForecastCard({
             </div>
           ) : (
             <div className="flex items-center gap-2 text-zinc-400">
-              <Info className="w-4 h-4 text-emerald-400 shrink-0" />
+              <Info className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
               <span>
                 Cliquez sur n'importe quel mois du graphique ci-dessus pour inspecter le détail des versements (réglages sauvegardés automatiquement).
               </span>
@@ -651,7 +688,7 @@ export default function RetirementDividendForecastCard({
                 Réinitialiser la sélection
               </button>
             )}
-            <div className="text-[11px] text-zinc-500 font-mono">
+            <div className="text-[11px] text-zinc-400 font-mono">
               Année {currentYear} • {includeCrowdfunding && hasCrowdfunding ? '6 sources consolidées' : '5 comptes consolidés'}
             </div>
           </div>

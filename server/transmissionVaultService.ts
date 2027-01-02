@@ -57,10 +57,11 @@ En cas d’imprévu, les trois premiers réflexes
 2. Rassembler les documents d’état civil et transmettre les références des contrats listés dans ce livret aux établissements concernés.
 3. Si une question porte sur la clause bénéficiaire d’une assurance vie, demander à l’assureur la confirmation écrite des sommes et de la clause active avant toute décision.
 
-Repères fiscaux sur l’assurance vie (situation indicative vérifiée le [JJ/MM/AAAA], sous réserve de votre régime matrimonial, des clauses bénéficiaires effectivement signées et des textes en vigueur au jour du décès)
+Repères fiscaux sur l’assurance vie & l’épargne financière (repères indicatifs vérifiés en janvier 2027 — contrôle semestriel janvier / juillet, sous réserve de votre régime matrimonial, des clauses bénéficiaires effectivement signées et des textes en vigueur au jour du décès)
 - Pour le conjoint marié désigné bénéficiaire : en principe, exonération totale de droits de succession et du prélèvement spécifique d’assurance vie (article 796-0 bis du CGI). Les abattements ci-dessous concernent principalement les autres bénéficiaires (par exemple les enfants ou les bénéficiaires en second rang).
 - Versements avant 70 ans (article 990 I du CGI) : abattement de 152 500 € par bénéficiaire (tous contrats confondus sur la tête de l’assuré), puis prélèvement forfaitaire de 20 % jusqu’à 700 000 € de part taxable et 31,25 % au-delà.
 - Versements après 70 ans (article 757 B du CGI) : abattement global de 30 500 € partagé entre tous les bénéficiaires non exonérés (tous contrats confondus sur la même tête). Au-delà, les primes versées entrent généralement dans l’assiette des droits de succession selon le lien de parenté, tandis que les intérêts et plus-values générés restent exonérés (à distinguer du PER, dont la fiscalité après 70 ans inclut généralement les gains).
+- Prélèvements sociaux & PFU (repère janvier 2027, hors succession) : l’assurance vie conserve des prélèvements sociaux à 17,2 %. Pour les autres enveloppes de capital (CTO, intérêts Crowdfunding et retraits PEA, suite à la hausse de la CSG intervenue au 1er janvier 2026), les prélèvements sociaux généraux s’élèvent à 18,6 %, soit un PFU global de 31,4 % (12,8 % d’IR + 18,6 % de prélèvements sociaux) hors PEA de plus de 5 ans (18,6 % de prélèvements sociaux uniquement au retrait).
 
 Sources officielles à contrôler régulièrement : service-public.fr, impots.gouv.fr, legifrance.gouv.fr. Ces repères restent indicatifs et sont à confirmer auprès d’un notaire.`;
 

@@ -1,6 +1,6 @@
-# Guide d'utilisation FinDash v4.9.2
+# Guide d'utilisation FinDash v4.10.0
 
-Ce guide décrit les parcours quotidiens dans **FinDash v4.9.2** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, consolidation des dividendes incluant le **PEA France**, pilotage manuel du Crowdfunding, visuels « Banque Privée » (`/analysis` & Heatmap `/history`), coffre local Transmission & Livret PDF chiffrés, connecteur MCP privé lecture seule, modèle IA **Gemini 4 Helium (`gemini-helium`)** avec niveau de réflexion configurable (`medium` par défaut), sauvegardes quotidiennes NAS autonomes et réplication vers **`FinDash_Master`**.
+Ce guide décrit les parcours quotidiens dans **FinDash v4.10.0** depuis le passage en architecture **Source de Vérité Locale** (`data/findash-ledger.json`), avec valorisation en direct des portefeuilles boursiers/crypto (y compris par code ISIN), comptes hors-bourse natifs USD, consolidation des dividendes incluant le **PEA France**, refonte UI/UX de style « Banque Privée » (thèmes clair/sombre, Mode Discret renforcé, Vue d'ensemble `/`, Analyse `/analysis`, Historique `/history`, Dividendes `/dividendes`), coffre local Transmission & Livret PDF chiffrés (repères fiscaux à jour de janvier 2027), connecteur MCP privé lecture seule, bulletin mensuel anonymisé Second Cerveau, modèle IA **Gemini 4 Helium (`gemini-helium`)**, sauvegardes quotidiennes NAS autonomes et réplication vers **`FinDash_Master`**.
 
 ---
 
@@ -111,10 +111,16 @@ FinDash permet de préparer un **Livret PDF « Conjoint & Transmission »** stru
   - Le bouton **Générer le Livret PDF** produit le PDF à la volée en mémoire vive sans jamais écrire de PDF sur le disque du NAS.
   - La case **« Masquer les numéros de compte »** (`•••• 4821`) est **cochée par défaut** dans la modale d'export ; un bandeau d'alerte s'affiche si le Mode Discret est actif pour rappeler que le fichier téléchargé contient des montants réels.
 - **Routine semestrielle (janvier & juillet)** :
-  - Vérifiez tous les 6 mois (en **janvier** et **juillet**) le bloc *Repères fiscaux* dans `/sheets` → Transmission (seuils IFI, abattements successoraux PEA / Assurance Vie / PER) en vous appuyant sur les liens officiels `service-public.fr` / `impots.gouv.fr` et cliquez sur **« Marquer vérifié aujourd'hui »** (un badge d'alerte signale tout repère non vérifié depuis plus de 6 mois).
+  - Vérifiez tous les 6 mois (en **janvier** et **juillet**, repères vérifiés en **janvier 2027**) le bloc *Repères fiscaux* dans `/sheets` → Transmission (abattements assurance vie 990 I / 757 B, exonération conjoint 796-0 bis, distinction PS Assurance-Vie 17,2 % vs PS/PFU capital 18,6 % / 31,4 %) en vous appuyant sur les liens officiels `service-public.fr` / `impots.gouv.fr` et cliquez sur **« Marquer vérifié aujourd'hui »** (un badge d'alerte signale tout repère non vérifié depuis plus de 6 mois).
 
 ---
 
 ## 8. Connecteur MCP privé lecture seule (Antigravity & Gemini CLI)
 
 Si vous souhaitez interroger votre patrimoine depuis **Antigravity** ou **Gemini CLI** via le protocole **MCP (Model Context Protocol)** sans jamais autoriser d'écriture ni exposer votre coffre Transmission, consultez le guide dédié [`docs/MCP_SETUP.md`](./MCP_SETUP.md) (configuration du jeton `MCP_API_TOKEN`, filtrage réseau `MCP_ALLOWED_CIDRS`, connexion obligatoire via **HTTPS** ou **VPN Tailscale**, et choix `anonymize=true` / `false`).
+
+---
+
+## 9. Bulletin Patrimonial Mensuel Anonymisé (Second Cerveau)
+
+Le **5 de chaque mois à 08 h 15 (`Europe/Paris`)**, un script dédié ([`docs/BULLETIN_SECOND_CERVEAU.md`](./BULLETIN_SECOND_CERVEAU.md)) peut déposer automatiquement une note de synthèse structurelle (`AGY_Bulletin_Patrimonial_YYYY-MM.md`) dans `00_INBOX_CERVEAU/` via `findash-prive` (`anonymize=true` strict, **zéro montant absolu**, `PEA Enfants` isolé).

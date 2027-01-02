@@ -6,6 +6,51 @@ Le format s'inspire des recommandations de [Keep a Changelog](https://keepachang
 
 ---
 
+## [4.10.0] - 2027-01-02
+
+### 🔒 Lot 1 — Sécurité & Audit des dépendances (`osv-scanner` + `npm audit`)
+
+- **Résolution complète des vulnérabilités tierces (`package.json`, `package-lock.json`)** :
+  - Mise à niveau de `express` (`^4.22.3`) et application des correctifs ciblés sur l'arbre de dépendances (`qs`, `websocket-driver`, `body-parser`, `path-to-regexp`, `papaparse`, `@grpc/grpc-js` / `firebase`, `es-toolkit`) sans casser `@modelcontextprotocol/sdk` (`1.32.3`) ni `@google/genai`.
+  - Validation croisée **`npm audit --omit=dev` = 0**, **`npm audit` = 0** et **`google/osv-scanner` (`2.8.1`) = 0 vulnérabilité** (526 paquets analysés).
+
+### 🧩 Lot 2 — Refactoring modulaire des 6 plus gros fichiers (comportement inchangé)
+
+- **`server/geminiService.ts` (2 979 → 849 l.)** : extraction vers `server/gemini/geminiRuntime.ts`, `portfolioCompactor.ts`, `investmentAdvisorDeterministic.ts` et `investmentAdvisorService.ts`.
+- **`server/agentPortfolioService.ts` (2 587 → 444 l.)** : extraction vers `server/agent/agentTypesAndParsers.ts`, `agentSnapshotBuilder.ts`, `localLedgerSnapshotBuilder.ts` et `mcpReadModelBuilder.ts`.
+- **`src/services/analyticsMetrics.ts` (1 867 → 48 l.)** : extraction vers `src/services/analytics/analyticsTypes.ts`, `sankeyMetrics.ts`, `waterfallHeatmapMetrics.ts` et `analyticsMocks.ts`.
+- **`server/portfolioEngine.ts` (1 429 → 65 l.)** : extraction vers `server/portfolio/portfolioTypes.ts`, `valuationCalculators.ts` et `ledgerRulesAndMutations.ts`.
+- **`src/components/Layout.tsx` (1 325 → 460 l.)** : extraction vers `src/components/layout/layoutHelpers.ts`, `LayoutSidebar.tsx` et `LayoutMobileBottomNav.tsx`.
+- **`src/components/GeminiConfigModal.tsx` (1 172 → 571 l.)** : extraction vers `src/components/gemini/geminiConfigShared.ts`, `GeminiProfileList.tsx` et `GeminiProfileEditor.tsx`.
+
+### 🎨 Lot 3 — Charte `DESIGN.md` & Refonte UI/UX (`Monarch × FinDash`, WCAG 2.2 AA)
+
+- **Charte visuelle & Thème (`DESIGN.md`, `src/index.css`, `NativeDialog.tsx`, `card.tsx`, `MarketTicker.tsx`, `OverviewActionCenter.tsx`)** :
+  - Rédaction de [`DESIGN.md`](./DESIGN.md) à la racine (palette, typographie `tabular-nums`, Mode Discret, règles WCAG 2.2 AA) après maquettes Stitch validées.
+  - Correctifs globaux thème clair/sombre (`light-dark()`), contraste `text-zinc-400` minimum, fermeture native `<dialog>` (`preventCancel` / `closedby`), séparation des boutons imbriqués dans `<summary>`.
+- **Vue d'ensemble (`Overview.tsx`, `OverviewAllocationDonut.tsx`, `OverviewHistoryChart.tsx`, `BilanVivantTable.tsx`, `WealthGrowthProjectionModal.tsx`)** :
+  - En-tête allégé, graphique historique intégré dans la Carte Héros, grille asymétrique **2/3 + 1/3** (groupes de comptes repliables à gauche + panneau `Synthèse & Répartition` Disponible/Bloqué à droite, `PEA Enfants` strictement isolé dessous), export CSV protégé anti-formules.
+  - Correction des fuites **Mode Discret** dans `OverviewAllocationDonut` et `WealthGrowthProjectionModal`, et correction du bug d'historique ignoré dans la projection.
+- **Analyse & Historique (`AnalysisPage.tsx`, `PrivateBankVisuals.tsx`, `History.tsx`, `appAuth.ts`, `marketApi.ts`)** :
+  - Déduplication réseau `GET /api/ledger/summary` et `fetchMarketSummary`, grille 2/3 + 1/3 dans `/analysis` avec panneau `Synthèse Analyse`, intégration directe de la Heatmap mensuelle, pastilles fiscales `< 5 ans` / `< 8 ans` et `<clipPath>` SVG dans le Sankey, correction de collision sur le Waterfall, et en-tête/tableaux accessibles dans `/history`.
+- **Dividendes & Rente Passive (`DividendsPEA.tsx`, `DividendsSummaryPanel.tsx`, `RetirementDividendForecastCard.tsx`, `CompoundDividendSimulator.tsx`)** :
+  - Refonte en 4 onglets soulignés clavier (*Distribution 12m & Journal*, *Bilan annuel & Sociétés*, *Saisonnalité*, *Retraite & Prévisions*) avec panneau latéral `Synthèse Rente` synchronisé à la cible retraite et pastilles de sous-totaux 6 mois.
+  - Correction des 3 KPI (rendement pondéré réel, prochain versement trié chronologiquement, capital actions réel transmis au simulateur), masquage Mode Discret des axes Y, suppression des simulateurs dupliqués et palette unifiée sur les 5 enveloppes.
+
+### 🤖 Lot 4 — Bulletin Patrimonial Mensuel Automatique Anonymisé
+
+- **Générateur Second Cerveau (`scripts/secondCerveauBulletinLib.mjs`, `scripts/generate-second-cerveau-bulletin.mjs`, `docs/BULLETIN_SECOND_CERVEAU.md`, `Dockerfile`)** :
+  - Collecte mensuelle automatisable le **5 de chaque mois à 08 h 15 (`Europe/Paris`)** via le connecteur privé `findash-prive` (`POST /api/mcp`) en mode **`anonymize: true`** exclusif.
+  - Double barrière anti-fuite (contrôle récursif JSON + vérification Markdown interdisant devises/montants/IBAN/secrets), isolation `PEA Enfants`, écriture atomique `0o600` et idempotence mensuelle (`00_INBOX_CERVEAU/` + `Archives/`).
+  - Couverture par 5 tests dédiés (`tests/secondCerveauBulletin.test.ts`).
+
+### 📚 Lot 5 — Repères fiscaux Janvier 2027 & Documentation
+
+- **Routine semestrielle Transmission (`server/transmissionVaultService.ts`)** : mise à jour de `DEFAULT_FISCAL_NOTICE_BODY` (contrôle de janvier 2027 sur `service-public.gouv.fr` / `economie.gouv.fr` : art. 796-0 bis, 990 I, 757 B inchangés ; distinction PS Assurance-Vie `17,2 %` vs PS/PFU capital `18,6 %` / `31,4 %`).
+- **Maintenance & NAS (`docs/NAS_CLEANUP_CHECKLIST.md`, `handoff.md`, `README.md`, `docs/USER_GUIDE.md`)** : rafraîchissement de `handoff.md` en `v4.10.0`, création de la checklist de ménage Synology NAS et mise à jour globale de la version `4.9.2` → `4.10.0`.
+
+---
+
 ## [4.9.2] - 2026-12-29
 
 ### 💰 Consolidation complète du PEA France dans « Dividendes & Rente Passive »

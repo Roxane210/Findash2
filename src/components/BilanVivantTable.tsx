@@ -235,7 +235,7 @@ const BilanVivantTableBase: React.FC<BilanVivantTableProps> = ({
                 <tr>
                   <th
                     scope="col"
-                    className="sticky left-0 z-10 bg-zinc-950/95 px-4 py-3 font-semibold text-left"
+                    className="sticky left-0 z-10 bg-zinc-950/95 px-3 sm:px-4 py-3 font-semibold text-left max-w-[155px] sm:max-w-none"
                   >
                     Poche / Enveloppe
                   </th>
@@ -299,7 +299,7 @@ const BilanVivantTableBase: React.FC<BilanVivantTableProps> = ({
                     >
                       <th
                         scope="row"
-                        className="sticky left-0 z-10 bg-zinc-900 group-hover:bg-zinc-800 px-4 py-3.5 text-left font-normal whitespace-nowrap transition-colors"
+                        className="sticky left-0 z-10 bg-zinc-900 group-hover:bg-zinc-800 px-3 sm:px-4 py-3.5 text-left font-normal whitespace-normal sm:whitespace-nowrap max-w-[155px] sm:max-w-none transition-colors"
                       >
                         <div className="flex items-center gap-2.5">
                           <span
@@ -413,7 +413,7 @@ const BilanVivantTableBase: React.FC<BilanVivantTableProps> = ({
                         ) : (
                           <div>
                             <span className="text-xs text-zinc-400">—</span>
-                            <div className="text-[10px] text-zinc-500 font-sans">
+                            <div className="text-[10px] text-zinc-400 font-sans">
                               {getReturnMethodLabel(row.returnMethod)}
                             </div>
                           </div>
@@ -453,7 +453,7 @@ const BilanVivantTableBase: React.FC<BilanVivantTableProps> = ({
                 <tr>
                   <th
                     scope="row"
-                    className="sticky left-0 z-10 bg-zinc-950/90 px-4 py-3 text-left font-semibold text-zinc-200"
+                    className="sticky left-0 z-10 bg-zinc-950/90 px-3 sm:px-4 py-3 text-left font-semibold text-zinc-200 max-w-[155px] sm:max-w-none"
                   >
                     Total Poches Foyer ({sortedRows.length})
                   </th>

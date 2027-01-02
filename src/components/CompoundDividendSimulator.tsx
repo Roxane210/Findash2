@@ -1,5 +1,4 @@
-import React, { useState, useMemo } from 'react';
-import { motion } from 'framer-motion';
+import React, { useState, useMemo, useEffect, useId, useRef } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import {
   AreaChart,
@@ -8,8 +7,6 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
-  BarChart,
-  Bar,
   Legend,
 } from 'recharts';
 import { ChartContainer } from './ui/ChartContainer';
@@ -17,18 +14,15 @@ import {
   Calculator,
   TrendingUp,
   Coins,
-  Sparkles,
-  Layers,
   ArrowUpRight,
   ShieldCheck,
   Calendar,
   Wallet,
   RotateCcw,
   Sliders,
-  CheckCircle2,
-  Info,
 } from 'lucide-react';
-import { formatEURGlobal } from '../context/PrivacyContext';
+import { formatEURGlobal, usePrivacy } from '../context/PrivacyContext';
+import { useUiPreferences } from '../context/UiPreferencesContext';
 
 interface CompoundSimulatorProps {
   initialCapital?: number;
@@ -41,11 +35,41 @@ export default function CompoundDividendSimulator({
   initialAnnualDividends = 14717.68,
   accountType = 'GLOBAL',
 }: CompoundSimulatorProps) {
+  const { isPrivate } = usePrivacy();
+  const { resolvedTheme } = useUiPreferences();
+  const idPrefix = useId();
+  const hasUserEditedRef = useRef(false);
+
+  const computeInitialYield = (cap: number, annualDivs: number) => {
+    if (cap <= 0) return 7.0;
+    const raw = Number(((annualDivs / cap) * 100).toFixed(2));
+    if (!Number.isFinite(raw) || raw <= 0) return 4.5;
+    return Math.min(12.0, Math.max(2.0, raw));
+  };
+
   // Simulator parameters
   const [capital, setCapital] = useState<number>(initialCapital);
-  const [dividendYieldPct, setDividendYieldPct] = useState<number>(
-    initialCapital > 0 ? Number(((initialAnnualDividends / initialCapital) * 100).toFixed(2)) : 7.0
+  const [dividendYieldPct, setDividendYieldPct] = useState<number>(() =>
+    computeInitialYield(initialCapital, initialAnnualDividends)
   );
+
+  useEffect(() => {
+    if (hasUserEditedRef.current) return;
+    setCapital(initialCapital);
+    setDividendYieldPct(computeInitialYield(initialCapital, initialAnnualDividends));
+  }, [initialCapital, initialAnnualDividends]);
+
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
+
+  const gridStroke = resolvedTheme === 'light' ? '#e2e8f0' : '#27272a';
+  const axisStroke = resolvedTheme === 'light' ? '#64748b' : '#71717a';
+  const axisTickFill = resolvedTheme === 'light' ? '#475569' : '#a1a1aa';
+  const dividendAxisColor = resolvedTheme === 'light' ? '#b45309' : '#f59e0b';
   const [annualReinvestmentPct, setAnnualReinvestmentPct] = useState<number>(100); // 100% reinvested by default
   const [monthlyContribution, setMonthlyContribution] = useState<number>(0);
   const [dividendGrowthRatePct, setDividendGrowthRatePct] = useState<number>(4.0); // dividend increase per company
@@ -169,8 +193,8 @@ export default function CompoundDividendSimulator({
         <CardHeader className="pb-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
-              <CardTitle className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                <Calculator className="w-5 h-5 text-emerald-400" />
+              <CardTitle as="h2" className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                <Calculator className="w-5 h-5 text-emerald-400" aria-hidden="true" />
                 <span>Simulateur d'Intérêts Composés & Dividendes</span>
               </CardTitle>
               <CardDescription className="text-xs text-zinc-400">
@@ -178,18 +202,20 @@ export default function CompoundDividendSimulator({
               </CardDescription>
             </div>
             <button
+              type="button"
               onClick={() => {
+                hasUserEditedRef.current = false;
                 setCapital(initialCapital);
-                setDividendYieldPct(initialCapital > 0 ? Number(((initialAnnualDividends / initialCapital) * 100).toFixed(2)) : 7.0);
+                setDividendYieldPct(computeInitialYield(initialCapital, initialAnnualDividends));
                 setAnnualReinvestmentPct(100);
                 setMonthlyContribution(0);
                 setDividendGrowthRatePct(4.0);
                 setSharePriceGrowthPct(3.0);
                 setHorizonYears(15);
               }}
-              className="self-start sm:self-auto px-3 py-1.5 text-xs text-zinc-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="self-start sm:self-auto min-h-[36px] px-3 py-1.5 text-xs text-zinc-300 hover:text-white bg-zinc-800 hover:bg-zinc-700 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Réinitialiser</span>
             </button>
           </div>
@@ -200,25 +226,32 @@ export default function CompoundDividendSimulator({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {/* 1. Capital initial */}
             <div className="p-4 rounded-xl bg-zinc-950/70 border border-white/5 space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5">
-                  <Wallet className="w-3.5 h-3.5 text-emerald-400" />
-                  Capital de départ
-                </span>
-                <span className="font-mono font-bold text-white text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <label
+                  htmlFor={`${idPrefix}-capital`}
+                  className="text-zinc-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Wallet className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>Capital de départ</span>
+                </label>
+                <span className="font-mono font-bold text-white text-sm shrink-0">
                   {formatEURGlobal(capital)}
                 </span>
               </div>
               <input
+                id={`${idPrefix}-capital`}
                 type="range"
                 min="10000"
                 max="500000"
                 step="5000"
                 value={capital}
-                onChange={(e) => setCapital(Number(e.target.value))}
+                onChange={(e) => {
+                  hasUserEditedRef.current = true;
+                  setCapital(Number(e.target.value));
+                }}
                 className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
               />
-              <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
                 <span>10k €</span>
                 <span>Plafond PEA 150k €</span>
                 <span>500k €</span>
@@ -227,52 +260,66 @@ export default function CompoundDividendSimulator({
 
             {/* 2. Rendement du dividende */}
             <div className="p-4 rounded-xl bg-zinc-950/70 border border-white/5 space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5">
-                  <Coins className="w-3.5 h-3.5 text-amber-400" />
-                  Rendement dividende brut
-                </span>
-                <span className="font-mono font-bold text-amber-400 text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <label
+                  htmlFor={`${idPrefix}-yield`}
+                  className="text-zinc-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                  <span>Rendement dividende brut</span>
+                </label>
+                <span className="font-mono font-bold text-amber-400 text-sm shrink-0">
                   {dividendYieldPct.toFixed(1)} % / an
                 </span>
               </div>
               <input
+                id={`${idPrefix}-yield`}
                 type="range"
                 min="2.0"
                 max="12.0"
                 step="0.2"
                 value={dividendYieldPct}
-                onChange={(e) => setDividendYieldPct(Number(e.target.value))}
+                onChange={(e) => {
+                  hasUserEditedRef.current = true;
+                  setDividendYieldPct(Number(e.target.value));
+                }}
                 className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-amber-500"
               />
-              <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
                 <span>Défensif (3%)</span>
-                <span>Actuel (~7%)</span>
+                <span>Actuel ({computeInitialYield(initialCapital, initialAnnualDividends).toFixed(1)}%)</span>
                 <span>Haut rdmt (12%)</span>
               </div>
             </div>
 
             {/* 3. Taux de réinvestissement */}
             <div className="p-4 rounded-xl bg-zinc-950/70 border border-white/5 space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5">
-                  <Sliders className="w-3.5 h-3.5 text-blue-400" />
-                  Part réinvestie (Effet composé)
-                </span>
-                <span className="font-mono font-bold text-blue-400 text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <label
+                  htmlFor={`${idPrefix}-reinvest`}
+                  className="text-zinc-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sliders className="w-3.5 h-3.5 text-blue-400 shrink-0" aria-hidden="true" />
+                  <span>Part réinvestie (Effet composé)</span>
+                </label>
+                <span className="font-mono font-bold text-blue-400 text-sm shrink-0">
                   {annualReinvestmentPct} %
                 </span>
               </div>
               <input
+                id={`${idPrefix}-reinvest`}
                 type="range"
                 min="0"
                 max="100"
                 step="10"
                 value={annualReinvestmentPct}
-                onChange={(e) => setAnnualReinvestmentPct(Number(e.target.value))}
+                onChange={(e) => {
+                  hasUserEditedRef.current = true;
+                  setAnnualReinvestmentPct(Number(e.target.value));
+                }}
                 className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-blue-500"
               />
-              <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
                 <span>0% (consommation)</span>
                 <span>50% (mixte)</span>
                 <span>100% (boule de neige)</span>
@@ -281,25 +328,32 @@ export default function CompoundDividendSimulator({
 
             {/* 4. Apport mensuel supplémentaire */}
             <div className="p-4 rounded-xl bg-zinc-950/70 border border-white/5 space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5">
-                  <ArrowUpRight className="w-3.5 h-3.5 text-purple-400" />
-                  Épargne mensuelle ajoutée
-                </span>
-                <span className="font-mono font-bold text-purple-400 text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <label
+                  htmlFor={`${idPrefix}-contrib`}
+                  className="text-zinc-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowUpRight className="w-3.5 h-3.5 text-purple-400 shrink-0" aria-hidden="true" />
+                  <span>Épargne mensuelle ajoutée</span>
+                </label>
+                <span className="font-mono font-bold text-purple-400 text-sm shrink-0">
                   {formatEURGlobal(monthlyContribution)} / mois
                 </span>
               </div>
               <input
+                id={`${idPrefix}-contrib`}
                 type="range"
                 min="0"
                 max="3000"
                 step="50"
                 value={monthlyContribution}
-                onChange={(e) => setMonthlyContribution(Number(e.target.value))}
+                onChange={(e) => {
+                  hasUserEditedRef.current = true;
+                  setMonthlyContribution(Number(e.target.value));
+                }}
                 className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-purple-500"
               />
-              <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
                 <span>0 €</span>
                 <span>500 €</span>
                 <span>3 000 € / mois</span>
@@ -308,25 +362,32 @@ export default function CompoundDividendSimulator({
 
             {/* 5. Croissance annuelle des dividendes */}
             <div className="p-4 rounded-xl bg-zinc-950/70 border border-white/5 space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5">
-                  <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-                  Croissance du dividende / an
-                </span>
-                <span className="font-mono font-bold text-emerald-400 text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <label
+                  htmlFor={`${idPrefix}-growth`}
+                  className="text-zinc-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span>Croissance du dividende / an</span>
+                </label>
+                <span className="font-mono font-bold text-emerald-400 text-sm shrink-0">
                   +{dividendGrowthRatePct.toFixed(1)} % / an
                 </span>
               </div>
               <input
+                id={`${idPrefix}-growth`}
                 type="range"
                 min="0.0"
                 max="10.0"
                 step="0.5"
                 value={dividendGrowthRatePct}
-                onChange={(e) => setDividendGrowthRatePct(Number(e.target.value))}
+                onChange={(e) => {
+                  hasUserEditedRef.current = true;
+                  setDividendGrowthRatePct(Number(e.target.value));
+                }}
                 className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-emerald-500"
               />
-              <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
                 <span>0% (stable)</span>
                 <span>4% (inflation +)</span>
                 <span>10% (dividend growth)</span>
@@ -335,25 +396,32 @@ export default function CompoundDividendSimulator({
 
             {/* 6. Horizon temporel */}
             <div className="p-4 rounded-xl bg-zinc-950/70 border border-white/5 space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-zinc-400 flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-sky-400" />
-                  Horizon de projection
-                </span>
-                <span className="font-mono font-bold text-sky-400 text-sm">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <label
+                  htmlFor={`${idPrefix}-horizon`}
+                  className="text-zinc-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                  <span>Horizon de projection</span>
+                </label>
+                <span className="font-mono font-bold text-sky-400 text-sm shrink-0">
                   {horizonYears} ans ({new Date().getFullYear() + horizonYears})
                 </span>
               </div>
               <input
+                id={`${idPrefix}-horizon`}
                 type="range"
                 min="5"
                 max="25"
                 step="1"
                 value={horizonYears}
-                onChange={(e) => setHorizonYears(Number(e.target.value))}
+                onChange={(e) => {
+                  hasUserEditedRef.current = true;
+                  setHorizonYears(Number(e.target.value));
+                }}
                 className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-sky-500"
               />
-              <div className="flex justify-between text-[10px] text-zinc-500 font-mono">
+              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
                 <span>5 ans</span>
                 <span>10 ans</span>
                 <span>15 ans</span>
@@ -365,13 +433,18 @@ export default function CompoundDividendSimulator({
           {/* Enveloppe Fiscale appliquée */}
           <div className="pt-2 border-t border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2 text-zinc-400">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <ShieldCheck className="w-4 h-4 text-emerald-400" aria-hidden="true" />
               <span>Régime fiscal simulé :</span>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div role="group" aria-label="Régime fiscal simulé" className="flex flex-wrap gap-2">
               <button
-                onClick={() => setTaxRegime('EXEMPT_PEA')}
-                className={`px-3 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
+                type="button"
+                aria-pressed={taxRegime === 'EXEMPT_PEA'}
+                onClick={() => {
+                  hasUserEditedRef.current = true;
+                  setTaxRegime('EXEMPT_PEA');
+                }}
+                className={`min-h-[32px] px-3 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
                   taxRegime === 'EXEMPT_PEA'
                     ? 'bg-emerald-500/20 text-emerald-400 font-semibold border border-emerald-500/30'
                     : 'text-zinc-400 hover:text-white bg-zinc-950 border border-zinc-800'
@@ -380,8 +453,13 @@ export default function CompoundDividendSimulator({
                 <span>PEA / PEA-PME (0% impôt IR, report fiscal)</span>
               </button>
               <button
-                onClick={() => setTaxRegime('AV_CARAC_RENTE')}
-                className={`px-3 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
+                type="button"
+                aria-pressed={taxRegime === 'AV_CARAC_RENTE'}
+                onClick={() => {
+                  hasUserEditedRef.current = true;
+                  setTaxRegime('AV_CARAC_RENTE');
+                }}
+                className={`min-h-[32px] px-3 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
                   taxRegime === 'AV_CARAC_RENTE'
                     ? 'bg-amber-500/20 text-amber-400 font-semibold border border-amber-500/30'
                     : 'text-zinc-400 hover:text-white bg-zinc-950 border border-zinc-800'
@@ -390,8 +468,13 @@ export default function CompoundDividendSimulator({
                 <span>Carac Rente (2028+)</span>
               </button>
               <button
-                onClick={() => setTaxRegime('FLAT_TAX')}
-                className={`px-3 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
+                type="button"
+                aria-pressed={taxRegime === 'FLAT_TAX'}
+                onClick={() => {
+                  hasUserEditedRef.current = true;
+                  setTaxRegime('FLAT_TAX');
+                }}
+                className={`min-h-[32px] px-3 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
                   taxRegime === 'FLAT_TAX'
                     ? 'bg-blue-500/20 text-blue-400 font-semibold border border-blue-500/30'
                     : 'text-zinc-400 hover:text-white bg-zinc-950 border border-zinc-800'
@@ -427,7 +510,7 @@ export default function CompoundDividendSimulator({
                 {formatEURGlobal(target5?.dividendsGross || 0)} / an
               </span>
             </div>
-            <div className="text-[11px] text-zinc-500 flex items-center justify-between">
+            <div className="text-[11px] text-zinc-400 flex items-center justify-between">
               <span>Soit par mois :</span>
               <span className="font-mono text-zinc-300">
                 {formatEURGlobal((target5?.dividendsGross || 0) / 12)} / mois
@@ -457,7 +540,7 @@ export default function CompoundDividendSimulator({
                 {formatEURGlobal(target10?.dividendsGross || 0)} / an
               </span>
             </div>
-            <div className="text-[11px] text-zinc-500 flex items-center justify-between">
+            <div className="text-[11px] text-zinc-400 flex items-center justify-between">
               <span>Soit par mois :</span>
               <span className="font-mono text-zinc-300">
                 {formatEURGlobal((target10?.dividendsGross || 0) / 12)} / mois
@@ -487,7 +570,7 @@ export default function CompoundDividendSimulator({
                 {formatEURGlobal(target15?.dividendsGross || 0)} / an
               </span>
             </div>
-            <div className="text-[11px] text-zinc-500 flex items-center justify-between">
+            <div className="text-[11px] text-zinc-400 flex items-center justify-between">
               <span>Soit par mois :</span>
               <span className="font-mono text-zinc-300">
                 {formatEURGlobal((target15?.dividendsGross || 0) / 12)} / mois
@@ -500,8 +583,8 @@ export default function CompoundDividendSimulator({
       {/* Projection Chart */}
       <Card className="bg-zinc-900/60 border-white/10">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base font-semibold text-white flex items-center gap-2">
-            <TrendingUp className="w-4 h-4 text-emerald-400" />
+          <CardTitle as="h3" className="text-base font-semibold text-white flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-emerald-400" aria-hidden="true" />
             Trajectoire Patrimoniale & Croissance des Dividendes
           </CardTitle>
           <CardDescription className="text-xs text-zinc-400">
@@ -522,25 +605,25 @@ export default function CompoundDividendSimulator({
                     <stop offset="95%" stopColor="#f59e0b" stopOpacity={0.0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
                 <XAxis
                   dataKey="label"
-                  stroke="#71717a"
-                  tick={{ fill: '#a1a1aa', fontSize: 11 }}
+                  stroke={axisStroke}
+                  tick={{ fill: axisTickFill, fontSize: 11 }}
                   interval={Math.ceil(horizonYears / 8)}
                 />
                 <YAxis
                   yAxisId="capitalAxis"
-                  stroke="#71717a"
-                  tick={{ fill: '#a1a1aa', fontSize: 11 }}
-                  tickFormatter={(v) => `${(v / 1000).toFixed(0)}k€`}
+                  stroke={axisStroke}
+                  tick={{ fill: axisTickFill, fontSize: 11 }}
+                  tickFormatter={(v) => (isPrivate ? '•••' : `${(v / 1000).toFixed(0)}k€`)}
                 />
                 <YAxis
                   yAxisId="dividendAxis"
                   orientation="right"
-                  stroke="#f59e0b"
-                  tick={{ fill: '#f59e0b', fontSize: 11 }}
-                  tickFormatter={(v) => `${(v / 1000).toFixed(0)}k€/an`}
+                  stroke={dividendAxisColor}
+                  tick={{ fill: dividendAxisColor, fontSize: 11 }}
+                  tickFormatter={(v) => (isPrivate ? '•••' : `${(v / 1000).toFixed(0)}k€/an`)}
                 />
                 <Tooltip
                   content={({ active, payload }) => {
@@ -569,7 +652,7 @@ export default function CompoundDividendSimulator({
                               {formatEURGlobal(d.dividendsGross / 12)} / mois
                             </span>
                           </div>
-                          <div className="flex justify-between gap-4 text-[11px] pt-1 border-t border-zinc-800 text-zinc-500">
+                          <div className="flex justify-between gap-4 text-[11px] pt-1 border-t border-zinc-800 text-zinc-400">
                             <span>Dividendes réinvestis :</span>
                             <span className="font-mono text-zinc-300">{formatEURGlobal(d.reinvestedDividends)}</span>
                           </div>
@@ -593,6 +676,7 @@ export default function CompoundDividendSimulator({
                   strokeWidth={2}
                   fillOpacity={1}
                   fill="url(#colorCapital)"
+                  isAnimationActive={!prefersReducedMotion}
                 />
                 <Area
                   yAxisId="dividendAxis"
@@ -603,6 +687,7 @@ export default function CompoundDividendSimulator({
                   strokeWidth={2}
                   fillOpacity={1}
                   fill="url(#colorDividends)"
+                  isAnimationActive={!prefersReducedMotion}
                 />
               </AreaChart>
             </ChartContainer>

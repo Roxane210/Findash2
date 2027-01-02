@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -164,6 +164,13 @@ function getSankeyNodeColor(node: SankeyNode, isLight: boolean): { fill: string;
   };
 }
 
+function extractShortFiscalPill(note?: string): string {
+  if (!note) return 'Fiscalité';
+  if (/<\s*5|5\s*ans/i.test(note)) return '< 5 ans';
+  if (/<\s*8|8\s*ans/i.test(note)) return '< 8 ans';
+  return 'Fiscalité';
+}
+
 export const PatrimoineSankeyCard: React.FC<{
   data: SankeyData;
   currency: 'EUR' | 'USD';
@@ -173,6 +180,7 @@ export const PatrimoineSankeyCard: React.FC<{
   const { isPrivate } = usePrivacy();
   const { resolvedTheme } = useUiPreferences();
   const isLight = resolvedTheme === 'light';
+  const sankeyClipPrefix = `sankey-clip-${useId().replaceAll(':', '')}`;
 
   const [viewMode, setViewMode] = useState<'chart' | 'table'>('chart');
   const [selection, setSelection] = useState<SankeySelection>(null);
@@ -185,19 +193,19 @@ export const PatrimoineSankeyCard: React.FC<{
     ];
     const colX: Record<'assetClass' | 'envelope' | 'liquidity', number> = {
       assetClass: 12,
-      envelope: 334,
-      liquidity: 668,
+      envelope: 320,
+      liquidity: 716,
     };
     const colW: Record<'assetClass' | 'envelope' | 'liquidity', number> = {
-      assetClass: 168,
-      envelope: 184,
-      liquidity: 160,
+      assetClass: 176,
+      envelope: 244,
+      liquidity: 172,
     };
 
     const topPadding = 38;
     const bottomPadding = 16;
     const nodeGap = 12;
-    const minNodeH = 44;
+    const minNodeH = 48;
     const targetTrackHeight = 320;
 
     const nodesByCol = new Map<'assetClass' | 'envelope' | 'liquidity', SankeyNode[]>();
@@ -311,7 +319,7 @@ export const PatrimoineSankeyCard: React.FC<{
     }
 
     return {
-      svgWidth: 840,
+      svgWidth: 900,
       svgHeight: Math.ceil(maxColBottom + bottomPadding),
       nodes: layoutNodes,
       links: layoutLinks,
@@ -416,7 +424,7 @@ export const PatrimoineSankeyCard: React.FC<{
                     type="button"
                     aria-pressed={active}
                     onClick={() => onCurrencyChange(ccy)}
-                    className={`px-2.5 py-1 text-xs font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                    className={`min-h-[36px] sm:min-h-[32px] px-2.5 py-1 text-xs font-mono font-semibold rounded-md transition-colors cursor-pointer ${
                       active
                         ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                         : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
@@ -432,7 +440,7 @@ export const PatrimoineSankeyCard: React.FC<{
               type="button"
               aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode((v) => (v === 'chart' ? 'table' : 'chart'))}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+              className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
             >
               <Table2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>{viewMode === 'table' ? 'Voir le graphique' : 'Voir en tableau'}</span>
@@ -447,8 +455,16 @@ export const PatrimoineSankeyCard: React.FC<{
             Aucune position positive exploitable pour construire le diagramme Sankey.
           </div>
         ) : viewMode === 'table' ? (
-          <div className="overflow-x-auto rounded-xl border border-white/10">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Tableau des flux du diagramme Sankey"
+            className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10"
+          >
             <table className="w-full text-left text-xs text-zinc-300">
+              <caption className="sr-only">
+                Flux patrimoniaux entre classes d&apos;actifs, enveloppes et disponibilité en {currency}
+              </caption>
               <thead className="bg-zinc-950/90 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 border-b border-white/10">
                 <tr>
                   <th scope="col" className="px-4 py-3">Origine</th>
@@ -470,11 +486,12 @@ export const PatrimoineSankeyCard: React.FC<{
                         {src?.label ?? link.sourceId}
                       </td>
                       <td className="px-4 py-2.5 text-zinc-300">
-                        <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
                           <span>{tgt?.label ?? link.targetId}</span>
                           {tgt?.hasFiscalConstraint && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                              Contrainte fiscale
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap">
+                              {tgt.fiscalConstraintNote ||
+                                extractShortFiscalPill(tgt.fiscalConstraintNote)}
                             </span>
                           )}
                         </span>
@@ -501,10 +518,36 @@ export const PatrimoineSankeyCard: React.FC<{
             <div className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10 bg-zinc-950/50 p-3">
               <svg
                 viewBox={`0 0 ${layout.svgWidth} ${layout.svgHeight}`}
-                role="img"
+                role="group"
                 aria-label="Diagramme de flux patrimonial entre classes d'actifs, enveloppes et disponibilité"
-                className="w-full min-w-[640px] sm:min-w-0 h-auto select-none"
+                className="w-full min-w-[680px] sm:min-w-0 h-auto select-none"
               >
+                <defs>
+                  {layout.nodes.map((node) => {
+                    const safeId = node.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+                    return (
+                      <React.Fragment key={`clip-${node.id}`}>
+                        <clipPath id={`${sankeyClipPrefix}-lbl-${safeId}`}>
+                          <rect
+                            x={node.x + 10}
+                            y={node.y + 2}
+                            width={Math.max(24, node.hasFiscalConstraint ? node.w - 76 : node.w - 18)}
+                            height={Math.max(12, node.h - 4)}
+                          />
+                        </clipPath>
+                        <clipPath id={`${sankeyClipPrefix}-sub-${safeId}`}>
+                          <rect
+                            x={node.x + 10}
+                            y={node.y + 2}
+                            width={Math.max(24, node.w - 18)}
+                            height={Math.max(12, node.h - 4)}
+                          />
+                        </clipPath>
+                      </React.Fragment>
+                    );
+                  })}
+                </defs>
+
                 {/* Column headers */}
                 <text
                   x={12}
@@ -516,7 +559,7 @@ export const PatrimoineSankeyCard: React.FC<{
                   CLASSES D&apos;ACTIFS
                 </text>
                 <text
-                  x={334}
+                  x={320}
                   y={20}
                   fontSize={11}
                   fontWeight={700}
@@ -525,7 +568,7 @@ export const PatrimoineSankeyCard: React.FC<{
                   ENVELOPPES
                 </text>
                 <text
-                  x={668}
+                  x={716}
                   y={20}
                   fontSize={11}
                   fontWeight={700}
@@ -568,7 +611,7 @@ export const PatrimoineSankeyCard: React.FC<{
                           handleLinkActivate(item);
                         }
                       }}
-                      className="cursor-pointer transition-opacity duration-150 focus:outline-none"
+                      className="cursor-pointer transition-opacity duration-150 focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2"
                     >
                       <title>
                         {`${item.sourceLabel} → ${item.targetLabel} (${item.link.sharePct.toFixed(1)} %${
@@ -585,14 +628,21 @@ export const PatrimoineSankeyCard: React.FC<{
                 {layout.nodes.map((node) => {
                   const isSelected =
                     resolvedSelection?.kind === 'node' && resolvedSelection.node.id === node.id;
+                  const safeId = node.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+                  const maxChars = node.hasFiscalConstraint
+                    ? Math.max(12, Math.floor((node.w - 82) / 6.3))
+                    : Math.max(14, Math.floor((node.w - 24) / 6.2));
                   const labelText =
-                    node.label.length > 23 ? `${node.label.slice(0, 22)}…` : node.label;
+                    node.label.length > maxChars
+                      ? `${node.label.slice(0, Math.max(4, maxChars - 1))}…`
+                      : node.label;
                   const subText = `${node.sharePct.toFixed(1).replace('.', ',')} % · ${formatAmountDisplay(
                     node.value,
                     currency,
                     isPrivate,
                     { decimals: 0 }
                   )}`;
+                  const fiscalPill = extractShortFiscalPill(node.fiscalConstraintNote);
 
                   return (
                     <g
@@ -600,7 +650,11 @@ export const PatrimoineSankeyCard: React.FC<{
                       role="button"
                       tabIndex={0}
                       aria-pressed={isSelected}
-                      aria-label={`${node.label} : ${node.sharePct.toFixed(1)} %`}
+                      aria-label={`${node.label} : ${node.sharePct.toFixed(1)} %${
+                        node.hasFiscalConstraint
+                          ? ` (${node.fiscalConstraintNote || fiscalPill})`
+                          : ''
+                      }`}
                       onClick={() => handleNodeActivate(node)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -608,7 +662,7 @@ export const PatrimoineSankeyCard: React.FC<{
                           handleNodeActivate(node);
                         }
                       }}
-                      className="cursor-pointer focus:outline-none"
+                      className="cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2"
                     >
                       <rect
                         x={node.x}
@@ -637,42 +691,47 @@ export const PatrimoineSankeyCard: React.FC<{
                         fill={node.accent}
                       />
                       <text
-                        x={node.x + 13}
-                        y={node.y + Math.min(18, node.h / 2 - 2)}
+                        x={node.x + 12}
+                        y={node.y + Math.min(19, node.h / 2 - 3)}
                         fontSize={11.5}
                         fontWeight={600}
                         fill={isLight ? '#0f172a' : '#f4f4f5'}
+                        clipPath={`url(#${sankeyClipPrefix}-lbl-${safeId})`}
                       >
                         {labelText}
                       </text>
                       <text
-                        x={node.x + 13}
-                        y={node.y + Math.min(34, node.h / 2 + 13)}
+                        x={node.x + 12}
+                        y={node.y + Math.min(36, node.h / 2 + 14)}
                         fontSize={10.5}
                         fontFamily="JetBrains Mono Variable, monospace"
                         fill={isLight ? '#475569' : '#a1a1aa'}
+                        clipPath={`url(#${sankeyClipPrefix}-sub-${safeId})`}
                       >
                         {subText}
                       </text>
                       {node.hasFiscalConstraint && (
-                        <g transform={`translate(${node.x + node.w - 22}, ${node.y + 6})`}>
-                          <circle
-                            cx={7}
-                            cy={7}
-                            r={7}
+                        <g transform={`translate(${node.x + node.w - 60}, ${node.y + 6})`}>
+                          <title>{node.fiscalConstraintNote || 'Contrainte fiscale'}</title>
+                          <rect
+                            x={0}
+                            y={0}
+                            width={52}
+                            height={17}
+                            rx={8.5}
                             fill={isLight ? '#fef3c7' : '#78350f'}
                             stroke={isLight ? '#d97706' : '#fbbf24'}
                             strokeWidth={1}
                           />
                           <text
-                            x={7}
-                            y={10.5}
+                            x={26}
+                            y={11.75}
                             textAnchor="middle"
                             fontSize={9.5}
-                            fontWeight={800}
+                            fontWeight={700}
                             fill={isLight ? '#92400e' : '#fde68a'}
                           >
-                            !
+                            {fiscalPill}
                           </text>
                         </g>
                       )}
@@ -698,11 +757,11 @@ export const PatrimoineSankeyCard: React.FC<{
                     ? 'Détail du flux sélectionné'
                     : 'Détail du nœud sélectionné'}
                 </div>
-                <h4 className="text-sm font-semibold text-zinc-100 mt-0.5">
+                <h3 className="text-sm font-semibold text-zinc-100 mt-0.5">
                   {resolvedSelection.kind === 'link'
                     ? `${resolvedSelection.sourceLabel} → ${resolvedSelection.targetLabel}`
                     : resolvedSelection.node.label}
-                </h4>
+                </h3>
                 <div className="text-xs font-mono tabular-nums text-zinc-300 mt-0.5">
                   Part du total :{' '}
                   <span className="font-semibold text-zinc-100">
@@ -910,10 +969,10 @@ export const WealthWaterfallCard: React.FC<{
   }, [data]);
 
   const svgWidth = 760;
-  const svgHeight = 320;
+  const svgHeight = 340;
   const padLeft = 74;
   const padRight = 24;
-  const padTop = 28;
+  const padTop = 44;
   const padBottom = 56;
   const plotW = svgWidth - padLeft - padRight;
   const plotH = svgHeight - padTop - padBottom;
@@ -972,7 +1031,7 @@ export const WealthWaterfallCard: React.FC<{
                       setSelection(null);
                       onPeriodChange(p);
                     }}
-                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`min-h-[36px] sm:min-h-[32px] px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                       active
                         ? 'bg-emerald-500 text-zinc-950'
                         : 'text-zinc-300 hover:bg-zinc-800/70'
@@ -988,7 +1047,7 @@ export const WealthWaterfallCard: React.FC<{
               type="button"
               aria-pressed={viewMode === 'table'}
               onClick={() => setViewMode((v) => (v === 'chart' ? 'table' : 'chart'))}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+              className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
             >
               <Table2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
               <span>{viewMode === 'table' ? 'Voir le graphique' : 'Voir en tableau'}</span>
@@ -1011,8 +1070,16 @@ export const WealthWaterfallCard: React.FC<{
         )}
 
         {viewMode === 'table' ? (
-          <div className="overflow-x-auto rounded-xl border border-white/10">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Tableau du pont de valeur"
+            className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10"
+          >
             <table className="w-full text-left text-xs text-zinc-300">
+              <caption className="sr-only">
+                Pont de valeur en EUR pour la période {WATERFALL_PERIOD_LABELS[period]}
+              </caption>
               <thead className="bg-zinc-950/90 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 border-b border-white/10">
                 <tr>
                   <th scope="col" className="px-4 py-3">Étape</th>
@@ -1070,13 +1137,18 @@ export const WealthWaterfallCard: React.FC<{
             </table>
           </div>
         ) : (
-          <div className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10 bg-zinc-950/50 p-3">
-            <svg
-              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-              role="img"
-              aria-label={`Pont de valeur en EUR pour la période ${WATERFALL_PERIOD_LABELS[period]}`}
-              className="w-full min-w-[560px] sm:min-w-0 h-auto select-none"
-            >
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400 sm:hidden">
+              <span>Faites glisser horizontalement ou basculez en tableau</span>
+              <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            </div>
+            <div className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10 bg-zinc-950/50 p-3">
+              <svg
+                viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+                role="group"
+                aria-label={`Pont de valeur en EUR pour la période ${WATERFALL_PERIOD_LABELS[period]}`}
+                className="w-full min-w-[560px] sm:min-w-0 h-auto select-none"
+              >
               {/* Horizontal grid lines + Y ticks (masked in Mode Discret) */}
               {chartModel.ticks.map((tick, idx) => {
                 const y = yToPx(tick);
@@ -1153,6 +1225,22 @@ export const WealthWaterfallCard: React.FC<{
                 const pctLabel =
                   entry.sharePct !== null ? formatSignedPct(entry.sharePct, 1) : null;
 
+                const handleWaterfallEntryActivate = () => {
+                  if (entry.step) {
+                    setSelection((prev) =>
+                      prev?.kind === 'step' && prev.step.key === entry.step!.key
+                        ? null
+                        : { kind: 'step', step: entry.step! }
+                    );
+                  } else {
+                    setSelection((prev) =>
+                      prev?.kind === 'anchor' && prev.title === entry.label
+                        ? null
+                        : { kind: 'anchor', title: entry.label, value: entry.value }
+                    );
+                  }
+                };
+
                 return (
                   <g key={entry.id}>
                     {connectorY !== null && (
@@ -1174,32 +1262,14 @@ export const WealthWaterfallCard: React.FC<{
                       aria-label={`${entry.label} : ${
                         pctLabel ?? 'base'
                       }`}
-                      onClick={() => {
-                        if (entry.step) {
-                          setSelection((prev) =>
-                            prev?.kind === 'step' && prev.step.key === entry.step!.key
-                              ? null
-                              : { kind: 'step', step: entry.step! }
-                          );
-                        } else {
-                          setSelection((prev) =>
-                            prev?.kind === 'anchor' && prev.title === entry.label
-                              ? null
-                              : { kind: 'anchor', title: entry.label, value: entry.value }
-                          );
-                        }
-                      }}
+                      onClick={handleWaterfallEntryActivate}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          if (entry.step) {
-                            setSelection({ kind: 'step', step: entry.step });
-                          } else {
-                            setSelection({ kind: 'anchor', title: entry.label, value: entry.value });
-                          }
+                          handleWaterfallEntryActivate();
                         }
                       }}
-                      className="cursor-pointer focus:outline-none"
+                      className="cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-400 focus-visible:outline-offset-2"
                     >
                       <rect
                         x={x}
@@ -1214,7 +1284,7 @@ export const WealthWaterfallCard: React.FC<{
 
                       <text
                         x={x + barW / 2}
-                        y={Math.max(14, barY - (pctLabel ? 16 : 6))}
+                        y={barY - (pctLabel ? 19 : 7)}
                         textAnchor="middle"
                         fontSize={10.5}
                         fontWeight={700}
@@ -1239,7 +1309,7 @@ export const WealthWaterfallCard: React.FC<{
                       {pctLabel && (
                         <text
                           x={x + barW / 2}
-                          y={Math.max(25, barY - 4)}
+                          y={barY - 6}
                           textAnchor="middle"
                           fontSize={9.5}
                           fontFamily="JetBrains Mono Variable, monospace"
@@ -1263,7 +1333,8 @@ export const WealthWaterfallCard: React.FC<{
                   </g>
                 );
               })}
-            </svg>
+              </svg>
+            </div>
           </div>
         )}
 
@@ -1279,9 +1350,9 @@ export const WealthWaterfallCard: React.FC<{
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
                   Détail de la composante
                 </div>
-                <h4 className="text-sm font-semibold text-zinc-100 mt-0.5">
+                <h3 className="text-sm font-semibold text-zinc-100 mt-0.5">
                   {selection.kind === 'anchor' ? selection.title : selection.step.label}
-                </h4>
+                </h3>
                 <div className="text-xs font-mono tabular-nums text-zinc-300 mt-0.5">
                   {selection.kind === 'anchor' ? (
                     <span>
@@ -1454,7 +1525,7 @@ export const MonthlyReturnsHeatmapCard: React.FC<{
             type="button"
             aria-pressed={viewMode === 'table'}
             onClick={() => setViewMode((v) => (v === 'chart' ? 'table' : 'chart'))}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer shrink-0 self-start"
+            className="min-h-[36px] sm:min-h-[32px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer shrink-0 self-start"
           >
             <Table2 className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
             <span>{viewMode === 'table' ? 'Voir la grille' : 'Voir en tableau'}</span>
@@ -1468,8 +1539,16 @@ export const MonthlyReturnsHeatmapCard: React.FC<{
             Historique insuffisant pour afficher la heatmap mensuelle des rendements.
           </div>
         ) : viewMode === 'table' ? (
-          <div className="overflow-x-auto rounded-xl border border-white/10 max-h-[380px] overflow-y-auto">
+          <div
+            tabIndex={0}
+            role="region"
+            aria-label="Tableau des rendements mensuels"
+            className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10 max-h-[380px] overflow-y-auto"
+          >
             <table className="w-full text-left text-xs text-zinc-300">
+              <caption className="sr-only">
+                Rendements mensuels nets d&apos;apports en EUR
+              </caption>
               <thead className="bg-zinc-950/90 sticky top-0 text-[11px] font-semibold uppercase tracking-wider text-zinc-400 border-b border-white/10 z-10">
                 <tr>
                   <th scope="col" className="px-4 py-3">Année</th>
@@ -1529,8 +1608,21 @@ export const MonthlyReturnsHeatmapCard: React.FC<{
             </table>
           </div>
         ) : (
-          <div className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10">
-            <table className="w-full border-collapse text-xs">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-[11px] text-zinc-400 sm:hidden">
+              <span>Faites glisser horizontalement ou basculez en tableau</span>
+              <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            </div>
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Grille heatmap mensuelle des rendements"
+              className="overflow-x-auto custom-scrollbar rounded-xl border border-white/10"
+            >
+              <table className="w-full border-collapse text-xs">
+                <caption className="sr-only">
+                  Grille des rendements mensuels nets par année
+                </caption>
               <thead>
                 <tr className="border-b border-white/10 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                   <th
@@ -1620,6 +1712,7 @@ export const MonthlyReturnsHeatmapCard: React.FC<{
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         )}
 

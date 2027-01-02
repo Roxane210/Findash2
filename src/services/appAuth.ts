@@ -5,6 +5,22 @@ const LEGACY_TOKEN_STORAGE_KEY = 'findash_auth_token';
  * Aucun secret d'authentification n'est écrit dans localStorage ou sessionStorage.
  */
 let inMemoryAppToken: string | null = null;
+let ledgerSummaryInFlight: Promise<Response> | null = null;
+let ledgerSummaryCache: { response: Response; expiresAt: number } | null = null;
+const LEDGER_SUMMARY_DEDUP_TTL_MS = 2000;
+
+export function invalidateLedgerSummaryCache(): void {
+  ledgerSummaryInFlight = null;
+  ledgerSummaryCache = null;
+}
+
+function cloneResponseSafe(res: Response): Response {
+  return typeof res.clone === 'function' ? res.clone() : res;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('findash:ledger-updated', invalidateLedgerSummaryCache);
+}
 
 function purgeLegacyWebStorageTokens(): void {
   if (typeof window === 'undefined') return;
@@ -40,11 +56,13 @@ export function getStoredAppToken(): string | null {
 
 export function storeAppToken(token: string, _rememberMe: boolean): void {
   inMemoryAppToken = token || null;
+  invalidateLedgerSummaryCache();
   purgeLegacyWebStorageTokens();
 }
 
 export function clearStoredAppToken(): void {
   inMemoryAppToken = null;
+  invalidateLedgerSummaryCache();
   purgeLegacyWebStorageTokens();
 }
 
@@ -53,29 +71,68 @@ export function clearStoredAppToken(): void {
  * Avoids mutating `window.fetch` (which is a getter-only property in sandboxed iframes).
  */
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const method = (init?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    invalidateLedgerSummaryCache();
+  }
+
+  const isLedgerSummaryGet = method === 'GET' && input === '/api/ledger/summary';
+  if (isLedgerSummaryGet) {
+    if (ledgerSummaryCache && Date.now() < ledgerSummaryCache.expiresAt) {
+      return cloneResponseSafe(ledgerSummaryCache.response);
+    }
+    if (ledgerSummaryInFlight) {
+      const shared = await ledgerSummaryInFlight;
+      return cloneResponseSafe(shared);
+    }
+  }
+
   const headers = new Headers(init?.headers);
   const token = getStoredAppToken();
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const response = await fetch(input, {
-    ...init,
-    headers,
-    credentials: init?.credentials || 'same-origin',
-  });
+  const performRequest = async (): Promise<Response> => {
+    const response = await fetch(input, {
+      ...init,
+      headers,
+      credentials: init?.credentials || 'same-origin',
+    });
 
-  if (
-    response.status === 401 &&
-    !input.startsWith('/api/auth/login') &&
-    !input.startsWith('/api/auth/status') &&
-    typeof window !== 'undefined'
-  ) {
-    clearStoredAppToken();
-    window.dispatchEvent(new CustomEvent('findash:unauthorized'));
+    if (
+      response.status === 401 &&
+      !input.startsWith('/api/auth/login') &&
+      !input.startsWith('/api/auth/status') &&
+      typeof window !== 'undefined'
+    ) {
+      clearStoredAppToken();
+      window.dispatchEvent(new CustomEvent('findash:unauthorized'));
+    }
+
+    return response;
+  };
+
+  if (isLedgerSummaryGet) {
+    const promise = performRequest();
+    ledgerSummaryInFlight = promise;
+    try {
+      const response = await promise;
+      if (response.ok) {
+        ledgerSummaryCache = {
+          response: cloneResponseSafe(response),
+          expiresAt: Date.now() + LEDGER_SUMMARY_DEDUP_TTL_MS,
+        };
+      }
+      return cloneResponseSafe(response);
+    } finally {
+      if (ledgerSummaryInFlight === promise) {
+        ledgerSummaryInFlight = null;
+      }
+    }
   }
 
-  return response;
+  return performRequest();
 }
 
 export async function fetchAppAuthStatus(): Promise<AppAuthStatusResponse> {

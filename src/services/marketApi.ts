@@ -165,6 +165,9 @@ const FALLBACK_MARKET_SUMMARY: MarketSummary = {
 };
 
 let latestMarketSummary: MarketSummary | null = null;
+let inFlightMarketSummary: Promise<MarketSummary | null> | null = null;
+let lastMarketSummaryFetchedAt = 0;
+const MARKET_SUMMARY_DEDUP_TTL_MS = 5000;
 const marketSummaryListeners = new Set<(summary: MarketSummary) => void>();
 
 export function getCachedMarketSummary(): MarketSummary | null {
@@ -182,77 +185,102 @@ export function subscribeMarketSummary(
 
 function publishMarketSummary(summary: MarketSummary): MarketSummary {
   latestMarketSummary = summary;
+  lastMarketSummaryFetchedAt = Date.now();
   for (const listener of marketSummaryListeners) {
     listener(summary);
   }
   return summary;
 }
 
-export async function fetchMarketSummary(): Promise<MarketSummary | null> {
-  try {
-    const res = await apiFetch('/api/market/summary');
-    if (res.ok) {
-      const json = await res.json();
-      if (json.success && json.data) return publishMarketSummary(json.data);
-    }
-  } catch {
-    // Silently fall through to fallback (happens on static Nginx host)
+export async function fetchMarketSummary(options?: {
+  force?: boolean;
+}): Promise<MarketSummary | null> {
+  if (
+    !options?.force &&
+    latestMarketSummary &&
+    Date.now() - lastMarketSummaryFetchedAt < MARKET_SUMMARY_DEDUP_TTL_MS
+  ) {
+    return latestMarketSummary;
+  }
+  if (inFlightMarketSummary) {
+    return inFlightMarketSummary;
   }
 
-  // Attempt to fetch public crypto quotes directly if on client-side
-  try {
-    const cryptoRes = await fetch(
-      'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana&vs_currencies=eur,usd&include_24hr_change=true'
-    );
-    if (cryptoRes.ok) {
-      const cData = await cryptoRes.json();
-      const updatedCrypto = { ...FALLBACK_MARKET_SUMMARY.crypto };
-      if (cData.bitcoin) {
-        updatedCrypto.BTC = {
-          ...updatedCrypto.BTC,
-          priceEur: cData.bitcoin.eur || updatedCrypto.BTC.priceEur,
-          priceUsd: cData.bitcoin.usd || updatedCrypto.BTC.priceUsd,
-          change24h: cData.bitcoin.eur_24h_change || updatedCrypto.BTC.change24h,
-        };
+  const request = (async (): Promise<MarketSummary | null> => {
+    try {
+      const res = await apiFetch('/api/market/summary');
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) return publishMarketSummary(json.data);
       }
-      if (cData.ethereum) {
-        updatedCrypto.ETH = {
-          ...updatedCrypto.ETH,
-          priceEur: cData.ethereum.eur || updatedCrypto.ETH.priceEur,
-          priceUsd: cData.ethereum.usd || updatedCrypto.ETH.priceUsd,
-          change24h: cData.ethereum.eur_24h_change || updatedCrypto.ETH.change24h,
-        };
-      }
-      if (cData.solana) {
-        updatedCrypto.SOL = {
-          ...updatedCrypto.SOL,
-          priceEur: cData.solana.eur || updatedCrypto.SOL.priceEur,
-          priceUsd: cData.solana.usd || updatedCrypto.SOL.priceUsd,
-          change24h: cData.solana.eur_24h_change || updatedCrypto.SOL.change24h,
-        };
-      }
-      const btcUsd = updatedCrypto.BTC.priceUsd;
-      const btcEur = updatedCrypto.BTC.priceEur;
-      const derivedEurUsdRate =
-        btcUsd > 0 && btcEur > 0
-          ? Math.round((btcUsd / btcEur) * 10000) / 10000
-          : FALLBACK_MARKET_SUMMARY.eurUsd.rate;
-
-      return publishMarketSummary({
-        ...FALLBACK_MARKET_SUMMARY,
-        crypto: updatedCrypto,
-        eurUsd: {
-          ...FALLBACK_MARKET_SUMMARY.eurUsd,
-          rate: derivedEurUsdRate,
-        },
-        updatedAt: new Date().toISOString(),
-      });
+    } catch {
+      // Silently fall through to fallback (happens on static Nginx host)
     }
-  } catch {
-    // Fall back to default static market data
-  }
 
-  return publishMarketSummary(FALLBACK_MARKET_SUMMARY);
+    // Attempt to fetch public crypto quotes directly if on client-side
+    try {
+      const cryptoRes = await fetch(
+        'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana&vs_currencies=eur,usd&include_24hr_change=true'
+      );
+      if (cryptoRes.ok) {
+        const cData = await cryptoRes.json();
+        const updatedCrypto = { ...FALLBACK_MARKET_SUMMARY.crypto };
+        if (cData.bitcoin) {
+          updatedCrypto.BTC = {
+            ...updatedCrypto.BTC,
+            priceEur: cData.bitcoin.eur || updatedCrypto.BTC.priceEur,
+            priceUsd: cData.bitcoin.usd || updatedCrypto.BTC.priceUsd,
+            change24h: cData.bitcoin.eur_24h_change || updatedCrypto.BTC.change24h,
+          };
+        }
+        if (cData.ethereum) {
+          updatedCrypto.ETH = {
+            ...updatedCrypto.ETH,
+            priceEur: cData.ethereum.eur || updatedCrypto.ETH.priceEur,
+            priceUsd: cData.ethereum.usd || updatedCrypto.ETH.priceUsd,
+            change24h: cData.ethereum.eur_24h_change || updatedCrypto.ETH.change24h,
+          };
+        }
+        if (cData.solana) {
+          updatedCrypto.SOL = {
+            ...updatedCrypto.SOL,
+            priceEur: cData.solana.eur || updatedCrypto.SOL.priceEur,
+            priceUsd: cData.solana.usd || updatedCrypto.SOL.priceUsd,
+            change24h: cData.solana.eur_24h_change || updatedCrypto.SOL.change24h,
+          };
+        }
+        const btcUsd = updatedCrypto.BTC.priceUsd;
+        const btcEur = updatedCrypto.BTC.priceEur;
+        const derivedEurUsdRate =
+          btcUsd > 0 && btcEur > 0
+            ? Math.round((btcUsd / btcEur) * 10000) / 10000
+            : FALLBACK_MARKET_SUMMARY.eurUsd.rate;
+
+        return publishMarketSummary({
+          ...FALLBACK_MARKET_SUMMARY,
+          crypto: updatedCrypto,
+          eurUsd: {
+            ...FALLBACK_MARKET_SUMMARY.eurUsd,
+            rate: derivedEurUsdRate,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // Fall back to default static market data
+    }
+
+    return publishMarketSummary(FALLBACK_MARKET_SUMMARY);
+  })();
+
+  inFlightMarketSummary = request;
+  try {
+    return await request;
+  } finally {
+    if (inFlightMarketSummary === request) {
+      inFlightMarketSummary = null;
+    }
+  }
 }
 
 export async function fetchCAC40(): Promise<CAC40Data | null> {

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { fetchSheetData, apiFetch } from '../services/googleSheets';
 import type { SheetRow } from '../services/financialParsers';
@@ -410,6 +410,10 @@ export default function Overview() {
   const sparklineGradId = `hero-sparkline-${useId().replaceAll(':', '')}`;
   const childrenSectionId = useId();
   const inventorySearchId = useId();
+  const overviewTabBaseId = useId();
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const inFlightLoadRef = useRef<Promise<void> | null>(null);
+  const lastLoadEndedAtRef = useRef<number>(0);
 
   // Filter & Search states synced with URL search params
   const initialCat = searchParams.get('cat') || 'all';
@@ -516,58 +520,72 @@ export default function Overview() {
     };
   }, [syncVersion]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      let localPayload: OverviewLedgerSummaryPayload | null = null;
-      try {
-        const res = await apiFetch('/api/ledger/summary');
-        if (res.ok) {
-          const json = (await res.json()) as OverviewLedgerSummaryPayload;
-          if (
-            json.success &&
-            (json.dataSourceMode === 'local_master' || json.ledger.accounts.length > 0)
-          ) {
-            localPayload = json;
-          }
-        }
-      } catch {
-        // Fallback vers Google Sheets si endpoint indisponible
-      }
-
-      if (localPayload) {
-        setLedgerSummary(localPayload);
-        const localHistoryRows: SheetRow[] = [...localPayload.ledger.monthlySnapshots]
-          .sort((a, b) => a.date.localeCompare(b.date))
-          .map((snap) => ({
-            Date: snap.timestampStr || formatIsoDateToFrTimestamp(snap.date),
-            'Total Patrimoine': snap.netWorthEur,
-          }));
-        setHistoryRaw(localHistoryRows);
-      } else {
-        setLedgerSummary(null);
-        const historiqueData = await fetchSheetData('Historique').catch((err: unknown) => {
-          console.warn('Historique fetch error:', err);
-          return [] as SheetRow[];
-        });
-        setHistoryRaw(historiqueData || []);
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erreur lors du chargement des données';
-      setError(msg);
-    } finally {
-      setLoading(false);
+  const loadData = useCallback(async (options?: { force?: boolean }) => {
+    if (inFlightLoadRef.current) {
+      return inFlightLoadRef.current;
     }
+    if (!options?.force && Date.now() - lastLoadEndedAtRef.current < 400) {
+      return;
+    }
+
+    const task = (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        let localPayload: OverviewLedgerSummaryPayload | null = null;
+        try {
+          const res = await apiFetch('/api/ledger/summary');
+          if (res.ok) {
+            const json = (await res.json()) as OverviewLedgerSummaryPayload;
+            if (
+              json.success &&
+              (json.dataSourceMode === 'local_master' || json.ledger.accounts.length > 0)
+            ) {
+              localPayload = json;
+            }
+          }
+        } catch {
+          // Fallback vers Google Sheets si endpoint indisponible
+        }
+
+        if (localPayload) {
+          setLedgerSummary(localPayload);
+          const localHistoryRows: SheetRow[] = localPayload.ledger.monthlySnapshots
+            .toSorted((a, b) => a.date.localeCompare(b.date))
+            .map((snap) => ({
+              Date: snap.timestampStr || formatIsoDateToFrTimestamp(snap.date),
+              'Total Patrimoine': snap.netWorthEur,
+            }));
+          setHistoryRaw(localHistoryRows);
+        } else {
+          setLedgerSummary(null);
+          const historiqueData = await fetchSheetData('Historique').catch((err: unknown) => {
+            console.warn('Historique fetch error:', err);
+            return [] as SheetRow[];
+          });
+          setHistoryRaw(historiqueData || []);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Erreur lors du chargement des données';
+        setError(msg);
+      } finally {
+        setLoading(false);
+        lastLoadEndedAtRef.current = Date.now();
+        inFlightLoadRef.current = null;
+      }
+    })();
+
+    inFlightLoadRef.current = task;
+    return task;
   }, []);
 
   useEffect(() => {
-    void loadData();
+    void loadData({ force: true });
   }, [loadData, syncVersion]);
 
   useEffect(() => {
     const onLedgerUpdated = () => {
-      void loadData();
+      void loadData({ force: true });
     };
     window.addEventListener('findash:ledger-updated', onLedgerUpdated);
     return () => window.removeEventListener('findash:ledger-updated', onLedgerUpdated);
@@ -587,7 +605,6 @@ export default function Overview() {
       if (!res.ok || json.success === false) {
         throw new Error(json.error || `HTTP ${res.status}`);
       }
-      await loadData();
       window.dispatchEvent(new CustomEvent('findash:ledger-updated'));
       setSnapshotNotice('Arrêté enregistré dans monthlySnapshots local (et répliqué vers FinDash_Master).');
     } catch (err: unknown) {
@@ -597,7 +614,7 @@ export default function Overview() {
     } finally {
       setFreezingSnapshot(false);
     }
-  }, [loadData]);
+  }, []);
 
   const LIVE_SYNCED_ENVELOPE_NAMES = useMemo(
     () => new Set(['PEA', 'PEA France', 'PEA-PME', 'CTO', 'Revolut', 'Crypto', 'Crowdfunding']),
@@ -1244,6 +1261,130 @@ export default function Overview() {
     [overviewTab]
   );
 
+  const resolveAssetLink = useCallback((item: AssetItem): string | null => {
+    if (item.isSyntheticPeaCash) return '/ai-analysis?focus=versement';
+    if (item.categoryKey === 'bourse') {
+      if (item.accountId === 'revolut') return '/revolut';
+      if (item.accountId === 'cto') return '/cto';
+      if (item.accountId === 'pea_pme') return '/pea-pme';
+      if (item.accountId === 'pea_france') return '/pea-france';
+      if (item.accountId === 'pea_principal') return '/pea';
+      if (item.accountId) return `/portfolio/${encodeURIComponent(item.accountId)}`;
+      const lower = item.name.toLowerCase();
+      if (lower.includes('revolut')) return '/revolut';
+      if (lower.includes('cto')) return '/cto';
+      if (lower.includes('pme')) return '/pea-pme';
+      if (lower.includes('pea france') || lower.includes('pea_france')) return '/pea-france';
+      return '/pea';
+    }
+    if (item.categoryKey === 'crypto') return '/crypto';
+    if (item.categoryKey === 'crowdfunding') return '/crowdfunding';
+    return null;
+  }, []);
+
+  // Groupes d'enveloppes dépliables (style Monarch Accounts, strictement foyer / hors PEA Enfants)
+  const groupedAccountSections = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        total: number;
+        sharePct: number;
+        items: AssetItem[];
+      }
+    >();
+    parsedItems.forEach((item) => {
+      if (item.isDebt) return;
+      const key = item.categoryKey;
+      const conf = CATEGORY_CONFIG[key] || CATEGORY_CONFIG.autre;
+      const existing = map.get(key) || {
+        key,
+        label: conf.label,
+        total: 0,
+        sharePct: 0,
+        items: [],
+      };
+      existing.total += item.value;
+      existing.items.push(item);
+      map.set(key, existing);
+    });
+    return Array.from(map.values())
+      .map((group) => ({
+        ...group,
+        items: group.items.toSorted((a, b) => b.value - a.value),
+        sharePct: metrics.grossAssets > 0 ? (group.total / metrics.grossAssets) * 100 : 0,
+      }))
+      .toSorted((a, b) => b.total - a.total);
+  }, [parsedItems, metrics.grossAssets]);
+
+  // Export CSV sécurisé du patrimoine foyer (sans PEA Enfants, BOM UTF-8, anti-injection formule)
+  const handleExportOverviewCsv = useCallback(() => {
+    const escapeCsv = (raw: string | number): string => {
+      const str = String(raw ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(str.trimStart()) ? `'${str}` : str;
+      return `"${neutralized.replaceAll('"', '""')}"`;
+    };
+    const header = ['Actif', 'Catégorie', 'Type', 'Disponibilité', 'Valeur EUR', '% Brut'];
+    const rows = parsedItems.map((item) => {
+      const share =
+        metrics.grossAssets > 0 && !item.isDebt
+          ? ((item.value / metrics.grossAssets) * 100).toFixed(2).replace('.', ',')
+          : '0,00';
+      return [
+        item.name,
+        item.category,
+        item.typeRaw || 'Autre',
+        item.isBlocked ? 'Bloqué' : 'Disponible',
+        item.value.toFixed(2).replace('.', ','),
+        share,
+      ]
+        .map(escapeCsv)
+        .join(';');
+    });
+    const csvContent = `\uFEFF${header.map(escapeCsv).join(';')}\r\n${rows.join('\r\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `findash-patrimoine-foyer-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, [parsedItems, metrics.grossAssets]);
+
+  const overviewTabs = useMemo(
+    () => [
+      { id: 'synthese' as const, label: 'Bilan Vivant & Synthèse' },
+      { id: 'inventaire' as const, label: `Inventaire (${parsedItems.length})` },
+      { id: 'tout' as const, label: 'Vue complète' },
+    ],
+    [parsedItems.length]
+  );
+
+  const handleOverviewTabKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+      const keys = ['ArrowRight', 'ArrowLeft', 'Home', 'End'];
+      if (!keys.includes(e.key)) return;
+      e.preventDefault();
+      let nextIdx = currentIndex;
+      if (e.key === 'ArrowRight') nextIdx = (currentIndex + 1) % overviewTabs.length;
+      else if (e.key === 'ArrowLeft')
+        nextIdx = (currentIndex - 1 + overviewTabs.length) % overviewTabs.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = overviewTabs.length - 1;
+      const nextTab = overviewTabs[nextIdx];
+      setOverviewTab(nextTab.id);
+      const nextBtn = tabRefs.current[nextTab.id];
+      if (nextBtn) {
+        nextBtn.focus();
+        nextBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    },
+    [overviewTabs]
+  );
+
   const peaShareOfEquitiesPct =
     effectiveConsolidatedEquities > 0
       ? (localCashStats.peaLockedStocksEur / effectiveConsolidatedEquities) * 100
@@ -1264,14 +1405,21 @@ export default function Overview() {
 
   if (error) {
     return (
-      <div className="p-6 text-red-400 bg-red-950/20 rounded-2xl border border-red-900/50 max-w-xl mx-auto space-y-3">
+      <div
+        role="alert"
+        className="p-6 text-red-400 bg-red-950/20 rounded-2xl border border-red-900/50 max-w-xl mx-auto space-y-3"
+      >
         <h1 className="font-semibold flex items-center gap-2 text-base">
-          <span>Erreur de synchronisation Google Sheet</span>
+          <span>
+            {isLocalLedgerActive
+              ? 'Erreur de chargement du patrimoine local'
+              : 'Erreur de chargement du patrimoine'}
+          </span>
         </h1>
         <p className="text-sm text-red-300/80">{error}</p>
         <button
           type="button"
-          onClick={() => void loadData()}
+          onClick={() => void loadData({ force: true })}
           className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-red-900/40 hover:bg-red-900/60 text-red-200 transition-colors cursor-pointer"
         >
           <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1325,7 +1473,7 @@ export default function Overview() {
                 setIsSnapshotOpen(true);
               }
             }}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-emerald-400 border border-emerald-500/30 transition-all cursor-pointer whitespace-nowrap disabled:opacity-60"
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 min-h-[44px] text-xs sm:text-sm font-semibold rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap disabled:opacity-60"
             title={
               isLocalLedgerActive
                 ? 'Enregistrer un arrêté daté dans monthlySnapshots local et FinDash_Master'
@@ -1581,25 +1729,42 @@ export default function Overview() {
           <button
             type="button"
             onClick={() => navigate('/history')}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl bg-zinc-950/70 hover:bg-zinc-800 text-zinc-200 border border-white/10 transition-all cursor-pointer whitespace-nowrap self-start lg:self-auto"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap self-start lg:self-auto"
           >
-            <TrendingUp className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-            <span>Historique &amp; Évolution</span>
-            <ArrowRight className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+            <span>Voir l&apos;historique</span>
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
+
+        {/* Courbe d'aire pleine largeur fusionnée dans la carte Hero (Monarch × FinDash) */}
+        {historyRaw && historyRaw.length > 0 && (
+          <div className="relative z-10 mt-5 pt-5 border-t border-white/10">
+            <Suspense fallback={<SkeletonBlock className="h-[260px] w-full rounded-xl" />}>
+              <OverviewHistoryChart
+                variant="embedded"
+                showHistoryLink={false}
+                historyRaw={historyRaw}
+                currentNetWorth={metrics.netWorth}
+              />
+            </Suspense>
+          </div>
+        )}
       </section>
 
       {/* ====================================================================
           ÉTAGE 1b / 2 — Centre d'Action unifié (replié par défaut)
           ==================================================================== */}
       {snapshotNotice && (
-        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center justify-between gap-2">
+        <div
+          role="status"
+          aria-live="polite"
+          className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 flex items-center justify-between gap-2"
+        >
           <span>{snapshotNotice}</span>
           <button
             type="button"
             onClick={() => setSnapshotNotice(null)}
-            className="underline text-[11px] cursor-pointer"
+            className="underline text-[11px] min-h-[28px] px-2 py-1 rounded hover:bg-emerald-500/10 cursor-pointer"
           >
             Fermer
           </button>
@@ -1634,29 +1799,38 @@ export default function Overview() {
       {/* ====================================================================
           ÉTAGE 3 — Bilan Vivant, Graphiques Principaux & Bloc PEA Enfants
           ==================================================================== */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10">
         <div
           role="tablist"
           aria-label="Sections de la vue d'ensemble"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-zinc-900/80 border border-zinc-800 overflow-x-auto max-w-full scrollbar-none"
+          className="flex items-center gap-1 overflow-x-auto max-w-full scrollbar-none -mb-px"
         >
-          {[
-            { id: 'synthese' as const, label: 'Bilan Vivant & Graphiques' },
-            { id: 'inventaire' as const, label: `Inventaire (${parsedItems.length})` },
-            { id: 'tout' as const, label: 'Vue complète' },
-          ].map((tab) => {
+          {overviewTabs.map((tab, idx) => {
             const active = overviewTab === tab.id;
+            const tabId = `${overviewTabBaseId}-tab-${tab.id}`;
             return (
               <button
                 key={tab.id}
+                id={tabId}
+                ref={(el) => {
+                  tabRefs.current[tab.id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setOverviewTab(tab.id)}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                tabIndex={active ? 0 : -1}
+                onKeyDown={(e) => handleOverviewTabKeyDown(e, idx)}
+                onClick={() => {
+                  setOverviewTab(tab.id);
+                  tabRefs.current[tab.id]?.scrollIntoView({
+                    block: 'nearest',
+                    inline: 'nearest',
+                  });
+                }}
+                className={`relative flex-none px-4 py-2.5 min-h-[40px] text-xs sm:text-sm font-semibold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
                   active
-                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    : 'text-zinc-400 hover:text-zinc-100 border border-transparent'
+                    ? 'border-emerald-400 text-emerald-400'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-100'
                 }`}
               >
                 {tab.label}
@@ -1671,7 +1845,7 @@ export default function Overview() {
           <button
             type="button"
             onClick={() => setOverviewTab('inventaire')}
-            className="text-xs font-medium text-emerald-400 hover:underline cursor-pointer"
+            className="text-xs font-medium text-emerald-400 hover:underline cursor-pointer pb-2"
           >
             Filtre actif · {displayItems.length} résultat{displayItems.length > 1 ? 's' : ''} →
           </button>
@@ -1679,157 +1853,240 @@ export default function Overview() {
       </div>
 
       {(overviewTab === 'synthese' || overviewTab === 'tout') && (
-        <>
-          {/* Bilan Vivant & Match Marché par poche */}
-          <div className="space-y-4">
-            <BilanVivantTable
-              bilanInput={bilanInput}
-              benchmarksLoading={benchmarksLoading}
-              onSelectCategory={handleSelectBilanCategory}
-            />
+        <div
+          role="tabpanel"
+          aria-labelledby={`${overviewTabBaseId}-tab-${overviewTab}`}
+          className="space-y-8"
+        >
+          {/* Grille asymétrique Monarch × FinDash (2/3 gauche + 1/3 panneau Synthèse droite) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Colonne gauche (2/3) : Groupes d'enveloppes dépliables + Bilan Vivant */}
+            <div className="lg:col-span-8 space-y-6 min-w-0">
+              {groupedAccountSections.length > 0 && (
+                <section aria-label="Enveloppes foyer par catégorie" className="space-y-3">
+                  {groupedAccountSections.map((group) => {
+                    const conf = CATEGORY_CONFIG[group.key] || CATEGORY_CONFIG.autre;
+                    const GroupIcon = conf.icon;
+                    return (
+                      <details
+                        key={group.key}
+                        open
+                        className="findash-disclosure rounded-2xl border border-white/10 bg-zinc-900/60 overflow-hidden"
+                      >
+                        <summary className="px-4 sm:px-5 py-3.5 min-h-[48px] hover:bg-zinc-800/30 transition-colors select-none">
+                          <div className="flex flex-1 items-center justify-between gap-3 min-w-0">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className={`p-1.5 rounded-lg ${conf.bg} ${conf.text} shrink-0`}>
+                                <GroupIcon className="w-4 h-4" aria-hidden="true" />
+                              </span>
+                              <span className="text-sm font-semibold text-zinc-100 truncate">
+                                {group.label}
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums text-zinc-400 shrink-0">
+                                {group.items.length} · {group.sharePct.toFixed(1)}%
+                              </span>
+                            </div>
+                            <span className="text-sm font-bold font-mono tabular-nums text-zinc-100 whitespace-nowrap shrink-0">
+                              {formatEUR(group.total)}
+                            </span>
+                          </div>
+                        </summary>
+                        <div className="divide-y divide-white/5 border-t border-white/10">
+                          {group.items.map((item, idx) => {
+                            const href = resolveAssetLink(item);
+                            const share =
+                              metrics.grossAssets > 0
+                                ? (item.value / metrics.grossAssets) * 100
+                                : 0;
+                            const rowContent = (
+                              <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3 hover:bg-zinc-800/30 transition-colors">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-zinc-100 truncate flex items-center gap-1.5">
+                                    <span className="truncate">{item.name}</span>
+                                    {item.isLiveSynced && (
+                                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0">
+                                        Direct
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                                    <span>{item.typeRaw || conf.label}</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono tabular-nums">
+                                      {share.toFixed(1)}% du brut
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="text-sm font-bold font-mono tabular-nums text-zinc-100">
+                                    {formatEUR(item.value)}
+                                  </div>
+                                  <div className="text-[10px] text-zinc-400 mt-0.5 flex items-center justify-end gap-1">
+                                    {item.isBlocked ? (
+                                      <span className="text-blue-400 inline-flex items-center gap-1">
+                                        <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                        <span>Bloqué</span>
+                                      </span>
+                                    ) : (
+                                      <span className="text-emerald-400 inline-flex items-center gap-1">
+                                        <Unlock className="w-2.5 h-2.5" aria-hidden="true" />
+                                        <span>Disponible</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
 
-            {extraDynamicStockAccounts.length > 0 && (
-              <Card className="bg-zinc-900/60 border-emerald-500/20">
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-                    <span>
-                      Portefeuilles boursiers dynamiques ({extraDynamicStockAccounts.length})
-                    </span>
+                            return href ? (
+                              <Link key={`${item.name}-${idx}`} to={href} className="block">
+                                {rowContent}
+                              </Link>
+                            ) : (
+                              <div key={`${item.name}-${idx}`}>{rowContent}</div>
+                            );
+                          })}
+                        </div>
+                      </details>
+                    );
+                  })}
+                </section>
+              )}
+
+              {/* Bilan Vivant & Match Marché par poche */}
+              <div className="space-y-4">
+                <BilanVivantTable
+                  bilanInput={bilanInput}
+                  benchmarksLoading={benchmarksLoading}
+                  onSelectCategory={handleSelectBilanCategory}
+                />
+
+                {extraDynamicStockAccounts.length > 0 && (
+                  <Card className="bg-zinc-900/60 border-emerald-500/20">
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                        <Layers className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                        <span>
+                          Portefeuilles boursiers dynamiques ({extraDynamicStockAccounts.length})
+                        </span>
+                      </CardTitle>
+                      <CardDescription className="text-xs">
+                        Comptes créés dynamiquement intégrés au total Foyer ci-dessus (titres + cash).
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {extraDynamicStockAccounts.map(({ account, valuation }) => {
+                        const weightPct =
+                          metrics.grossAssets > 0
+                            ? (valuation.totalValueEur / metrics.grossAssets) * 100
+                            : 0;
+                        return (
+                          <Link
+                            key={account.id}
+                            to={`/portfolio/${encodeURIComponent(account.id)}`}
+                            className="p-3.5 rounded-xl bg-zinc-950/60 border border-white/10 hover:border-emerald-500/40 transition-colors space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-semibold text-zinc-100 truncate">
+                                {account.name}
+                              </span>
+                              <span className="text-[11px] font-mono text-zinc-400">
+                                {weightPct.toFixed(1)} %
+                              </span>
+                            </div>
+                            <div className="text-base font-bold font-mono tabular-nums text-white">
+                              {formatEUR(valuation.totalValueEur)}
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                              <span>Titres : {formatEUR(valuation.stocksValueEur)}</span>
+                              <span>Cash : {formatEUR(valuation.cashEur)}</span>
+                            </div>
+                          </Link>
+                        );
+                      })}
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+            </div>
+
+            {/* Colonne droite (1/3) : Panneau Synthèse Monarch + Piliers Principaux */}
+            <aside aria-label="Synthèse et piliers du patrimoine" className="lg:col-span-4 space-y-6 min-w-0">
+              <OverviewAllocationDonut
+                chartData={metrics.chartData}
+                grossAssets={metrics.grossAssets}
+                availableTotal={metrics.availableTotal}
+                blockedTotal={metrics.blockedTotal}
+                totalDebts={metrics.totalDebts}
+                selectedCategoryFilter={selectedCategoryFilter}
+                onSelectCategory={handleSelectAllocationCategory}
+                onExportCsv={handleExportOverviewCsv}
+                formatEUR={formatEUR}
+              />
+
+              {/* Piliers Principaux du Patrimoine */}
+              <Card className="bg-zinc-900/60 border-white/10 flex flex-col justify-between">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                    <span>Piliers Principaux du Patrimoine</span>
                   </CardTitle>
-                  <CardDescription className="text-xs">
-                    Comptes créés dynamiquement intégrés au total Foyer ci-dessus (titres + cash).
+                  <CardDescription>
+                    Les 4 lignes pesant le plus lourd dans votre capital foyer
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {extraDynamicStockAccounts.map(({ account, valuation }) => {
-                    const weightPct =
-                      metrics.grossAssets > 0
-                        ? (valuation.totalValueEur / metrics.grossAssets) * 100
-                        : 0;
+                <CardContent className="space-y-3">
+                  {metrics.topHoldings.map((item, idx) => {
+                    const config = CATEGORY_CONFIG[item.categoryKey] || CATEGORY_CONFIG.autre;
+                    const share = metrics.grossAssets > 0 ? (item.value / metrics.grossAssets) * 100 : 0;
+                    const Icon = config.icon;
+
                     return (
-                      <Link
-                        key={account.id}
-                        to={`/portfolio/${encodeURIComponent(account.id)}`}
-                        className="p-3.5 rounded-xl bg-zinc-950/60 border border-white/10 hover:border-emerald-500/40 transition-colors space-y-1.5"
+                      <div
+                        key={`${item.name}-${idx}`}
+                        className="p-3 rounded-xl bg-zinc-950/40 border border-white/10 hover:border-white/15 transition-colors flex items-center justify-between gap-3"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-semibold text-zinc-100 truncate">
-                            {account.name}
-                          </span>
-                          <span className="text-[11px] font-mono text-zinc-400">
-                            {weightPct.toFixed(1)} %
-                          </span>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-6 h-6 rounded-md bg-zinc-800 text-zinc-300 flex items-center justify-center text-xs font-mono tabular-nums font-bold shrink-0">
+                            #{idx + 1}
+                          </div>
+                          <div className={`p-1.5 rounded-lg ${config.bg} ${config.text} shrink-0`}>
+                            <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-semibold text-zinc-100 truncate">
+                              {item.name}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 font-mono tabular-nums">
+                              {share.toFixed(1)}% du brut
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-base font-bold font-mono tabular-nums text-white">
-                          {formatEUR(valuation.totalValueEur)}
+
+                        <div className="text-right shrink-0">
+                          <div className="text-xs sm:text-sm font-bold font-mono tabular-nums text-zinc-100">
+                            {formatEUR(item.value, { compact: true })}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 mt-0.5">
+                            {item.isBlocked ? (
+                              <span className="text-blue-400 flex items-center justify-end gap-1">
+                                <Lock className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Bloqué</span>
+                              </span>
+                            ) : (
+                              <span className="text-emerald-400 flex items-center justify-end gap-1">
+                                <Unlock className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Disponible</span>
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
-                          <span>Titres : {formatEUR(valuation.stocksValueEur)}</span>
-                          <span>Cash : {formatEUR(valuation.cashEur)}</span>
-                        </div>
-                      </Link>
+                      </div>
                     );
                   })}
                 </CardContent>
               </Card>
-            )}
-          </div>
-
-          {/* Graphiques Principaux : Évolution Historique */}
-          {historyRaw && historyRaw.length > 0 && (
-            <Suspense fallback={<SkeletonBlock className="h-[340px] w-full rounded-2xl" />}>
-              <OverviewHistoryChart
-                historyRaw={historyRaw}
-                currentNetWorth={metrics.netWorth}
-              />
-            </Suspense>
-          )}
-
-          {/* Graphiques Principaux : Répartition Donut & Piliers Principaux */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <OverviewAllocationDonut
-              chartData={metrics.chartData}
-              grossAssets={metrics.grossAssets}
-              selectedCategoryFilter={selectedCategoryFilter}
-              onSelectCategory={handleSelectAllocationCategory}
-              formatEUR={formatEUR}
-            />
-
-            {/* Piliers Principaux du Patrimoine */}
-            <Card className="lg:col-span-6 bg-zinc-900/60 border-white/10 flex flex-col justify-between">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-emerald-400" aria-hidden="true" />
-                  <span>Piliers Principaux du Patrimoine</span>
-                </CardTitle>
-                <CardDescription>
-                  Les 4 lignes pesant le plus lourd dans votre capital foyer
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {metrics.topHoldings.map((item, idx) => {
-                  const config = CATEGORY_CONFIG[item.categoryKey] || CATEGORY_CONFIG.autre;
-                  const share = metrics.grossAssets > 0 ? (item.value / metrics.grossAssets) * 100 : 0;
-                  const Icon = config.icon;
-
-                  return (
-                    <div
-                      key={`${item.name}-${idx}`}
-                      className="p-3.5 rounded-xl bg-zinc-950/40 border border-white/10 hover:border-white/15 transition-colors flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-6 h-6 rounded-md bg-zinc-800 text-zinc-300 flex items-center justify-center text-xs font-mono tabular-nums font-bold shrink-0">
-                          #{idx + 1}
-                        </div>
-                        <div className={`p-2 rounded-lg ${config.bg} ${config.text} shrink-0`}>
-                          <Icon className="w-4 h-4" aria-hidden="true" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-zinc-100 truncate flex items-center gap-1.5">
-                            <span className="truncate">{item.name}</span>
-                            {item.isLiveSynced && (
-                              <span
-                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shrink-0"
-                                title="Synchronisé en direct avec le portefeuille PEA"
-                              >
-                                Direct PEA
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs text-zinc-400 flex items-center gap-2 mt-0.5">
-                            <span>{item.typeRaw || config.label}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums text-zinc-300">
-                              {share.toFixed(1)}% du brut
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <div className="text-sm font-bold font-mono tabular-nums text-zinc-100">
-                          {formatEUR(item.value)}
-                        </div>
-                        <div className="text-[10px] text-zinc-400 mt-0.5">
-                          {item.isBlocked ? (
-                            <span className="text-blue-400 flex items-center justify-end gap-1">
-                              <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-                              <span>Bloqué</span>
-                            </span>
-                          ) : (
-                            <span className="text-emerald-400 flex items-center justify-end gap-1">
-                              <Unlock className="w-2.5 h-2.5" aria-hidden="true" />
-                              <span>Disponible</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </CardContent>
-            </Card>
+            </aside>
           </div>
 
           {/* Bloc Isolé PEA Enfants (Strictement hors patrimoine personnel & foyer) */}
@@ -2064,11 +2321,15 @@ export default function Overview() {
               </Card>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {(overviewTab === 'inventaire' || overviewTab === 'tout') && (
-        <div className="cv-auto">
+        <div
+          role="tabpanel"
+          aria-labelledby={`${overviewTabBaseId}-tab-${overviewTab}`}
+          className="cv-auto"
+        >
           <Card className="bg-zinc-900/60 border-white/10">
             <CardHeader>
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -2092,7 +2353,7 @@ export default function Overview() {
                       Rechercher un actif ou un type de support
                     </label>
                     <Search
-                      className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500"
+                      className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
                       aria-hidden="true"
                     />
                     <input
@@ -2101,7 +2362,7 @@ export default function Overview() {
                       placeholder="Rechercher un actif ou type..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-emerald-500/50"
+                      className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-200 placeholder-zinc-400 focus:border-emerald-500/50"
                     />
                   </div>
 
@@ -2112,7 +2373,7 @@ export default function Overview() {
                       const next = e.target.value;
                       if (isSortOrder(next)) setSortOrder(next);
                     }}
-                    className="px-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-300 focus:outline-none focus:border-emerald-500/50 cursor-pointer"
+                    className="px-3 py-1.5 text-xs rounded-lg bg-zinc-950/60 border border-white/10 text-zinc-300 focus:border-emerald-500/50 cursor-pointer"
                   >
                     <option value="desc">Valeur (Décroissant)</option>
                     <option value="asc">Valeur (Croissant)</option>
@@ -2142,7 +2403,7 @@ export default function Overview() {
               {/* Quick Toggle Filters */}
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-4 border-t border-white/5 mt-4">
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 scrollbar-none">
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 mr-1 shrink-0">
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mr-1 shrink-0">
                     Type :
                   </span>
                   <button
@@ -2183,7 +2444,7 @@ export default function Overview() {
                 <div
                   role="group"
                   aria-label="Filtrer par état de blocage"
-                  className="inline-flex items-center p-1 rounded-lg bg-zinc-950/70 border border-white/10 self-start lg:self-auto shrink-0"
+                  className="flex flex-wrap sm:inline-flex items-center gap-0.5 p-1 rounded-lg bg-zinc-950/70 border border-white/10 self-start lg:self-auto max-w-full"
                 >
                   <button
                     type="button"
@@ -2244,6 +2505,7 @@ export default function Overview() {
               <div className="flex items-center gap-1.5 overflow-x-auto pt-3 pb-1 scrollbar-none border-t border-white/5 mt-3">
                 <button
                   type="button"
+                  aria-pressed={selectedCategoryFilter === 'all'}
                   onClick={() => setSelectedCategoryFilter('all')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors cursor-pointer ${
                     selectedCategoryFilter === 'all'
@@ -2262,6 +2524,7 @@ export default function Overview() {
                     <button
                       type="button"
                       key={k}
+                      aria-pressed={selectedCategoryFilter === k}
                       onClick={() => setSelectedCategoryFilter(k)}
                       className={`px-3 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
                         selectedCategoryFilter === k
@@ -2311,30 +2574,7 @@ export default function Overview() {
                             ? (item.value / metrics.grossAssets) * 100
                             : null;
 
-                        let navLink: string | null = null;
-                        if (item.isSyntheticPeaCash) {
-                          navLink = '/ai-analysis?focus=versement';
-                        } else if (item.categoryKey === 'bourse') {
-                          if (item.accountId === 'revolut') navLink = '/revolut';
-                          else if (item.accountId === 'cto') navLink = '/cto';
-                          else if (item.accountId === 'pea_pme') navLink = '/pea-pme';
-                          else if (item.accountId === 'pea_france') navLink = '/pea-france';
-                          else if (item.accountId === 'pea_principal') navLink = '/pea';
-                          else if (item.accountId) navLink = `/portfolio/${encodeURIComponent(item.accountId)}`;
-                          else {
-                            const lower = item.name.toLowerCase();
-                            if (lower.includes('revolut')) navLink = '/revolut';
-                            else if (lower.includes('cto')) navLink = '/cto';
-                            else if (lower.includes('pme')) navLink = '/pea-pme';
-                            else if (lower.includes('pea france') || lower.includes('pea_france'))
-                              navLink = '/pea-france';
-                            else navLink = '/pea';
-                          }
-                        } else if (item.categoryKey === 'crypto') {
-                          navLink = '/crypto';
-                        } else if (item.categoryKey === 'crowdfunding') {
-                          navLink = '/crowdfunding';
-                        }
+                        const navLink = resolveAssetLink(item);
 
                         return (
                           <tr
@@ -2409,7 +2649,7 @@ export default function Overview() {
                                   </div>
                                 </div>
                               ) : (
-                                <span className="text-zinc-600 font-mono">—</span>
+                                <span className="text-zinc-400 font-mono">—</span>
                               )}
                             </td>
                             <td className="px-4 py-3.5 text-center">
@@ -2422,7 +2662,7 @@ export default function Overview() {
                                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                                 </Link>
                               ) : (
-                                <span className="text-zinc-600">—</span>
+                                <span className="text-zinc-400">—</span>
                               )}
                             </td>
                           </tr>
@@ -2430,7 +2670,7 @@ export default function Overview() {
                       })
                     ) : (
                       <tr>
-                        <td colSpan={6} className="px-4 py-8 text-center text-zinc-500">
+                        <td colSpan={6} className="px-4 py-8 text-center text-zinc-400">
                           Aucun actif ne correspond aux critères sélectionnés.
                         </td>
                       </tr>

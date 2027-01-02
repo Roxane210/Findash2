@@ -215,9 +215,9 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
               }`}
             >
               {cac40.changePercent >= 0 ? (
-                <TrendingUp className="w-3 h-3" />
+                <TrendingUp className="w-3 h-3" aria-hidden="true" />
               ) : (
-                <TrendingDown className="w-3 h-3" />
+                <TrendingDown className="w-3 h-3" aria-hidden="true" />
               )}
               {cac40.changePercent >= 0 ? '+' : ''}
               {cac40.changePercent.toFixed(2)}%
@@ -282,24 +282,26 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
         <button
           type="button"
           onClick={onOpenSearch}
+          aria-label="Rechercher un titre, un projet ou une vue (Ctrl+K)"
           className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-100 flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           title="Rechercher un titre, un projet ou une vue (Ctrl+K / ⌘K)"
         >
-          <Search className="w-3.5 h-3.5" />
+          <Search className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="hidden sm:inline text-xs">Rechercher</span>
-          <kbd className="hidden lg:inline font-mono text-[10px] text-zinc-500 pl-1">⌘K</kbd>
+          <kbd className="hidden lg:inline font-mono text-[10px] text-zinc-400 pl-1">⌘K</kbd>
         </button>
 
         {/* Brut / Net Fiscal Segmented Switch */}
         <div
-          className="hidden sm:flex items-center p-0.5 rounded-lg bg-zinc-900 border border-zinc-800 shrink-0"
+          className="hidden sm:flex items-center gap-0.5 p-0.5 rounded-lg bg-zinc-900 border border-zinc-800 shrink-0"
           role="group"
           aria-label="Affichage fiscal Brut ou Net"
         >
           <button
             type="button"
+            aria-pressed={taxMode === 'brut'}
             onClick={() => setTaxMode('brut')}
-            className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[28px] px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
               taxMode === 'brut'
                 ? 'bg-zinc-800 text-zinc-100 shadow-xs'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -310,8 +312,9 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
           </button>
           <button
             type="button"
+            aria-pressed={taxMode === 'net'}
             onClick={() => setTaxMode('net')}
-            className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[28px] px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
               taxMode === 'net'
                 ? 'bg-emerald-500/20 text-emerald-300'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -325,6 +328,8 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
         {/* Discreet Mode Toggle */}
         <button
           type="button"
+          aria-pressed={isPrivate}
+          aria-label="Mode discret"
           onClick={togglePrivacy}
           className={`min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg border flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             isPrivate
@@ -337,10 +342,12 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
               : 'Activer le Mode Discret intégral (masquer EUR & USD)'
           }
         >
-          {isPrivate ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-          <span className="hidden xl:inline text-[11px] font-medium">
-            {isPrivate ? 'Discret' : 'Visible'}
-          </span>
+          {isPrivate ? (
+            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+          <span className="hidden xl:inline text-[11px] font-medium">Discret</span>
         </button>
 
         {/* Menu unique « Paramètres » (Popover natif) */}
@@ -371,7 +378,7 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
             />
           </span>
           <span className="hidden lg:inline text-[11px] font-medium">Paramètres</span>
-          <ChevronDown className="hidden lg:inline w-3 h-3 text-zinc-500" aria-hidden="true" />
+          <ChevronDown className="hidden lg:inline w-3 h-3 text-zinc-400" aria-hidden="true" />
         </button>
 
         <div
@@ -458,7 +465,7 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
         {/* Timestamp & 1-Click Global Sync */}
         <div className="flex items-center gap-2 pl-1 md:pl-2 md:border-l md:border-zinc-800 shrink-0">
           <span
-            className="hidden lg:inline font-mono tabular-nums text-[11px] text-zinc-500 whitespace-nowrap"
+            className="hidden lg:inline font-mono tabular-nums text-[11px] text-zinc-400 whitespace-nowrap"
             title="Heure exacte de la dernière lecture des données"
           >
             Lu à {formattedTime}
@@ -467,10 +474,14 @@ const MarketTickerComponent: React.FC<MarketTickerProps> = ({
             type="button"
             onClick={handleGlobalSync}
             disabled={isSyncing}
+            aria-label={isSyncing ? 'Synchronisation en cours' : 'Synchroniser toutes les enveloppes'}
             className="min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:h-8 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-emerald-500/40 text-zinc-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
             title="Purger le cache serveur (60 s) et synchroniser immédiatement toutes les enveloppes"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-emerald-400' : 'text-emerald-400'}`} />
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-emerald-400' : 'text-emerald-400'}`}
+              aria-hidden="true"
+            />
             <span className="hidden md:inline text-[11px] font-medium">
               {isSyncing ? 'Sync…' : 'Synchroniser'}
             </span>

@@ -54,7 +54,7 @@ export default function WealthGrowthProjectionModal({
   currentNetWorth = 0,
   portfolioSummary,
 }: WealthGrowthProjectionModalProps) {
-  const { formatMoney } = usePrivacy();
+  const { isPrivate, formatMoney } = usePrivacy();
 
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,19 +78,43 @@ export default function WealthGrowthProjectionModal({
 
         if (!rawDate) return null;
 
-        // Parse date
+        // Parse date (supports YYYY-MM-DD and DD/MM/YYYY)
         const parts = rawDate.split(' ');
         const dateParts = parts[0].split(/[\/\-]/);
         if (dateParts.length < 3) return null;
-        const day = parseInt(dateParts[0], 10) || 1;
-        const month = parseInt(dateParts[1], 10) - 1 || 0;
-        const year = parseInt(dateParts[2], 10) || new Date().getFullYear();
+        let year: number;
+        let month: number;
+        let day: number;
+        if (dateParts[0].length === 4) {
+          year = parseInt(dateParts[0], 10) || new Date().getFullYear();
+          month = (parseInt(dateParts[1], 10) || 1) - 1;
+          day = parseInt(dateParts[2], 10) || 1;
+        } else {
+          day = parseInt(dateParts[0], 10) || 1;
+          month = (parseInt(dateParts[1], 10) || 1) - 1;
+          year = parseInt(dateParts[2], 10) || new Date().getFullYear();
+        }
 
         const d = new Date(year, month, day);
         const timestamp = isNaN(d.getTime()) ? Date.now() : d.getTime();
 
-        const rawVal = row['Total'] || row['Valeur'] || row['Valeur Totale'] || row['Net'] || 0;
-        const value = typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(/\s/g, '').replace(',', '.')) || 0;
+        const rawVal =
+          row['Total Patrimoine'] ??
+          row['Total Patrimoine '] ??
+          row['Total'] ??
+          row['Valeur'] ??
+          row['Valeur Totale'] ??
+          row['Net'] ??
+          0;
+        const value =
+          typeof rawVal === 'number'
+            ? rawVal
+            : parseFloat(
+                String(rawVal)
+                  .replace(/\s/g, '')
+                  .replace(/[€$]/g, '')
+                  .replace(',', '.')
+              ) || 0;
 
         if (value <= 0) return null;
 
@@ -433,19 +457,22 @@ export default function WealthGrowthProjectionModal({
                         />
 
                         <YAxis
-                          stroke="#71717a"
+                          stroke="currentColor"
+                          className="text-zinc-400"
                           tickLine={false}
                           axisLine={false}
                           fontSize={11}
                           width={75}
                           domain={['auto', 'auto']}
                           tickFormatter={(val) =>
-                            new Intl.NumberFormat('fr-FR', {
-                              style: 'currency',
-                              currency: 'EUR',
-                              notation: 'compact',
-                              maximumFractionDigits: 1,
-                            }).format(val)
+                            isPrivate
+                              ? '•••'
+                              : new Intl.NumberFormat('fr-FR', {
+                                  style: 'currency',
+                                  currency: 'EUR',
+                                  notation: 'compact',
+                                  maximumFractionDigits: 1,
+                                }).format(val)
                           }
                         />
 

@@ -1,6 +1,16 @@
-# FinDash (Appli-Patrimoine) — v4.9.2
+# FinDash (Appli-Patrimoine) — v4.10.0
 
 Plateforme privée de pilotage patrimonial de style « Banque Privée » (TypeScript ES2023, React 19, Express, Tailwind CSS v4, Google Sheets API v4, Gemini AI, MCP), fonctionnant en architecture **locale-first** avec **`data/findash-ledger.json`** comme source de vérité unique et réplication asynchrone à sens unique vers **`FinDash_Master`** (ID verrouillé `1qqTM0n4Xuk6SpnV1eMJkAL5bKSHkrgXtvxu6mmDXCaU`).
+
+### ✨ Nouveautés v4.10.0 — Sécurité, Refactoring, Charte UI/UX Monarch, Bulletin Second Cerveau & Fiscalité 2027
+
+- **Sécurité & Dépendances (`osv-scanner` + `npm audit`)** : résorption complète des 11 vulnérabilités tierces (`npm audit --omit=dev` = 0, `npm audit` = 0, `osv-scanner` = 0 faille) tout en préservant `@modelcontextprotocol/sdk` et `@google/genai`.
+- **Refactoring modulaire sans régression** : découpage des 6 plus gros modules serveur/client (`server/gemini/*`, `server/agent/*`, `server/portfolio/*`, `src/services/analytics/*`, `src/components/layout/*`, `src/components/gemini/*`).
+- **Charte [`DESIGN.md`](./DESIGN.md) & Audit UI/UX (style Monarch × FinDash, WCAG 2.2 AA)** :
+  - Harmonisation thème clair/sombre (`light-dark()`), modales `<dialog>` (`NativeDialog`), accessibilité clavier (`tablist`, `scope="col"`, `aria-sort`, labels `htmlFor`/`id`), correction des fuites **Mode Discret** (`Donut`, `WealthGrowthProjectionModal`, `RetirementDividendForecastCard`, `CompoundDividendSimulator`), et mobile `390 px` sans débordement.
+  - Refonte des vues **`/` (*Vue d'ensemble*)**, **`/analysis`** (Sankey avec pastilles `< 5 ans` / `< 8 ans`, Waterfall, Heatmap intégrée, panneau `Synthèse Analyse`), **`/history`** et **`/dividendes`** (nouveau `DividendsSummaryPanel`, KPIs réels, palette 5 enveloppes unifiée).
+- **Bulletin Patrimonial Mensuel Automatique Anonymisé ([`docs/BULLETIN_SECOND_CERVEAU.md`](./docs/BULLETIN_SECOND_CERVEAU.md))** : génération le 5 de chaque mois à 08 h 15 (`Europe/Paris`) pour `00_INBOX_CERVEAU/` via `findash-prive` (`anonymize: true` strict), avec double barrière anti-fuite et idempotence mensuelle.
+- **Repères fiscaux Janvier 2027 & NAS** : mise à jour de la notice du coffre *Transmission* (distinction PS Assurance-Vie `17,2 %` vs PS/PFU capital `18,6 %` / `31,4 %`), rafraîchissement de `handoff.md` et checklist ménage NAS ([`docs/NAS_CLEANUP_CHECKLIST.md`](./docs/NAS_CLEANUP_CHECKLIST.md)).
 
 ### ✨ Nouveauté v4.9.2 — Consolidation PEA France dans Dividendes & Rente Passive
 
